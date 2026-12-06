@@ -3928,7 +3928,7 @@ TEST_F(FilterTest, OnOffTogglesAndKeepsConfig) {
 
 TEST_F(FilterTest, UnknownSubcommandPrintsUsage) {
   EXPECT_EQ(cli(filter, "bogus"),
-            "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats");
+            "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|spam|stats");
 }
 
 // ---------------------------------------------------------------- filter add: valid parsing
@@ -5242,4 +5242,103 @@ TEST_F(FilterTest, MoveChangesVerdicts) {
 int main(int argc, char **argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
+}
+
+// ---------------------------------------------------------------- spam scorer
+
+// One Public group text through checkContent(), relayed via first hop 0x0f
+// four hops out (the shape of a flood entering through one repeater).
+static uint8_t spamMsg(FilterRules& filter, const char* sender, const char* text, uint32_t now_ms,
+                       uint32_t ts) {
+  // On-air shape: channel hash, 2-byte MAC, AES blocks of the plaintext. The
+  // scorer reads payload[0] and payload_len, so both must be realistic; ts in
+  // the ciphertext area keeps each packet's hash distinct.
+  auto payload = makeGroupText(sender, text);
+  int ci = storeIdx(filter, "Public");
+  EXPECT_GE(ci, 0);
+  mesh::Packet pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT,
+                                (uint16_t)(3 + (payload.len + 15) / 16 * 16), 1, 4);
+  pkt.payload[0] = filter.getChannel(ci)->hash;
+  memcpy(&pkt.payload[3], &ts, 4);
+  pkt.path[0] = 0x0f;
+  g_mock_millis = now_ms;
+  return filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, channelFromStore(filter, ci),
+                             payload.data, payload.len, nullptr, 100);
+}
+
+// A rotating-identity burst: 20 fresh random-looking names, one line, 20 s apart.
+static int spamBurst(FilterRules& filter, uint8_t expect_last) {
+  int drops = 0;
+  uint8_t v = FILTER_ACT_ALLOW;
+  for (int i = 0; i < 20; i++) {
+    char name[9];
+    for (int c = 0; c < 8; c++) name[c] = "ABCDEFGHJKLMNPQRSTUVWXYZ0123456789%*<>(+=$"[(i * 7 + c * 13) % 42];
+    name[8] = 0;
+    v = spamMsg(filter, name, "Still clinging to the trademarks like a desperate leech.", 1000000 + i * 20000, i);
+    if (v == FILTER_ACT_DROP) drops++;
+  }
+  EXPECT_EQ(v, expect_last);
+  return drops;
+}
+
+TEST_F(FilterTest, SpamCliModesAndThreshold) {
+  EXPECT_EQ(cli(filter, "spam"), "spam off; threshold 90; scored 0; flagged 0; dropped 0");
+  EXPECT_EQ(cli(filter, "spam shadow"), "OK - spam shadow");
+  EXPECT_EQ(filter.getSpamMode(), SPAM_MODE_SHADOW);
+  EXPECT_EQ(cli(filter, "spam drop"), "OK - spam drop");
+  EXPECT_EQ(cli(filter, "spam threshold 75"), "OK - spam threshold 75");
+  EXPECT_EQ(filter.getSpamThreshold(), 75);
+  EXPECT_EQ(cli(filter, "spam threshold 0"), "Err - threshold must be 1..100");
+  EXPECT_EQ(cli(filter, "spam threshold 101"), "Err - threshold must be 1..100");
+  EXPECT_EQ(filter.getSpamThreshold(), 75);
+  EXPECT_EQ(cli(filter, "spam bogus"), "Err - usage: spam [off|shadow|drop|threshold <1-100>|reset]");
+  EXPECT_EQ(cli(filter, "spam drop extra"), "Err - usage: spam [off|shadow|drop|threshold <1-100>|reset]");
+  EXPECT_EQ(cli(filter, "spam off"), "OK - spam off");
+}
+
+TEST_F(FilterTest, SpamConfigPersistsInItsOwnFile) {
+  cli(filter, "spam drop");
+  cli(filter, "spam threshold 80");
+  filter.saveSpam(&fs);
+  FilterRules restored;
+  restored.begin(&fs);
+  EXPECT_EQ(restored.getSpamMode(), SPAM_MODE_DROP);
+  EXPECT_EQ(restored.getSpamThreshold(), 80);
+}
+
+TEST_F(FilterTest, SpamOffScoresNothingWithNoRules) {
+  spamBurst(filter, FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.getSpamScored(), 0u);
+}
+
+TEST_F(FilterTest, SpamShadowCountsButNeverDrops) {
+  cli(filter, "spam shadow");
+  EXPECT_EQ(spamBurst(filter, FILTER_ACT_ALLOW), 0);
+  EXPECT_EQ(filter.getSpamScored(), 20u);
+  EXPECT_GT(filter.getSpamFlagged(), 0u);
+  EXPECT_EQ(filter.getSpamDrops(), 0u);
+}
+
+TEST_F(FilterTest, SpamDropModeDropsRotatingBurst) {
+  cli(filter, "spam drop");
+  int drops = spamBurst(filter, FILTER_ACT_DROP);
+  EXPECT_GT(drops, 0);
+  EXPECT_EQ(filter.getSpamDrops(), (uint32_t)drops);
+  EXPECT_EQ(cli(filter, "spam reset"), "OK - spam counters reset");
+  EXPECT_EQ(filter.getSpamDrops(), 0u);
+}
+
+TEST_F(FilterTest, SpamExplicitForwardRuleWins) {
+  expectOk(filter, "add chan=Public action=forward");
+  cli(filter, "spam drop");
+  spamBurst(filter, FILTER_ACT_FORWARD);
+  EXPECT_EQ(filter.getSpamDrops(), 0u);
+  EXPECT_EQ(filter.getSpamScored(), 20u);   // still observed, so history stays complete
+}
+
+TEST_F(FilterTest, SpamFilterOffSkipsScoring) {
+  cli(filter, "spam drop");
+  filter.setEnabled(false);
+  spamBurst(filter, FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.getSpamScored(), 0u);
 }

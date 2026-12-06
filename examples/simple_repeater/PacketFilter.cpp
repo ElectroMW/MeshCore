@@ -61,13 +61,14 @@ void FilterRules::resetToDefaults() {
   enabled = true;
 }
 
-FilterRules::FilterRules() {
+FilterRules::FilterRules() : spam_drops(0) {
   resetToDefaults();
 }
 
 void FilterRules::begin(FILESYSTEM* fs) {
   bool fresh = !fs->exists(FILTER_CFG_FILE);
   load(fs);
+  loadSpam(fs);
 
   // pre-provision the well-known Public channel on a fresh node
   if (fresh && findChannel("Public") == NULL) {
@@ -81,6 +82,7 @@ void FilterRules::loop(FILESYSTEM* fs) {
   // per 49.7 days without trying.
   uptimeMillis(millis());
   if (save_flag.due()) save(fs);
+  if (spam_save.due()) saveSpam(fs);
 }
 
 // ---------------------------------------------------------------- enable / stats
@@ -520,7 +522,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   if (type != PAYLOAD_TYPE_GRP_TXT && type != PAYLOAD_TYPE_GRP_DATA) return FILTER_ACT_ALLOW;
   // An empty store can match nothing, so a fresh node does no content work at
   // all: no parse, no stack buffers, no packet hash for the stash.
-  if (num_rules == 0) return FILTER_ACT_ALLOW;
+  if (num_rules == 0 && spam.getMode() == SPAM_MODE_OFF) return FILTER_ACT_ALLOW;
 
   // single pass over the WHOLE rule list in listed order: packet-level
   // predicates and content predicates alike — every predicate is computable
@@ -538,6 +540,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   // 32-bit wrap and hand out a fresh throttle pass milliseconds after the last
   // one, and both phases stamp the same rule's rate state
   const uint64_t now = uptimeMillis(millis());
+  bool rule_decided = false;
   for (int i = 0; i < num_rules; i++) {
     FilterRule* r = &rules[i];
     if (!r->enabled) continue;
@@ -546,7 +549,25 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
     if ((cp & FILTER_CONTENT_CHAN) && !channelMatchesStore(r, channel)) continue;
     if ((cp & FILTER_CONTENT_SENDER) && (!parsed || !has_sender || !regexMatches(r->sender, sender))) continue;
     if ((cp & FILTER_CONTENT_TEXT) && (!parsed || !has_text || !regexMatches(r->text, text))) continue;
-    if (decideMatch(r, pkt_hash, now, est_air_ms, verdict)) break;   // first match wins
+    if (decideMatch(r, pkt_hash, now, est_air_ms, verdict)) {   // first match wins
+      rule_decided = true;
+      break;
+    }
+  }
+
+  // Spam scorer: every decrypted group text feeds its history, but it decides
+  // only when no rule did. Inputs match ml/spamref.py: the first repeater on a
+  // flood path, the on-air channel hash and payload length, the hop count.
+  if (parsed && spam.getMode() != SPAM_MODE_OFF) {
+    const uint8_t hops = pkt->getPathHashCount();
+    const uint8_t first_hop = (pkt->isRouteFlood() && hops > 0) ? pkt->path[0] : 0;
+    const uint8_t score = spam.score((uint32_t)(now / 1000), first_hop, pkt->payload[0], hops,
+                                     (uint16_t)pkt->payload_len, sender, strlen(sender), text, strlen(text));
+    if (!rule_decided && spam.shouldDrop(score)) {
+      verdict = FILTER_ACT_DROP;
+      spam_drops++;
+      billSaved(est_air_ms);
+    }
   }
 
   // Content drops never reach the forwarding hook; passes are counted in checkPacket().
@@ -1229,6 +1250,44 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
   return false;
 }
 
+// ---------------------------------------------------------------- spam scorer config
+
+static bool spamWriteFile(File& f, void* ctx) {
+  const FilterRules& filter = *(const FilterRules*)ctx;
+  uint8_t rec[SPAM_CFG_RECORD_BYTES] = { SPAM_CFG_VERSION, filter.getSpamMode(), filter.getSpamThreshold() };
+  return f.write(rec, SPAM_CFG_RECORD_BYTES) == SPAM_CFG_RECORD_BYTES;
+}
+
+static bool spamValidateFile(File& f, void* ctx) {
+  (void)ctx;
+  uint8_t rec[SPAM_CFG_RECORD_BYTES];
+  if (f.read(rec, SPAM_CFG_RECORD_BYTES) != SPAM_CFG_RECORD_BYTES) return false;
+  return rec[0] == SPAM_CFG_VERSION && rec[1] <= SPAM_MODE_DROP && rec[2] >= 1 && rec[2] <= 100;
+}
+
+void FilterRules::loadSpam(FILESYSTEM* fs) {
+  spam_save.reset();   // a reload supersedes any edit still waiting to be written
+  char path[64];
+  PersistLoadSource src = chooseConfigToLoad(fs, SPAM_CFG_FILE, spamValidateFile, NULL, path, sizeof(path));
+  if (src == PERSIST_LOAD_NONE) return;   // nothing usable: scorer stays off
+  File file = fsOpenRead(fs, path);
+  if (!file) return;
+  uint8_t rec[SPAM_CFG_RECORD_BYTES];
+  bool ok = file.read(rec, SPAM_CFG_RECORD_BYTES) == SPAM_CFG_RECORD_BYTES;
+  file.close();
+  if (!ok) return;
+  spam.setMode(rec[1]);
+  spam.setThreshold(rec[2]);
+  if (src == PERSIST_LOAD_RECOVERED) spam_save.markDirty();
+}
+
+void FilterRules::saveSpam(FILESYSTEM* fs) {
+  bool ok = saveStaged(fs, SPAM_CFG_FILE, spamWriteFile, this,
+                       spamValidateFile, NULL, spamValidateFile, NULL);
+  if (ok) spam_save.clear();
+  else spam_save.retryLater();
+}
+
 // ---------------------------------------------------------------- CLI commands
 
 static void cliStatus(FilterRules& filter, char* reply) {
@@ -1620,7 +1679,8 @@ static bool cliRuleIdx(FilterRules& filter, char* arg, int& idx, char* reply) {
   return true;
 }
 
-#define FILTER_USAGE "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|stats"
+#define FILTER_USAGE "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|spam|stats"
+#define SPAM_USAGE "Err - usage: spam [off|shadow|drop|threshold <1-100>|reset]"
 
 void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap* regions) {
   // An oversized command is refused whole rather than acted on as a prefix, and
@@ -1738,6 +1798,40 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
       strcpy(reply, "OK - advert cache cleared");
     } else {
       strcpy(reply, "Err - usage: ratelimit [advert <hours>|clear]");
+    }
+  } else if (strcmp(cmd, "spam") == 0) {
+    static const char* const mode_names[] = { "off", "shadow", "drop" };
+    char* sub = nextToken(&p);
+    if (sub == NULL) {
+      snprintf(reply, CLI_REPLY_MAX, "spam %s; threshold %u; scored %lu; flagged %lu; dropped %lu",
+               mode_names[filter.getSpamMode()], filter.getSpamThreshold(),
+               (unsigned long)filter.getSpamScored(), (unsigned long)filter.getSpamFlagged(),
+               (unsigned long)filter.getSpamDrops());
+    } else if (strcmp(sub, "threshold") == 0) {
+      long v;
+      if (!parseIntRange(nextToken(&p), 1, 100, &v)) {
+        strcpy(reply, "Err - threshold must be 1..100");
+      } else if (!cliNoExtra(p, reply, SPAM_USAGE)) {
+        return;
+      } else {
+        filter.setSpamThreshold((uint8_t)v);
+        snprintf(reply, CLI_REPLY_MAX, "OK - spam threshold %ld", v);
+      }
+    } else if (strcmp(sub, "reset") == 0) {
+      if (!cliNoExtra(p, reply, SPAM_USAGE)) return;
+      filter.resetSpamCounters();
+      strcpy(reply, "OK - spam counters reset");
+    } else {
+      int m = -1;
+      for (int i = 0; i <= SPAM_MODE_DROP; i++) if (strcmp(sub, mode_names[i]) == 0) m = i;
+      if (m < 0) {
+        strcpy(reply, SPAM_USAGE);
+      } else if (!cliNoExtra(p, reply, SPAM_USAGE)) {
+        return;
+      } else {
+        filter.setSpamMode((uint8_t)m);
+        snprintf(reply, CLI_REPLY_MAX, "OK - spam %s", mode_names[m]);
+      }
     }
   } else if (strcmp(cmd, "stats") == 0) {
     char* sub = nextToken(&p);
