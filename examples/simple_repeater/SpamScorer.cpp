@@ -30,7 +30,7 @@ uint16_t SpamScorer::bodyHash(const char* text, size_t len) {
   return (uint16_t)((h >> 16) ^ h);
 }
 
-SpamScorer::SpamScorer() : mode(SPAM_MODE_OFF), threshold(90), scored(0), flagged(0) {
+SpamScorer::SpamScorer() : mode(SPAM_DEFAULT_MODE <= SPAM_MODE_DROP ? SPAM_DEFAULT_MODE : SPAM_MODE_OFF), threshold(90), scored(0), flagged(0) {
   reset();
 }
 
@@ -42,6 +42,34 @@ void SpamScorer::reset() {
   cur = 0;
   rotate_set = false;
   rotate_at = 0;
+  names_loaded = false;   // forgotten history is a cold start again
+  warm_set = warming = false;
+  warm_until = 0;
+}
+
+void SpamScorer::namesHeader(uint32_t now_s, uint8_t out[SPAM_NAMES_HDR]) const {
+  const uint32_t left = rotate_set ? (rotate_at > now_s ? rotate_at - now_s : 0) : SPAM_BLOOM_ROTATE_S;
+  out[0] = SPAM_NAMES_VERSION;
+  out[1] = cur;
+  out[2] = (uint8_t)left; out[3] = (uint8_t)(left >> 8); out[4] = (uint8_t)(left >> 16); out[5] = (uint8_t)(left >> 24);
+}
+
+bool SpamScorer::namesHeaderValid(const uint8_t hdr[SPAM_NAMES_HDR]) {
+  const uint32_t left = hdr[2] | (uint32_t)hdr[3] << 8 | (uint32_t)hdr[4] << 16 | (uint32_t)hdr[5] << 24;
+  return hdr[0] == SPAM_NAMES_VERSION && hdr[1] <= 1 && left <= SPAM_BLOOM_ROTATE_S;
+}
+
+bool SpamScorer::namesRestored(uint32_t now_s, const uint8_t hdr[SPAM_NAMES_HDR]) {
+  if (!namesHeaderValid(hdr)) {
+    memset(bloom, 0, sizeof(bloom));
+    return false;
+  }
+  cur = hdr[1];
+  rotate_at = now_s + (hdr[2] | (uint32_t)hdr[3] << 8 | (uint32_t)hdr[4] << 16 | (uint32_t)hdr[5] << 24);
+  rotate_set = true;
+  names_loaded = true;
+  if (warm_set) warm_until = now_s;   // restored after scoring began: warm from now
+  return true;
 }
 
 bool SpamScorer::bloomTestSet(uint16_t h, uint32_t now_s) {
@@ -149,6 +177,11 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
 
 uint8_t SpamScorer::score(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8_t hops, uint16_t payload_len,
                           const char* sender, size_t sender_len, const char* text, size_t text_len) {
+  if (!warm_set) {   // first message since boot or reset: is the name memory warm?
+    warm_until = names_loaded ? now_s : now_s + SPAM_WARMUP_S;
+    warm_set = true;
+  }
+  warming = now_s < warm_until;
   float x[SPAM_NUM_FEATURES];
   observe(now_s, first_hop, chash, hops, payload_len, sender, sender_len, text, text_len, x);
 

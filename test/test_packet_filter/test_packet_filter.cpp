@@ -5266,15 +5266,23 @@ static uint8_t spamMsg(FilterRules& filter, const char* sender, const char* text
                              payload.data, payload.len, nullptr, 100);
 }
 
+// A node that rebooted with a saved name memory: no warm-up, drops allowed.
+static void warmSpam(FilterRules& filter, NativeFS& fs) {
+  FilterRules donor;
+  ASSERT_TRUE(donor.saveSpamNames(&fs));
+  filter.loadSpamNames(&fs);
+  ASSERT_TRUE(filter.spamNamesLoaded());
+}
+
 // A rotating-identity burst: 20 fresh random-looking names, one line, 20 s apart.
-static int spamBurst(FilterRules& filter, uint8_t expect_last) {
+static int spamBurst(FilterRules& filter, uint8_t expect_last, uint32_t base_ms = 1000000) {
   int drops = 0;
   uint8_t v = FILTER_ACT_ALLOW;
   for (int i = 0; i < 20; i++) {
     char name[9];
     for (int c = 0; c < 8; c++) name[c] = "ABCDEFGHJKLMNPQRSTUVWXYZ0123456789%*<>(+=$"[(i * 7 + c * 13) % 42];
     name[8] = 0;
-    v = spamMsg(filter, name, "Still clinging to the trademarks like a desperate leech.", 1000000 + i * 20000, i);
+    v = spamMsg(filter, name, "Still clinging to the trademarks like a desperate leech.", base_ms + i * 20000, i);
     if (v == FILTER_ACT_DROP) drops++;
   }
   EXPECT_EQ(v, expect_last);
@@ -5282,7 +5290,7 @@ static int spamBurst(FilterRules& filter, uint8_t expect_last) {
 }
 
 TEST_F(FilterTest, SpamCliModesAndThreshold) {
-  EXPECT_EQ(cli(filter, "spam"), "spam off; threshold 90; scored 0; flagged 0; dropped 0");
+  EXPECT_EQ(cli(filter, "spam"), "spam off; threshold 90; scored 0; flagged 0; dropped 0; warming up 24h (no drops)");
   EXPECT_EQ(cli(filter, "spam shadow"), "OK - spam shadow");
   EXPECT_EQ(filter.getSpamMode(), SPAM_MODE_SHADOW);
   EXPECT_EQ(cli(filter, "spam drop"), "OK - spam drop");
@@ -5291,8 +5299,8 @@ TEST_F(FilterTest, SpamCliModesAndThreshold) {
   EXPECT_EQ(cli(filter, "spam threshold 0"), "Err - threshold must be 1..100");
   EXPECT_EQ(cli(filter, "spam threshold 101"), "Err - threshold must be 1..100");
   EXPECT_EQ(filter.getSpamThreshold(), 75);
-  EXPECT_EQ(cli(filter, "spam bogus"), "Err - usage: spam [off|shadow|drop|threshold <1-100>|reset]");
-  EXPECT_EQ(cli(filter, "spam drop extra"), "Err - usage: spam [off|shadow|drop|threshold <1-100>|reset]");
+  EXPECT_EQ(cli(filter, "spam bogus"), "Err - usage: spam [off|shadow|drop|threshold <1-100>|last|reset]");
+  EXPECT_EQ(cli(filter, "spam drop extra"), "Err - usage: spam [off|shadow|drop|threshold <1-100>|last|reset]");
   EXPECT_EQ(cli(filter, "spam off"), "OK - spam off");
 }
 
@@ -5319,13 +5327,75 @@ TEST_F(FilterTest, SpamShadowCountsButNeverDrops) {
   EXPECT_EQ(filter.getSpamDrops(), 0u);
 }
 
+TEST_F(FilterTest, SpamLastListsNewestFlagsWithoutText) {
+  cli(filter, "spam shadow");
+  EXPECT_EQ(cli(filter, "spam last"), "spam last: none flagged");
+  spamBurst(filter, FILTER_ACT_ALLOW);
+  std::string last = cli(filter, "spam last");
+  EXPECT_LE(last.size(), (size_t)CLI_REPLY_MAX - 1);
+  EXPECT_NE(last.find("Public"), std::string::npos) << last;
+  EXPECT_NE(last.find(" s"), std::string::npos) << last;
+  EXPECT_EQ(last.find("trademarks"), std::string::npos) << last;   // never the message text
+  size_t entries = 1;
+  for (char c : last) entries += (c == ';');
+  EXPECT_LE(entries, (size_t)SPAM_LAST_N);
+  EXPECT_EQ(cli(filter, "spam last extra"), "Err - usage: spam [off|shadow|drop|threshold <1-100>|last|reset]");
+  cli(filter, "spam reset");
+  EXPECT_EQ(cli(filter, "spam last"), "spam last: none flagged");
+}
+
+TEST_F(FilterTest, SpamLastTrimsSenderOnUtf8Boundary) {
+  cli(filter, "spam shadow");
+  cli(filter, "spam threshold 1");   // flag everything
+  for (int i = 0; i < 10; i++) {
+    spamMsg(filter, "\xF0\x9F\xA6\x8A|\xF0\x9F\xA6\x8A|\xF0\x9F\xA6\x8A", "IMPORTANT, please read", 1000000 + i * 20000, i);
+  }
+  ASSERT_GT(filter.getSpamFlagged(), 0u);
+  std::string last = cli(filter, "spam last");
+  // 3 x 4-byte emoji + 2 bars = 14 bytes; 12 fit, so the third emoji is dropped whole
+  EXPECT_NE(last.find(" \xF0\x9F\xA6\x8A|\xF0\x9F\xA6\x8A| h"), std::string::npos) << last;
+}
+
 TEST_F(FilterTest, SpamDropModeDropsRotatingBurst) {
+  warmSpam(filter, fs);
   cli(filter, "spam drop");
   int drops = spamBurst(filter, FILTER_ACT_DROP);
   EXPECT_GT(drops, 0);
   EXPECT_EQ(filter.getSpamDrops(), (uint32_t)drops);
   EXPECT_EQ(cli(filter, "spam reset"), "OK - spam counters reset");
   EXPECT_EQ(filter.getSpamDrops(), 0u);
+}
+
+TEST_F(FilterTest, SpamColdStartFlagsButDoesNotDrop) {
+  cli(filter, "spam drop");   // no saved name memory: a first boot
+  EXPECT_EQ(spamBurst(filter, FILTER_ACT_ALLOW), 0);
+  EXPECT_GT(filter.getSpamFlagged(), 0u);
+  EXPECT_NE(cli(filter, "spam").find("warming up 24h (no drops)"), std::string::npos) << cli(filter, "spam");
+  // 24 h after the first message, drops begin
+  EXPECT_GT(spamBurst(filter, FILTER_ACT_DROP, 1000000 + SPAM_WARMUP_S * 1000 + 60000), 0);
+  EXPECT_NE(cli(filter, "spam").find("names learned"), std::string::npos) << cli(filter, "spam");
+}
+
+TEST_F(FilterTest, SpamNamesPersistAcrossReboot) {
+  cli(filter, "spam shadow");
+  spamMsg(filter, "Alice", "morning all", 1000000, 1);
+  ASSERT_TRUE(filter.saveSpamNames(&fs));
+  ASSERT_TRUE(fs.exists(SPAM_NAMES_FILE));
+  EXPECT_EQ(fs.files[SPAM_NAMES_FILE].size(), (size_t)(SPAM_NAMES_HDR + SPAM_NAMES_BYTES + 2));
+  FilterRules rebooted;
+  rebooted.begin(&fs);
+  EXPECT_TRUE(rebooted.spamNamesLoaded());
+  EXPECT_NE(cli(rebooted, "spam").find("names restored"), std::string::npos) << cli(rebooted, "spam");
+}
+
+TEST_F(FilterTest, SpamCorruptNamesFileIsIgnored) {
+  ASSERT_TRUE(filter.saveSpamNames(&fs));
+  fs.files[SPAM_NAMES_FILE][SPAM_NAMES_HDR + 100] ^= 0x40;   // bit rot: CRC no longer matches
+  fs.files.erase(std::string(SPAM_NAMES_FILE) + ".bak");
+  FilterRules rebooted;
+  rebooted.begin(&fs);
+  EXPECT_FALSE(rebooted.spamNamesLoaded());
+  EXPECT_NE(cli(rebooted, "spam").find("warming up"), std::string::npos);
 }
 
 TEST_F(FilterTest, SpamExplicitForwardRuleWins) {

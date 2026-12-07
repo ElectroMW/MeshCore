@@ -92,6 +92,75 @@ TEST(SpamScorer, ModesGateDropping) {
   EXPECT_EQ(s.getMode(), SPAM_MODE_OFF);
 }
 
+static float nmNew(SpamScorer& s, uint32_t t, const char* name) {
+  float x[SPAM_NUM_FEATURES];
+  s.observe(t, 0x21, 0x11, 3, 51, name, strlen(name), "morning all", 11, x);
+  return x[10];   // nm_new
+}
+
+static void moveNames(const SpamScorer& from, uint32_t t_from, SpamScorer& to, uint32_t t_to) {
+  uint8_t hdr[SPAM_NAMES_HDR];
+  from.namesHeader(t_from, hdr);
+  memcpy(to.namesBuffer(), from.namesData(), SPAM_NAMES_BYTES);
+  EXPECT_TRUE(to.namesRestored(t_to, hdr));
+}
+
+TEST(SpamScorer, RestoredNamesKeepRegularsKnown) {
+  SpamScorer before;
+  nmNew(before, 1000, "Alice");
+  nmNew(before, 2000, "Bob M0ABC");
+  SpamScorer rebooted, cold;
+  moveNames(before, 5000, rebooted, 10);   // a reboot: uptime starts again
+  EXPECT_TRUE(rebooted.namesLoaded());
+  EXPECT_EQ(nmNew(rebooted, 20, "Alice"), 0.0f);
+  EXPECT_EQ(nmNew(rebooted, 30, "Bob M0ABC"), 0.0f);
+  EXPECT_EQ(nmNew(rebooted, 40, "X7%Q2*ZP"), 1.0f);   // still spots a new name
+  EXPECT_EQ(nmNew(cold, 20, "Alice"), 1.0f);          // what a cold reboot did
+}
+
+TEST(SpamScorer, RestoreKeepsBloomRotationSchedule) {
+  SpamScorer before, after;
+  nmNew(before, 100, "Alice");                          // rotation due at 100 + 7 d
+  moveNames(before, 100 + 6 * 86400, after, 50);        // saved a day before rotation
+  nmNew(after, 50 + 86400 + 60, "Carol");               // past the rotation point
+  nmNew(after, 50 + 8 * 86400 + 60, "Dave");            // and a second rotation
+  EXPECT_EQ(nmNew(after, 50 + 8 * 86400 + 120, "Alice"), 1.0f);   // Alice aged out on schedule
+}
+
+TEST(SpamScorer, BadNamesHeaderIsRejected) {
+  SpamScorer s;
+  memset(s.namesBuffer(), 0xFF, SPAM_NAMES_BYTES);
+  uint8_t hdr[SPAM_NAMES_HDR] = { 9, 0, 0, 0, 0, 0 };   // unknown version
+  EXPECT_FALSE(s.namesRestored(10, hdr));
+  EXPECT_FALSE(s.namesLoaded());
+  EXPECT_EQ(nmNew(s, 20, "Alice"), 1.0f);               // the junk was cleared, not trusted
+}
+
+TEST(SpamScorer, ColdStartWarmsUpBeforeDropping) {
+  SpamScorer s;
+  s.setMode(SPAM_MODE_DROP);
+  s.setThreshold(0);   // every score counts, so only the warm-up decides
+  EXPECT_EQ(s.warmRemaining(0), SPAM_WARMUP_S);
+  uint8_t sc = s.score(100, 0x21, 0x11, 3, 51, "Alice", 5, "hello", 5);
+  EXPECT_TRUE(s.isWarming());
+  EXPECT_TRUE(s.flags(sc));          // still counted
+  EXPECT_FALSE(s.shouldDrop(sc));    // but not dropped
+  sc = s.score(100 + SPAM_WARMUP_S, 0x21, 0x11, 3, 51, "Alice", 5, "hello", 5);
+  EXPECT_FALSE(s.isWarming());
+  EXPECT_TRUE(s.shouldDrop(sc));
+}
+
+TEST(SpamScorer, RestoredNamesSkipWarmUp) {
+  SpamScorer before, after;
+  nmNew(before, 1000, "Alice");
+  moveNames(before, 1000, after, 5);
+  after.setMode(SPAM_MODE_DROP);
+  after.setThreshold(0);
+  uint8_t sc = after.score(10, 0x21, 0x11, 3, 51, "Alice", 5, "hello", 5);
+  EXPECT_FALSE(after.isWarming());
+  EXPECT_TRUE(after.shouldDrop(sc));
+}
+
 TEST(SpamScorer, StateFitsBudget) {
   // ring + new bits + two Bloom generations, plus a few scalars
   EXPECT_LE(sizeof(SpamScorer), 6400u);

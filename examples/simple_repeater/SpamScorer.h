@@ -35,9 +35,27 @@
 #define SPAM_NAMES_CAP     32
 #define SPAM_NUM_FEATURES  17
 
+// Name memory across reboots. The model leans on "never seen this sender name"
+// (the rotating-name campaigns), so an empty memory after a reboot makes every
+// regular look new. The filter saves the Bloom filter (SPAM_NAMES_BYTES) to
+// flash and restores it at boot; with nothing restored, the scorer still
+// scores and flags but does not drop for SPAM_WARMUP_S.
+#define SPAM_NAMES_HDR     6         // version, current generation, u32 s until rotation
+#define SPAM_NAMES_VERSION 1
+#define SPAM_NAMES_BYTES   (2 * SPAM_BLOOM_BITS / 8)
+#ifndef SPAM_WARMUP_S
+  #define SPAM_WARMUP_S    (24UL * 3600UL)
+#endif
+
 #define SPAM_MODE_OFF      0
 #define SPAM_MODE_SHADOW   1   // score and count, never drop
 #define SPAM_MODE_DROP     2
+
+// Mode a node starts in when no saved spam config exists. A build can set
+// -D SPAM_DEFAULT_MODE=1 to ship in shadow mode; a saved config always wins.
+#ifndef SPAM_DEFAULT_MODE
+  #define SPAM_DEFAULT_MODE SPAM_MODE_OFF
+#endif
 
 class SpamScorer {
   struct Event {
@@ -53,6 +71,10 @@ class SpamScorer {
   uint8_t cur;
   bool rotate_set;
   uint32_t rotate_at;
+
+  bool names_loaded;   // memory restored from flash since the last reset
+  bool warm_set, warming;
+  uint32_t warm_until;
 
   uint8_t mode;
   uint8_t threshold;   // 0..100
@@ -76,7 +98,8 @@ public:
                 const char* sender, size_t sender_len, const char* text, size_t text_len);
 
   // True when the operator's mode says this score should be dropped.
-  bool shouldDrop(uint8_t s) const { return mode == SPAM_MODE_DROP && s >= threshold; }
+  // Never while warming up: a cold name memory makes regulars look new.
+  bool shouldDrop(uint8_t s) const { return mode == SPAM_MODE_DROP && s >= threshold && !warming; }
   bool flags(uint8_t s) const { return mode != SPAM_MODE_OFF && s >= threshold; }
 
   uint8_t getMode() const { return mode; }
@@ -86,6 +109,20 @@ public:
   uint32_t getScored() const { return scored; }
   uint32_t getFlagged() const { return flagged; }
   void resetCounters() { scored = flagged = 0; }
+
+  // Name memory persistence (no filesystem here; the filter does the I/O).
+  void namesHeader(uint32_t now_s, uint8_t out[SPAM_NAMES_HDR]) const;
+  const uint8_t* namesData() const { return &bloom[0][0]; }
+  uint8_t* namesBuffer() { return &bloom[0][0]; }
+  static bool namesHeaderValid(const uint8_t hdr[SPAM_NAMES_HDR]);
+  // After namesBuffer() was filled: adopt it, or forget it if the header is bad.
+  bool namesRestored(uint32_t now_s, const uint8_t hdr[SPAM_NAMES_HDR]);
+  bool isWarming() const { return warming; }
+  bool namesLoaded() const { return names_loaded; }
+  uint32_t warmRemaining(uint32_t now_s) const {
+    if (!warm_set) return names_loaded ? 0 : SPAM_WARMUP_S;   // nothing scored yet
+    return now_s < warm_until ? warm_until - now_s : 0;
+  }
 
   static uint16_t fnv1a16(const uint8_t* data, size_t len);
   static uint16_t bodyHash(const char* text, size_t len);
