@@ -27,6 +27,30 @@ each node about once per window.
 → Full guide, including the complete predicate reference and CLI commands:
 **[FILTER.md](./FILTER.md)**
 
+### `any` region fallback
+
+Region scoping is hard to roll out if clients wait for repeaters to recognize
+their scope and repeater owners wait for clients to start using scopes. The
+`any` fallback lets repeaters adopt scopes gradually. It allows flooding by
+default for scoped packets whose transport code matches no configured region.
+Explicit region rules still take precedence, so a packet matching only denied
+regions stays blocked. Unscoped traffic follows the separate `*` wildcard policy.
+
+Repeater admins can use the region commands over the usual CLI:
+
+- `region get any` shows the current policy. `F` means flooding is allowed.
+- `region denyf any` restores the behavior of dropping floods with unknown
+  scopes. `region allowf any` enables the fallback again.
+- `region save` saves the policy across reboots.
+
+Existing clients can keep using their usual region. The repeater preserves a
+forwarded packet's transport scope. The name `any` can appear in a discovered
+region list, but it is reserved for repeater policy and has no transport key.
+The configured outbound default region remains a separate setting.
+
+See the [original upstream proposal](https://github.com/meshcore-dev/MeshCore/pull/1791)
+and [region adoption discussion](https://github.com/meshcore-dev/MeshCore/issues/1751).
+
 ### 🔋 Battery gate
 
 A configurable low-battery cut-off: below a set voltage the repeater stops
