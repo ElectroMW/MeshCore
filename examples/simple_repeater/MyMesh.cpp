@@ -588,6 +588,10 @@ bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
   // suspended); every other packet is the gate's to count and gate exactly
   // as before.
   if (fleet.checkForward(packet) && !battGate.checkForward()) return false;   // battery gate: repeating suspended (low battery)
+  if (packet->isRouteFlood() && req.getMode() != REQ_MODE_OFF && reqCheck(packet)) return false;   // request abuse / budget
+  if (packet->isRouteFlood() && qos.getMode() != QOS_MODE_OFF
+      && qos.forwardDrop(millis(), qosClassOf(packet->getPayloadType()), packet->getPathHashCount(),
+                         _radio->getEstAirtimeFor(packet->getRawLength()))) return false;   // QoS level 2 (active only)
   // est_air_ms only feeds the filter's airtime telemetry, so it is computed
   // only when the filter is enabled; with `filter off` nothing about the
   // receive path is spent on it (the value would never be read).
@@ -699,6 +703,15 @@ void MyMesh::logRx(mesh::Packet *pkt, int len, float score) {
   mqttObserver.capture(pkt, score);
 #endif
   fleet.onHeardPacket(pkt);   // ack repeat confirmation (pre-dedup receive hook)
+  if (qos.getMode() != QOS_MODE_OFF) {   // every decoded copy, duplicates included
+    uint8_t h[MAX_HASH_SIZE];
+    pkt->calculatePacketHash(h);
+    uint32_t key;
+    memcpy(&key, h, sizeof(key));
+    const uint8_t n = pkt->getPathHashCount();
+    const uint8_t last_hop = n > 0 ? pkt->path[(n - 1) * pkt->getPathHashSize()] : 0;
+    qos.onRx(millis(), key, pkt->isRouteFlood(), n, last_hop, pkt->getSNR(), _radio->getEstAirtimeFor(len));
+  }
 
 #ifdef WITH_BRIDGE
   if (_prefs.bridge_pkt_src == 1) {
@@ -730,6 +743,7 @@ void MyMesh::logTx(mesh::Packet *pkt, int len) {
   // a fallback send (paused/inactive) goes out on primary whatever the packet
   // asked for.
   if (radio2.isScanning()) radio2.noteTx(radio2.currentProfile());
+  qos.onTx(millis(), _radio->getEstAirtimeFor(len));
 #ifdef WITH_MQTT_OBSERVER
   mqttObserver.captureTx(pkt);
 #endif
@@ -759,6 +773,10 @@ void MyMesh::logTx(mesh::Packet *pkt, int len) {
 }
 
 void MyMesh::logTxFail(mesh::Packet *pkt, int len) {
+  if (qos_cancelled) {   // the QoS policy cancelled this relay: not a radio failure
+    qos_cancelled = false;
+    return;
+  }
   ota.onTxResult(pkt, false);
   if (_logging) {
     File f = openAppend(PACKET_LOG_FILE);
@@ -778,6 +796,12 @@ int MyMesh::calcRxDelay(float score, uint32_t air_time) const {
 
 uint32_t MyMesh::getRetransmitDelay(const mesh::Packet *packet) {
   uint32_t t = (_radio->getEstAirtimeFor(packet->getPathByteLen() + packet->payload_len + 2) * _prefs.tx_delay_factor);
+  // QoS level 1: requests, flood adverts and far floods wait longer (active only).
+  // A flood relay of someone else's packet carries our hash last in its path.
+  const uint8_t n = packet->getPathHashCount(), sz = packet->getPathHashSize();
+  if (qos.getMode() != QOS_MODE_OFF && packet->isRouteFlood() && n >= 1 && self_id.isHashMatch(&packet->path[(n - 1) * sz], sz)) {
+    t *= qos.delayMult(millis(), qosClassOf(packet->getPayloadType()), n - 1);
+  }
   return getRNG()->nextInt(0, 5*t + 1);
 }
 uint32_t MyMesh::getDirectRetransmitDelay(const mesh::Packet *packet) {
@@ -1384,6 +1408,8 @@ void MyMesh::begin(FILESYSTEM *fs) {
 #endif
   acl.load(_fs, self_id);
   filter.begin(fs);
+  loadQosCfg(fs);
+  modelBegin(fs);
   ham.load(_fs);
   battGate.begin(fs);
   ota.begin(fs, &battGate, &board, FIRMWARE_VERSION, getRNG());
@@ -1570,8 +1596,363 @@ void MyMesh::setTxPower(int8_t power_dbm) {
   ham.noteRadioPower(power_dbm, radio_driver.lastTxPowerOk());
 }
 
+QosClass MyMesh::qosClassOf(uint8_t payload_type) {
+  return payload_type == PAYLOAD_TYPE_ADVERT ? QOS_CLASS_ADVERT
+       : (payload_type == PAYLOAD_TYPE_REQ || payload_type == PAYLOAD_TYPE_ANON_REQ) ? QOS_CLASS_REQUEST : QOS_CLASS_HUMAN;
+}
+
 bool MyMesh::onBeforeTransmit(mesh::Packet* pkt) {
+  // QoS: a flood relay of someone else's packet carries our hash last in its path.
+  const uint8_t n = pkt->getPathHashCount(), sz = pkt->getPathHashSize();
+  if (qos.getMode() != QOS_MODE_OFF && pkt->isRouteFlood() && n >= 1 && self_id.isHashMatch(&pkt->path[(n - 1) * sz], sz)) {
+    uint8_t h[MAX_HASH_SIZE];
+    pkt->calculatePacketHash(h);
+    uint32_t key;
+    memcpy(&key, h, sizeof(key));
+    if (qos.onRelay(millis(), key, n - 1, qosClassOf(pkt->getPayloadType()), pkt->payload_len + n,
+                    _radio->getEstAirtimeFor(pkt->getRawLength()))) {
+      qos_cancelled = true;   // active and busy: the policy says this relay is redundant
+      return false;
+    }
+  }
   return ham.prepareTransmit(radio_driver, pkt, hamAdvertName(), _prefs.tx_power_dbm);
+}
+
+// Flooded requests are scored and charged to their sender's budget; replies
+// (RESPONSE / PATH) are remembered so a request that gets answered is not
+// mistaken for a retry loop. Each unique flood passes here once.
+bool MyMesh::reqCheck(const mesh::Packet* pkt) {
+  const uint8_t t = pkt->getPayloadType();
+  const uint32_t now_s = millis() / 1000;
+  if ((t == PAYLOAD_TYPE_RESPONSE || t == PAYLOAD_TYPE_PATH) && pkt->payload_len >= 2) {
+    req.reply(now_s, pkt->payload[0], pkt->payload[1]);
+    return false;
+  }
+  const bool anon = t == PAYLOAD_TYPE_ANON_REQ;
+  if (t != PAYLOAD_TYPE_REQ && !anon) return false;
+  if (pkt->payload_len < (anon ? 33 : 2)) return false;
+  return req.check(now_s, &pkt->payload[1], anon ? 8 : 1, pkt->payload[0], pkt->getPathHashCount(),
+                   pkt->payload_len, anon, qos.getMode() != QOS_MODE_OFF ? qos.getLevel() : 0);
+}
+
+// QoS and request settings: one small record, written through the staged save.
+#define QOS_CFG_FILE    "/qos_cfg"
+#define QOS_CFG_VERSION 1
+#define QOS_CFG_BYTES   6   // version, qos mode, req mode, req threshold, req budget (u16 LE)
+
+static bool qosCfgValid(File& f, void* ctx) {
+  (void)ctx;
+  uint8_t r[QOS_CFG_BYTES];
+  if (f.read(r, QOS_CFG_BYTES) != QOS_CFG_BYTES) return false;
+  return r[0] == QOS_CFG_VERSION && r[1] <= QOS_MODE_ACTIVE && r[2] <= REQ_MODE_DROP && r[3] <= 101
+         && (r[4] | r[5] << 8) <= 1000;
+}
+
+static bool qosCfgWrite(File& f, void* ctx) {
+  const uint8_t* r = (const uint8_t*)ctx;
+  return f.write(r, QOS_CFG_BYTES) == QOS_CFG_BYTES;
+}
+
+void MyMesh::loadQosCfg(FILESYSTEM* fs) {
+  char path[64];
+  if (chooseConfigToLoad(fs, QOS_CFG_FILE, qosCfgValid, NULL, path, sizeof(path)) == PERSIST_LOAD_NONE) return;
+  File f = fsOpenRead(fs, path);
+  if (!f) return;
+  uint8_t r[QOS_CFG_BYTES];
+  const bool ok = f.read(r, QOS_CFG_BYTES) == QOS_CFG_BYTES;
+  f.close();
+  if (!ok) return;
+  qos.setMode(r[1]);
+  req.setMode(r[2]);
+  req.setThreshold(r[3]);
+  req.setBudget((uint16_t)(r[4] | r[5] << 8));
+}
+
+bool MyMesh::saveQosCfg() {
+  const uint16_t b = req.getBudget();
+  uint8_t r[QOS_CFG_BYTES] = { QOS_CFG_VERSION, qos.getMode(), req.getMode(), req.getThreshold(),
+                               (uint8_t)b, (uint8_t)(b >> 8) };
+  return saveStaged(_fs, QOS_CFG_FILE, qosCfgWrite, r, qosCfgValid, NULL, qosCfgValid, NULL);
+}
+
+// ---------------------------------------------------------------- spam model sync over LoRa
+#define MODEL_CFG_FILE  "/model_cfg"
+#define MODEL_FILE      "/spam_model"
+#define MODEL_PREV_FILE "/spam_model_prev"
+
+static bool modelCfgValid(File& f, void* ctx) {
+  (void)ctx;
+  static uint8_t b[MS_CFG_BYTES];   // static: off the small loop-task stack (single-threaded use)
+  return f.read(b, MS_CFG_BYTES) == MS_CFG_BYTES && ModelSync::cfgValid(b, MS_CFG_BYTES);
+}
+static bool modelPkgValid(File& f, void* ctx) {
+  (void)ctx;
+  uint8_t b[16];
+  size_t n = 0;
+  int r;
+  while ((r = f.read(b, sizeof(b))) > 0) n += r;
+  return n == MS_PKG_MAX;   // the signature is checked again on every load
+}
+struct ModelBlob { const uint8_t* d; size_t n; };
+static bool modelBlobWrite(File& f, void* ctx) {
+  const ModelBlob* b = (const ModelBlob*)ctx;
+  return f.write(b->d, b->n) == b->n;
+}
+static bool modelSaveFile(FILESYSTEM* fs, const char* name, const uint8_t* d, size_t n, PersistValidateFn valid) {
+  ModelBlob b = { d, n };
+  return saveStaged(fs, name, modelBlobWrite, &b, valid, NULL, valid, NULL);
+}
+static bool modelLoadFile(FILESYSTEM* fs, const char* name, uint8_t* d, size_t n, PersistValidateFn valid) {
+  char path[64];
+  if (chooseConfigToLoad(fs, name, valid, NULL, path, sizeof(path)) == PERSIST_LOAD_NONE) return false;
+  File f = fsOpenRead(fs, path);
+  if (!f) return false;
+  const bool ok = f.read(d, n) == (int)n;
+  f.close();
+  return ok;
+}
+
+bool MyMesh::saveModelCfg() {
+  static uint8_t b[MS_CFG_BYTES];   // static: off the small loop-task stack
+  msync.cfgBytes(b);
+  return modelSaveFile(_fs, MODEL_CFG_FILE, b, sizeof(b), modelCfgValid);
+}
+
+bool MyMesh::modelInstall(void* ctx, const uint8_t* sp, size_t len) {
+  MyMesh* m = (MyMesh*)ctx;
+  if (!m->filter.spamScorer().useModelPackage(sp, len - MS_SIG)) return false;
+  if (m->model_io == 0 && m->msync.heldLen() == MS_PKG_MAX) {   // the model it replaces becomes the rollback copy
+    memcpy(m->model_prev_buf, m->msync.held(), MS_PKG_MAX);
+    m->model_prev_pending = true;
+  }
+  if (m->model_io != 1) m->model_pkg_pending = true;   // loop() writes msync.held() once it holds the new one
+  (void)len;
+  return true;
+}
+
+bool MyMesh::modelSend(void* ctx, const uint8_t* p, size_t len, uint32_t delay_ms) {
+  MyMesh* m = (MyMesh*)ctx;
+  mesh::Packet* pkt = m->obtainNewPacket();
+  if (!pkt) return false;
+  pkt->header = (PAYLOAD_TYPE_RAW_CUSTOM << PH_TYPE_SHIFT);
+  pkt->payload_len = (uint16_t)len;
+  memcpy(pkt->payload, p, len);
+  m->sendZeroHop(pkt, delay_ms);
+  return true;
+}
+
+void MyMesh::modelSign(void* ctx, uint8_t* sig, const uint8_t* msg, size_t len) {
+  ((MyMesh*)ctx)->self_id.sign(sig, msg, (int)len);
+}
+
+bool MyMesh::modelVerify(const uint8_t* sig, const uint8_t* pub, const uint8_t* msg, size_t len) {
+  mesh::Identity id(pub);
+  return id.verify(sig, msg, (int)len);
+}
+
+float MyMesh::modelBusy(void* ctx) {
+  MyMesh* m = (MyMesh*)ctx;
+  return m->qos.getMode() != QOS_MODE_OFF ? m->qos.busy(millis()) : 0.0f;   // QoS off: busy unknown, treat as quiet
+}
+
+uint32_t MyMesh::modelRand(void* ctx, uint32_t lo, uint32_t hi) {
+  return ((MyMesh*)ctx)->getRNG()->nextInt(lo, hi + 1);
+}
+
+void MyMesh::modelBegin(FILESYSTEM* fs) {
+  model_local_len = 0;
+  static uint8_t cfg[MS_CFG_BYTES];
+  if (modelLoadFile(fs, MODEL_CFG_FILE, cfg, sizeof(cfg), modelCfgValid)) msync.loadCfg(cfg, sizeof(cfg));
+  ModelSyncIO io = { this, modelSend, modelSign, modelVerify, modelInstall, modelBusy, modelRand, { 0 } };
+  memcpy(io.self_pub, self_id.pub_key, MS_KEY);
+  msync.begin(io, millis() / 1000, filter.spamScorer().modelVersion());
+  if (modelLoadFile(fs, MODEL_FILE, model_local, MS_PKG_MAX, modelPkgValid)) {
+    model_io = 1;   // restoring: no file writes
+    msync.offer(model_local, MS_PKG_MAX, millis() / 1000, true);
+  }
+  model_io = 0;
+}
+
+// Deferred model and settings work, from loop(): never inside a command or receive handler.
+void MyMesh::modelService() {
+  if (qos_cfg_save.due()) { if (saveQosCfg()) qos_cfg_save.clear(); else qos_cfg_save.retryLater(); }
+  if (model_commit_pending) {
+    model_commit_pending = false;
+    const uint8_t r = msync.offer(model_local, model_local_len, millis() / 1000);
+    model_local_len = 0;
+    if (r != MS_OK) MESH_DEBUG_PRINTLN("model commit refused: %s", ModelSync::resultText(r));
+  }
+  if (model_rollback_pending) {
+    model_rollback_pending = false;
+    const bool have_prev = modelLoadFile(_fs, MODEL_PREV_FILE, model_local, MS_PKG_MAX, modelPkgValid);
+    model_io = 2;
+    const bool prev = msync.rollback(have_prev ? model_local : NULL, MS_PKG_MAX, SpamScorer::builtinVersion());
+    model_io = 0;
+    if (!prev) {
+      filter.spamScorer().useBuiltinModel();
+      _fs->remove(MODEL_FILE);
+      model_pkg_pending = false;
+    }
+    model_cfg_save.markDirty();
+  }
+  if (model_prev_pending) {
+    model_prev_pending = false;
+    modelSaveFile(_fs, MODEL_PREV_FILE, model_prev_buf, MS_PKG_MAX, modelPkgValid);
+  }
+  if (model_pkg_pending && msync.heldLen() == MS_PKG_MAX) {
+    model_pkg_pending = false;
+    modelSaveFile(_fs, MODEL_FILE, msync.held(), MS_PKG_MAX, modelPkgValid);
+    model_cfg_save.markDirty();   // blocked version / owner travel with the model
+  }
+  if (model_cfg_save.due()) { if (saveModelCfg()) model_cfg_save.clear(); else model_cfg_save.retryLater(); }
+}
+
+void MyMesh::onRawDataRecv(mesh::Packet* packet) {
+  if (packet->payload_len >= 2 && packet->payload[0] == 'M' && packet->payload[1] == 'D')
+    msync.onRaw(millis() / 1000, packet->payload, packet->payload_len);
+}
+
+static int modelHexNibble(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+// Parse hex into out; returns bytes written, or -1 on bad hex / too long.
+static int parseHex(const char* s, uint8_t* out, size_t max) {
+  size_t n = 0;
+  while (s[0] && s[0] != ' ') {
+    const int hi = modelHexNibble(s[0]), lo = s[1] ? modelHexNibble(s[1]) : -1;
+    if (hi < 0 || lo < 0 || n >= max) return -1;
+    out[n++] = (uint8_t)(hi << 4 | lo);
+    s += 2;
+  }
+  return (int)n;
+}
+
+
+#define MODEL_USAGE "Err - usage: model [sync on|off|owner <hex>|trust add <hex>|trust del <hex>|trust list|put <off> <hex>|commit|rollback|beacon]"
+void MyMesh::modelCLI(const char* sub, char* reply) {
+  const uint32_t now_s = millis() / 1000;
+  if (*sub == 0) {
+    msync.formatStatus(reply, CLI_REPLY_MAX, filter.spamScorer().modelBuiltin());
+  } else if (strcmp(sub, "sync on") == 0 || strcmp(sub, "sync off") == 0) {
+    msync.enabled = sub[6] == 'n';
+    model_cfg_save.markDirty();
+    snprintf(reply, CLI_REPLY_MAX, "OK - model %s", sub);
+  } else if (memcmp(sub, "owner ", 6) == 0 || memcmp(sub, "trust add ", 10) == 0) {
+    const bool owner = sub[0] == 'o';
+    uint8_t k[MS_KEY];
+    if (parseHex(sub + (owner ? 6 : 10), k, sizeof(k)) != MS_KEY) {
+      strcpy(reply, "Err - need a 64-hex-digit public key");
+      return;
+    }
+    if (owner) msync.setOwner(k);
+    else if (!msync.addTrust(k)) {
+      snprintf(reply, CLI_REPLY_MAX, "Err - trusted list full (%d)", MS_TRUST_MAX);
+      return;
+    }
+    model_cfg_save.markDirty();
+    snprintf(reply, CLI_REPLY_MAX, "OK - %s %02x%02x%02x%02x", owner ? "owner" : "trusted", k[0], k[1], k[2], k[3]);
+  } else if (memcmp(sub, "trust del ", 10) == 0) {
+    uint8_t k[MS_KEY];
+    const int n = parseHex(sub + 10, k, sizeof(k));
+    if (n < 4 || !msync.delTrust(k, (size_t)n)) {
+      strcpy(reply, "Err - no trusted key starts with that (give 8+ hex digits)");
+      return;
+    }
+    model_cfg_save.markDirty();
+    strcpy(reply, "OK - removed");
+  } else if (strcmp(sub, "trust list") == 0) {
+    int w = snprintf(reply, CLI_REPLY_MAX, "trusted %u:", msync.n_trust);
+    for (int i = 0; i < msync.n_trust && w > 0 && w + 10 < CLI_REPLY_MAX; i++) {
+      w += snprintf(reply + w, CLI_REPLY_MAX - w, " %02x%02x%02x%02x", msync.trust[i][0], msync.trust[i][1],
+                    msync.trust[i][2], msync.trust[i][3]);
+    }
+  } else if (memcmp(sub, "put ", 4) == 0) {
+    const long off = atol(sub + 4);
+    const char* hex = strchr(sub + 4, ' ');
+    if (off < 0 || off >= MS_PKG_MAX || !hex) {
+      strcpy(reply, MODEL_USAGE);
+      return;
+    }
+    const int n = parseHex(hex + 1, model_local + off, MS_PKG_MAX - off);
+    if (n <= 0) {
+      strcpy(reply, "Err - bad hex or past the end of the package");
+      return;
+    }
+    if (off == 0) model_local_len = 0;   // a new upload starts at offset 0
+    if (off + n > model_local_len) model_local_len = (uint16_t)(off + n);
+    snprintf(reply, CLI_REPLY_MAX, "OK - %u/%u bytes", model_local_len, (unsigned)MS_PKG_MAX);
+  } else if (strcmp(sub, "commit") == 0) {
+    if (model_local_len != MS_PKG_MAX) {
+      snprintf(reply, CLI_REPLY_MAX, "Err - have %u of %u bytes", model_local_len, (unsigned)MS_PKG_MAX);
+      return;
+    }
+    model_commit_pending = true;   // checked and installed by loop(); see `model`
+    strcpy(reply, "OK - checking; run `model` in a few seconds");
+  } else if (strcmp(sub, "rollback") == 0) {
+    model_rollback_pending = true;
+    snprintf(reply, CLI_REPLY_MAX, "OK - rolling back from v%lu; run `model` in a few seconds",
+             (unsigned long)msync.active_version);
+  } else if (strcmp(sub, "beacon") == 0) {
+    if (msync.heldLen() == 0) {
+      strcpy(reply, "Err - no signed model held (the built-in one is not sent)");
+      return;
+    }
+    msync.beaconNow(now_s);
+    strcpy(reply, "OK - beacon queued");
+  } else {
+    strcpy(reply, MODEL_USAGE);
+  }
+}
+
+#define REQ_USAGE "Err - usage: req [shadow|drop|off|last|reset|threshold N|budget N]"
+void MyMesh::reqCLI(const char* sub, char* reply) {
+  if (*sub == 0) {
+    req.formatStatus(reply, CLI_REPLY_MAX);
+  } else if (strcmp(sub, "last") == 0) {
+    req.formatLast(reply, CLI_REPLY_MAX, millis() / 1000);
+  } else if (strcmp(sub, "reset") == 0) {
+    req.reset();
+    strcpy(reply, "OK - req history and counters reset");
+  } else if (strcmp(sub, "shadow") == 0 || strcmp(sub, "drop") == 0 || strcmp(sub, "off") == 0) {
+    req.setMode(sub[0] == 's' ? REQ_MODE_SHADOW : sub[0] == 'd' ? REQ_MODE_DROP : REQ_MODE_OFF);
+    if (req.getMode() == REQ_MODE_OFF) req.reset();
+    qos_cfg_save.markDirty();
+    snprintf(reply, CLI_REPLY_MAX, "OK - req %s", sub);
+  } else if (memcmp(sub, "threshold ", 10) == 0 || memcmp(sub, "budget ", 7) == 0) {
+    const bool thr = sub[0] == 't';
+    const long v = atol(sub + (thr ? 10 : 7));
+    if (v < 0 || v > (thr ? 101 : 1000)) {
+      strcpy(reply, REQ_USAGE);
+    } else {
+      if (thr) req.setThreshold((uint8_t)v); else req.setBudget((uint16_t)v);
+      qos_cfg_save.markDirty();
+      snprintf(reply, CLI_REPLY_MAX, "OK - req %s %ld", thr ? "threshold" : "budget", v);
+    }
+  } else {
+    strcpy(reply, REQ_USAGE);
+  }
+}
+
+#define QOS_USAGE "Err - usage: qos [shadow|active|off|feat|reset]"
+void MyMesh::qosCLI(const char* sub, char* reply) {
+  if (*sub == 0) {
+    qos.formatStatus(reply, CLI_REPLY_MAX, millis());
+  } else if (strcmp(sub, "feat") == 0) {
+    qos.formatFeatures(reply, CLI_REPLY_MAX);
+  } else if (strcmp(sub, "reset") == 0) {
+    qos.reset();
+    strcpy(reply, "OK - qos counters reset");
+  } else if (strcmp(sub, "shadow") == 0 || strcmp(sub, "active") == 0 || strcmp(sub, "off") == 0) {
+    qos.setMode(sub[0] == 's' ? QOS_MODE_SHADOW : sub[0] == 'a' ? QOS_MODE_ACTIVE : QOS_MODE_OFF);
+    if (qos.getMode() == QOS_MODE_OFF) qos.reset();
+    qos_cfg_save.markDirty();
+    snprintf(reply, CLI_REPLY_MAX, "OK - qos %s", sub);
+  } else {
+    strcpy(reply, QOS_USAGE);
+  }
 }
 
 bool MyMesh::setRxBoostedGain(bool enable) {
@@ -1794,6 +2175,33 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     const char* sub = command + 6;
     while (*sub == ' ') sub++;
     filterCLI(filter, sub, reply, &region_map);
+  } else if (strcmp(command, "monitor") == 0) {
+    // shadow models on one line: spam scored/flagged/dropped, requests
+    // scored/flagged/over budget/dropped, then the QoS controller
+    static const char* const spam_modes[] = { "off", "shadow", "drop" };
+    int w = snprintf(reply, CLI_REPLY_MAX, "spam %s %lu/%lu/%lu | ", spam_modes[filter.getSpamMode()],
+                     (unsigned long)filter.getSpamScored(), (unsigned long)filter.getSpamFlagged(),
+                     (unsigned long)filter.getSpamDrops());
+    if (w > 0 && w < CLI_REPLY_MAX) {
+      req.formatBrief(reply + w, CLI_REPLY_MAX - w);
+      w += strlen(reply + w);
+    }
+    if (w > 0 && w + 3 < CLI_REPLY_MAX) {
+      strcpy(reply + w, " | ");
+      qos.formatBrief(reply + w + 3, CLI_REPLY_MAX - w - 3, millis());
+    }
+  } else if (memcmp(command, "req", 3) == 0 && (command[3] == ' ' || command[3] == 0)) {
+    const char* sub = command + 3;
+    while (*sub == ' ') sub++;
+    reqCLI(sub, reply);
+  } else if (memcmp(command, "model", 5) == 0 && (command[5] == ' ' || command[5] == 0)) {
+    const char* sub = command + 5;
+    while (*sub == ' ') sub++;
+    modelCLI(sub, reply);
+  } else if (memcmp(command, "qos", 3) == 0 && (command[3] == ' ' || command[3] == 0)) {
+    const char* sub = command + 3;
+    while (*sub == ' ') sub++;
+    qosCLI(sub, reply);
   } else if (memcmp(command, "battery", 7) == 0 && (command[7] == ' ' || command[7] == 0)) {
     const char* sub = command + 7;
     while (*sub == ' ') sub++;
@@ -1897,6 +2305,9 @@ void MyMesh::loop() {
 #endif
 
   mesh::Mesh::loop();
+  qos.tick(millis());   // ladder level and time-at-level
+  msync.loop(millis() / 1000);
+  modelService();
 
   if (radio2.needsService()) {
     radio2.loop(_fs, _mgr->getOutboundTotal() == 0);

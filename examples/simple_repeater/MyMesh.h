@@ -38,6 +38,9 @@
 #include <helpers/RoutingPolicy.h>
 #include "RateLimiter.h"
 #include "PacketFilter.h"
+#include "QosShadow.h"
+#include "RequestScorer.h"
+#include "ModelSync.h"
 #include "BatteryGate.h"
 #include "FleetManager.h"
 #include "ChatBot.h"
@@ -129,6 +132,21 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   RateLimiter discover_limiter, anon_limiter;
   FilterRules filter;
   BatteryGate battGate;
+  QosShadow qos;               // airtime controller: shadow (counts) or active (acts when busy)
+  bool qos_cancelled = false;  // the last transmit was a relay the QoS policy cancelled
+  RequestScorer req;           // flooded request abuse scorer + per-sender budget
+  ModelSync msync;             // spam model updates over LoRa (owner-signed, from trusted repeaters)
+  uint8_t model_io = 0;        // install callback: 0 save files, 1 boot restore (no save), 2 rollback
+  uint8_t model_local[MS_PKG_MAX];   // `model put` staging
+  uint16_t model_local_len = 0;
+  // File writes and heavy model work never run inside a command handler: a
+  // remote-admin command arrives deep in the radio receive path, where the
+  // stack is small. Commands mark work here; loop() does it.
+  LazySave qos_cfg_save, model_cfg_save;
+  bool model_pkg_pending = false, model_prev_pending = false;
+  bool model_commit_pending = false, model_rollback_pending = false;
+  uint8_t model_prev_buf[MS_PKG_MAX];
+  void modelService();
   FleetManager fleet;
   ChatBot bot;
   MeshClockSync meshClock;
@@ -195,6 +213,22 @@ protected:
   void logRx(mesh::Packet* pkt, int len, float score) override;
   void logTx(mesh::Packet* pkt, int len) override;
   void logTxFail(mesh::Packet* pkt, int len) override;
+  void qosCLI(const char* sub, char* reply);
+  void reqCLI(const char* sub, char* reply);
+  bool reqCheck(const mesh::Packet* pkt);
+  static QosClass qosClassOf(uint8_t payload_type);
+  void modelBegin(FILESYSTEM* fs);
+  void modelCLI(const char* sub, char* reply);
+  bool saveModelCfg();
+  static bool modelInstall(void* ctx, const uint8_t* sp, size_t len);
+  static bool modelSend(void* ctx, const uint8_t* p, size_t len, uint32_t delay_ms);
+  static void modelSign(void* ctx, uint8_t* sig, const uint8_t* msg, size_t len);
+  static bool modelVerify(const uint8_t* sig, const uint8_t* pub, const uint8_t* msg, size_t len);
+  static float modelBusy(void* ctx);
+  static uint32_t modelRand(void* ctx, uint32_t lo, uint32_t hi);
+  void onRawDataRecv(mesh::Packet* packet) override;
+  void loadQosCfg(FILESYSTEM* fs);
+  bool saveQosCfg();
   // Pick public or private TX power for this one physical transmit. The radio2
   // profile has already been selected by the dispatcher at this point.
   bool onBeforeTransmit(mesh::Packet* pkt) override;
