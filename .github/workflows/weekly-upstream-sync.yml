@@ -1,0 +1,56 @@
+name: Weekly upstream sync
+
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: weekly-upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'ElectroMW/MeshCore'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        branch:
+          - main
+          - dev
+          - e22p-support
+          - feature/add-default-region-scope-support
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.branch }}
+          fetch-depth: 0
+
+      - name: Merge upstream main
+        shell: bash
+        env:
+          TARGET_BRANCH: ${{ matrix.branch }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch --no-tags https://github.com/meshcore-dev/MeshCore.git refs/heads/main
+          upstream=$(git rev-parse FETCH_HEAD)
+          if git merge-base --is-ancestor "$upstream" HEAD; then
+            echo "$TARGET_BRANCH already contains upstream $upstream."
+            exit 0
+          fi
+
+          if ! git merge --no-edit "$upstream"; then
+            git diff --name-only --diff-filter=U
+            if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+              git merge --abort
+            fi
+            echo "::error::Could not merge upstream $upstream into $TARGET_BRANCH."
+            exit 1
+          fi
+
+          git push origin "HEAD:refs/heads/$TARGET_BRANCH"
