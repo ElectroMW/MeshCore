@@ -39,10 +39,51 @@ TEST(RegionScope, FallbackAppliesOnlyToUnknownScopes) {
   EXPECT_EQ(map.findMatch(&packet, REGION_DENY_FLOOD), nullptr);
   TransportKey key;
   EXPECT_EQ(map.getTransportKeysFor(*fallback, &key, 1), 0);
+}
 
-  char names[4];
-  EXPECT_EQ(map.exportNamesTo(names, sizeof(names), REGION_DENY_FLOOD, true), 3);
-  EXPECT_STREQ(names, "any");
+TEST(RegionScope, UnscopedTrafficUsesTheWildcardPolicy) {
+  TransportKeyStore store;
+  RegionMap map(store);
+  auto* fallback = map.findById(ANY_REGION_ID);
+  ASSERT_NE(fallback, nullptr);
+  auto& wildcard = map.getWildcard();
+  mesh::Packet packet;
+
+  wildcard.flags = REGION_DENY_FLOOD;
+  packet.transport_codes[0] = 0;
+  EXPECT_EQ(map.findMatch(&packet, REGION_DENY_FLOOD), nullptr);
+  packet.transport_codes[0] = 8;
+  EXPECT_EQ(map.findMatch(&packet, REGION_DENY_FLOOD), fallback);
+
+  wildcard.flags = 0;
+  fallback->flags = REGION_DENY_FLOOD;
+  packet.transport_codes[0] = 0;
+  EXPECT_EQ(map.findMatch(&packet, REGION_DENY_FLOOD), &wildcard);
+  packet.transport_codes[0] = 8;
+  EXPECT_EQ(map.findMatch(&packet, REGION_DENY_FLOOD), nullptr);
+}
+
+TEST(RegionScope, RegionListFitsExactlyAndLeavesShortBuffersTerminated) {
+  TransportKeyStore store;
+  RegionMap map(store);
+  char names[6];
+
+  EXPECT_EQ(map.exportNamesTo(names, sizeof(names), REGION_DENY_FLOOD), 5);
+  EXPECT_STREQ(names, "*,any");
+
+  char shortNames[5];
+  EXPECT_EQ(map.exportNamesTo(shortNames, sizeof(shortNames), REGION_DENY_FLOOD), 1);
+  EXPECT_STREQ(shortNames, "*");
+
+  char empty[1] = {'x'};
+  EXPECT_EQ(map.exportNamesTo(empty, sizeof(empty), REGION_DENY_FLOOD), 0);
+  EXPECT_STREQ(empty, "");
+  EXPECT_EQ(map.exportNamesTo(nullptr, 0, REGION_DENY_FLOOD), 0);
+
+  map.findById(ANY_REGION_ID)->flags = REGION_DENY_FLOOD;
+  char denied[4];
+  EXPECT_EQ(map.exportNamesTo(denied, sizeof(denied), REGION_DENY_FLOOD, true), 3);
+  EXPECT_STREQ(denied, "any");
 }
 
 TEST(RegionScope, PersistsFallbackAlongsideDefaultAndHome) {

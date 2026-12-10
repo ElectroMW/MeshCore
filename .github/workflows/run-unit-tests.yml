@@ -20,7 +20,17 @@ jobs:
         uses: ./.github/actions/setup-build-environment
 
       - name: Run Unit Tests
-        run: pio test -e native -e native_kiss_modem -e native_region_scope -vv
+        run: >-
+          pio test
+          -e native -e native_kiss_modem
+          -e native_region_scope -e native_packet_filter
+          -e native_spam_scorer -e native_qos_shadow -e native_request_scorer
+          -e native_mesh_clock -vv
+
+      - name: Check region scope for memory and undefined behavior errors
+        env:
+          UBSAN_OPTIONS: halt_on_error=1
+        run: pio test -e native_region_scope_san -vv
 
       - name: Upload Test Results
         # Upload test results even if the test step failed.
