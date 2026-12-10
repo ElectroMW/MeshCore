@@ -47,6 +47,10 @@ RegionMap::RegionMap(TransportKeyStore& store) : _store(&store) {
   wildcard.id = wildcard.parent = 0;
   wildcard.flags = 0;  // default behaviour, allow flood and direct
   strcpy(wildcard.name, "*");
+  any.id = ANY_REGION_ID;
+  any.parent = 0;
+  any.flags = 0;
+  strcpy(any.name, DEFAULT_REGION_NAME);
 }
 
 bool RegionMap::is_name_char(uint8_t c) {
@@ -83,7 +87,9 @@ bool RegionMap::load(FILESYSTEM* _fs, const char* path) {
       num_regions = 0; next_id = 1;
       default_id = home_id = 0;
 
-      bool success = file.read(pad, 3) == 3;  // reserved header
+      // Use reserved byte 2 for the fallback flags and preserve the default ID.
+      bool success = file.read(pad, 2) == 2;  // reserved header
+      success = success && file.read((uint8_t *) &any.flags, sizeof(any.flags)) == sizeof(any.flags);
       success = success && file.read((uint8_t *) &default_id, sizeof(default_id)) == sizeof(default_id);
       success = success && file.read((uint8_t *) &home_id, sizeof(home_id)) == sizeof(home_id);
       success = success && file.read((uint8_t *) &wildcard.flags, sizeof(wildcard.flags)) == sizeof(wildcard.flags);
@@ -122,7 +128,9 @@ bool RegionMap::save(FILESYSTEM* _fs, const char* path) {
     uint8_t pad[128];
     memset(pad, 0, sizeof(pad));
 
-    bool success = file.write(pad, 3) == 3;  // reserved header
+    // Use reserved byte 2 for the fallback flags and preserve the default ID.
+    bool success = file.write(pad, 2) == 2;  // reserved header
+    success = success && file.write((uint8_t *) &any.flags, sizeof(any.flags)) == sizeof(any.flags);
     success = success && file.write((uint8_t *) &default_id, sizeof(default_id)) == sizeof(default_id);
     success = success && file.write((uint8_t *) &home_id, sizeof(home_id)) == sizeof(home_id);
     success = success && file.write((uint8_t *) &wildcard.flags, sizeof(wildcard.flags)) == sizeof(wildcard.flags);
@@ -153,6 +161,10 @@ RegionEntry* RegionMap::putRegion(const char* name, uint16_t parent_id, uint16_t
     sp++;
   }
 
+  if ((strcmp(name, any.name) == 0) || (strcmp(skip_hash(name), any.name) == 0)) { // protected default region
+    return NULL;
+  }
+
   auto region = findByName(name);
   if (region) {
     if (region->id == parent_id) return NULL;   // ERROR: invalid parent!
@@ -171,6 +183,7 @@ RegionEntry* RegionMap::putRegion(const char* name, uint16_t parent_id, uint16_t
 }
 
 int RegionMap::getTransportKeysFor(const RegionEntry& src, TransportKey dest[], int max_num) {
+  if (src.id == ANY_REGION_ID || max_num <= 0) return 0;
   int num;
   if (src.name[0] == '$') {   // private region
     num = _store->loadKeysFor(src.id, dest, max_num);
@@ -189,24 +202,25 @@ int RegionMap::getTransportKeysFor(const RegionEntry& src, TransportKey dest[], 
 
 RegionEntry* RegionMap::findMatch(mesh::Packet* packet, uint8_t mask) {
   if (packet->transport_codes[0] == 0) return (wildcard.flags & mask) == 0 ? &wildcard : NULL;
+  bool matched = false;
   for (int i = 0; i < num_regions; i++) {
     auto region = &regions[i];
-    if ((region->flags & mask) == 0) {   // does region allow this? (per 'mask' param)
-      TransportKey keys[4];
-      int num = getTransportKeysFor(*region, keys, 4);
-      for (int j = 0; j < num; j++) {
-        uint16_t code = keys[j].calcTransportCode(packet);
-        if (packet->transport_codes[0] == code) {   // a match!!
-          return region;
-        }
+    TransportKey keys[4];
+    int num = getTransportKeysFor(*region, keys, 4);
+    for (int j = 0; j < num; j++) {
+      if (packet->transport_codes[0] == keys[j].calcTransportCode(packet)) {
+        if ((region->flags & mask) == 0) return region;
+        matched = true;
+        break;
       }
     }
   }
-  return NULL;  // no matches
+  return !matched && (any.flags & mask) == 0 ? &any : nullptr;
 }
 
 RegionEntry* RegionMap::findByName(const char* name) {
   if (strcmp(name, "*") == 0) return &wildcard;
+  if ((strcmp(name, any.name) == 0) || (strcmp(skip_hash(name), any.name) == 0)) return &any; // default region scope
 
   if (*name == '#') { name++; }  // ignore the '#' when matching by name
   for (int i = 0; i < num_regions; i++) {
@@ -218,6 +232,7 @@ RegionEntry* RegionMap::findByName(const char* name) {
 
 RegionEntry* RegionMap::findByNamePrefix(const char* prefix) {
   if (strcmp(prefix, "*") == 0) return &wildcard;
+  if (strcmp(skip_hash(prefix), skip_hash(any.name)) == 0) return &any;
 
   if (*prefix == '#') { prefix++; }  // ignore the '#' when matching by name
   RegionEntry* partial = NULL;
@@ -232,7 +247,8 @@ RegionEntry* RegionMap::findByNamePrefix(const char* prefix) {
 }
 
 RegionEntry* RegionMap::findById(uint16_t id) {
-  if (id == 0) return &wildcard;   // special root Region
+  if (id == 0) return &wildcard;   // special null Region
+  if (id == ANY_REGION_ID) return &any; //special default region
 
   for (int i = 0; i < num_regions; i++) {
     auto region = &regions[i];
@@ -258,7 +274,8 @@ void RegionMap::setDefaultRegion(const RegionEntry* def) {
 }
 
 bool RegionMap::removeRegion(const RegionEntry& region) {
-  if (region.id == 0) return false;  // failed (cannot remove the wildcard Region)
+  if (region.id == 0) return false;  // failed (cannot remove the null Region)
+  if (region.id == ANY_REGION_ID) return false; // failed (cannot remove the default region)
 
   int i;     // first check region has no child regions
   for (i = 0; i < num_regions; i++) {
@@ -306,6 +323,13 @@ void RegionMap::printChildRegions(int indent, const RegionEntry* parent, Stream&
 
 void RegionMap::exportTo(Stream& out) const {
   printChildRegions(0, &wildcard, out);   // recursive
+
+  // Append default (any) region
+  if (any.flags & REGION_DENY_FLOOD) {
+    out.printf("%s%s\n", any.name, any.id == home_id ? "^" : "");
+  } else {
+    out.printf("%s%s F\n", any.name, any.id == home_id ? "^" : "");
+  }
 }
 
 size_t RegionMap::exportTo(char *dest, size_t max_len) const {
@@ -317,16 +341,17 @@ size_t RegionMap::exportTo(char *dest, size_t max_len) const {
 }
 
 int RegionMap::exportNamesTo(char *dest, int max_len, uint8_t mask, bool invert) {
+  if (!dest || max_len <= 0) return 0;
   char *dp = dest;
   
   // Check wildcard region
   bool wildcard_matches = invert ? (wildcard.flags & mask) : !(wildcard.flags & mask);
-  if (wildcard_matches) {
+  if (wildcard_matches && max_len > 1) {
     *dp++ = '*';
     *dp++ = ',';
   }
 
-    for (int i = 0; i < num_regions; i++) {
+  for (int i = 0; i < num_regions; i++) {
     auto region = &regions[i];
     
     // Check if region matches the filter criteria
@@ -339,6 +364,17 @@ int RegionMap::exportNamesTo(char *dest, int max_len, uint8_t mask, bool invert)
         dp += len;
         *dp++ = ',';
       }
+    }
+  }
+
+  // Check default (any) region - do this after defined regions to emphasise it is "everything else"
+  bool any_matches = invert ? (any.flags & mask) : !(any.flags & mask);
+  if (any_matches) {
+    int len = strlen(any.name);
+    if ((dp - dest) + len < max_len) {
+      memcpy(dp, any.name, len);
+      dp += len;
+      *dp++ = ',';
     }
   }
 
