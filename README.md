@@ -11,6 +11,10 @@ while working with existing MeshCore clients.
 For general setup and supported hardware, see the
 [upstream MeshCore README](https://github.com/meshcore-dev/MeshCore#readme).
 
+Run `ver` to see both firmware versions. For example,
+`v1.19.0 (Build: ...) [BBN Brew 0.1.0]` identifies BBN Brew 0.1.0 on
+MeshCore v1.19.0. BBN Brew uses its own `major.minor.patch` version.
+
 ## What this fork adds
 
 ### 📡 Packet filter

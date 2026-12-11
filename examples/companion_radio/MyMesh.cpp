@@ -1,4 +1,5 @@
 #include "MyMesh.h"
+#include <helpers/BbnBrewVersion.h>
 
 #include <Arduino.h> // needed for PlatformIO
 #ifdef ENABLE_WIFI_INTERFACE
@@ -2224,7 +2225,7 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
   }
 
   if (strcmp(command, "ver") == 0) {
-    sprintf(reply, "%s (Build: %s)", FIRMWARE_VERSION, FIRMWARE_BUILD_DATE);
+    sprintf(reply, "%s (Build: %s)" BBN_BREW_VERSION_SUFFIX, FIRMWARE_VERSION, FIRMWARE_BUILD_DATE);
     return true;
   }
 
