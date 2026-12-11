@@ -28,7 +28,10 @@ static bool isValidName(const char *n) {
   return true;
 }
 
+static constexpr char OUT_OF_HOURS_PREFS[] = "/bbn-ooh.json";
+
 void CommonCLI::loadPrefs(FILESYSTEM* fs) {
+  bool migrate_binary = false;
   if (fs->exists("/prefs.json")) {
 #if defined(RP2040_PLATFORM)
     File file = fs->open("/prefs.json", "r");
@@ -41,10 +44,25 @@ void CommonCLI::loadPrefs(FILESYSTEM* fs) {
     }
   } else if (fs->exists("/com_prefs")) {
     loadPrefsInt(fs, "/com_prefs");
-    if (savePrefs(fs)) {  // save to new Serial prefs
-  //    fs->remove("/com_prefs");  // remove old
-    }
+    migrate_binary = true;
   }
+  if (fs->exists(OUT_OF_HOURS_PREFS)) {
+#if defined(RP2040_PLATFORM)
+    File file = fs->open(OUT_OF_HOURS_PREFS, "r");
+#else
+    File file = fs->open(OUT_OF_HOURS_PREFS);
+#endif
+    // A present sidecar takes precedence over copied legacy values.
+    _prefs->out_of_hours = OutOfHours{};
+    if (file) {
+      _prefs->out_of_hours.loadSettings(file);
+      file.close();
+    }
+  } else if (_prefs->out_of_hours.begin > 23 || _prefs->out_of_hours.end > 23 ||
+             _prefs->out_of_hours.auto_set > 1) {
+    _prefs->out_of_hours = OutOfHours{};
+  }
+  if (migrate_binary) savePrefs(fs);
   powerApplyCpuFrequency(*_prefs);
 }
 
@@ -143,6 +161,23 @@ void CommonCLI::loadPrefsInt(FILESYSTEM* fs, const char* filename) {  // Legacy 
 }
 
 bool CommonCLI::savePrefs(FILESYSTEM* fs) {
+  // Persist the migrated window before replacing the shared preferences.
+  const auto& window = _prefs->out_of_hours;
+  if (window.begin != 0 || window.end != 0 || window.auto_set != 1 || fs->exists(OUT_OF_HOURS_PREFS)) {
+#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
+    fs->remove(OUT_OF_HOURS_PREFS);
+    File file = fs->open(OUT_OF_HOURS_PREFS, FILE_O_WRITE);
+#elif defined(RP2040_PLATFORM)
+    File file = fs->open(OUT_OF_HOURS_PREFS, "w");
+#else
+    File file = fs->open(OUT_OF_HOURS_PREFS, "w", true);
+#endif
+    if (!file) return false;
+    const bool saved = _prefs->out_of_hours.saveSettings(file);
+    file.close();
+    if (!saved) return false;
+  }
+
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   fs->remove("/prefs.json");
   File file = fs->open("/prefs.json", FILE_O_WRITE);

@@ -263,9 +263,12 @@ protected:
     def("owner", owner_info, sizeof(owner_info));
     def("adv_int", advert_interval);
     def("f_adv_int", flood_advert_interval);
-    def("ooh_begin", out_of_hours.begin);
-    def("ooh_end", out_of_hours.end);
-    def("ooh_auto", out_of_hours.auto_set);
+    if (_context->op() == READ) {
+      // Accept named settings from the previous fork build during migration.
+      def("ooh_begin", out_of_hours.begin);
+      def("ooh_end", out_of_hours.end);
+      def("ooh_auto", out_of_hours.auto_set);
+    }
     def("lat", node_lat);
     def("lon", node_lon);
     def("radio", radio);
