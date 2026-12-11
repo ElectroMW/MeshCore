@@ -72,6 +72,8 @@ jobs:
           if [[ "$TARGET_BRANCH" == spam9b-any-region ]]; then
             merge_source meshcore-dev/MeshCore latest-repeater
             merge_source dale-ruane/MeshCore latest-repeater
+          elif [[ "$TARGET_BRANCH" == dev ]]; then
+            merge_source meshcore-dev/MeshCore refs/heads/dev
           else
             merge_source meshcore-dev/MeshCore refs/heads/main
           fi
