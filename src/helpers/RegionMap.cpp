@@ -73,7 +73,45 @@ static File openWrite(FILESYSTEM* _fs, const char* filename) {
   #endif
 }
 
+static constexpr char ANY_REGION_PREFS[] = "/bbn-any-region.json";
+
+static uint8_t loadAnyRegionFlags(FILESYSTEM* fs) {
+  if (!fs->exists(ANY_REGION_PREFS)) return 0;
+
+#if defined(RP2040_PLATFORM)
+  File file = fs->open(ANY_REGION_PREFS, "r");
+#else
+  File file = fs->open(ANY_REGION_PREFS);
+#endif
+  if (!file) return REGION_DENY_FLOOD;
+  char data[48];
+  const size_t length = file.read(reinterpret_cast<uint8_t*>(data), sizeof(data));
+  file.close();
+  static constexpr char prefix[] = "{\"version\":1,\"flags\":";
+  constexpr size_t prefix_length = sizeof(prefix) - 1;
+  if (length != prefix_length + 2 || memcmp(data, prefix, prefix_length) != 0 ||
+      data[prefix_length] < '0' ||
+      data[prefix_length] > '0' + (REGION_DENY_FLOOD | REGION_DENY_DIRECT) ||
+      data[prefix_length + 1] != '}') {
+    return REGION_DENY_FLOOD;
+  }
+  return data[prefix_length] - '0';
+}
+
+static bool saveAnyRegionFlags(FILESYSTEM* fs, uint8_t flags) {
+  File file = openWrite(fs, ANY_REGION_PREFS);
+  if (!file) return false;
+  char data[48];
+  const int length = snprintf(data, sizeof(data), "{\"version\":1,\"flags\":%u}",
+                              static_cast<unsigned>(flags));
+  const bool success = length > 0 && static_cast<size_t>(length) < sizeof(data) &&
+    file.write(reinterpret_cast<const uint8_t*>(data), length) == static_cast<size_t>(length);
+  file.close();
+  return success;
+}
+
 bool RegionMap::load(FILESYSTEM* _fs, const char* path) {
+  if (!path) any.flags = loadAnyRegionFlags(_fs);
   if (_fs->exists(path ? path : "/regions2")) {
   #if defined(RP2040_PLATFORM)
     File file = _fs->open(path ? path : "/regions2", "r");
@@ -87,9 +125,7 @@ bool RegionMap::load(FILESYSTEM* _fs, const char* path) {
       num_regions = 0; next_id = 1;
       default_id = home_id = 0;
 
-      // Use reserved byte 2 for the fallback flags and preserve the default ID.
-      bool success = file.read(pad, 2) == 2;  // reserved header
-      success = success && file.read((uint8_t *) &any.flags, sizeof(any.flags)) == sizeof(any.flags);
+      bool success = file.read(pad, 3) == 3;  // reserved header
       success = success && file.read((uint8_t *) &default_id, sizeof(default_id)) == sizeof(default_id);
       success = success && file.read((uint8_t *) &home_id, sizeof(home_id)) == sizeof(home_id);
       success = success && file.read((uint8_t *) &wildcard.flags, sizeof(wildcard.flags)) == sizeof(wildcard.flags);
@@ -128,9 +164,7 @@ bool RegionMap::save(FILESYSTEM* _fs, const char* path) {
     uint8_t pad[128];
     memset(pad, 0, sizeof(pad));
 
-    // Use reserved byte 2 for the fallback flags and preserve the default ID.
-    bool success = file.write(pad, 2) == 2;  // reserved header
-    success = success && file.write((uint8_t *) &any.flags, sizeof(any.flags)) == sizeof(any.flags);
+    bool success = file.write(pad, 3) == 3;  // reserved header
     success = success && file.write((uint8_t *) &default_id, sizeof(default_id)) == sizeof(default_id);
     success = success && file.write((uint8_t *) &home_id, sizeof(home_id)) == sizeof(home_id);
     success = success && file.write((uint8_t *) &wildcard.flags, sizeof(wildcard.flags)) == sizeof(wildcard.flags);
@@ -149,7 +183,7 @@ bool RegionMap::save(FILESYSTEM* _fs, const char* path) {
       }
     }
     file.close();
-    return success;
+    return success && (path || saveAnyRegionFlags(_fs, any.flags));
   }
   return false;  // failed
 }

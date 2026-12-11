@@ -42,3 +42,10 @@ Existing clients can keep using their normal regions.
    and `region save` again.
 
 The repeater's configured outbound default region is a separate setting.
+
+## Upgrading from an older fork build
+
+The fallback policy is stored in `/bbn-any-region.json`. Your upstream region
+table and home and default regions still live in `/regions2`.
+If you previously set `region denyf any` on a build that stored the policy in
+`/regions2`, reapply the command and run `region save` after upgrading.

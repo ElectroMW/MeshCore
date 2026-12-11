@@ -105,12 +105,31 @@ TEST(RegionScope, PersistsFallbackAlongsideDefaultAndHome) {
   EXPECT_EQ(reloaded.getHomeRegion()->id, 7);
   EXPECT_EQ(reloaded.findById(ANY_REGION_ID)->flags, REGION_DENY_FLOOD);
 
-  fs.files["/regions2"][2] = 0; // An upstream file leaves this byte reserved.
+  // Simulate an upstream writer reusing this reserved byte.
+  ASSERT_EQ(fs.files["/regions2"][2], 0);
+  fs.files["/regions2"][2] = 0xff;
+  RegionMap afterStockSave(store);
+  ASSERT_TRUE(afterStockSave.load(&fs));
+  EXPECT_EQ(afterStockSave.findById(ANY_REGION_ID)->flags, REGION_DENY_FLOOD);
+
+  fs.files.erase("/bbn-any-region.json");
   RegionMap upstreamFile(store);
   ASSERT_TRUE(upstreamFile.load(&fs));
   ASSERT_NE(upstreamFile.getDefaultRegion(), nullptr);
   EXPECT_EQ(upstreamFile.getDefaultRegion()->id, 7);
   EXPECT_EQ(upstreamFile.findById(ANY_REGION_ID)->flags, 0);
+}
+
+TEST(RegionScope, UnknownPolicyVersionDeniesUnknownScopes) {
+  TransportKeyStore store;
+  RegionMap map(store);
+  NativeFS fs;
+  ASSERT_TRUE(map.save(&fs));
+
+  const std::string unsupported = "{\"version\":2,\"flags\":0}";
+  fs.files["/bbn-any-region.json"].assign(unsupported.begin(), unsupported.end());
+  ASSERT_TRUE(map.load(&fs));
+  EXPECT_EQ(map.findById(ANY_REGION_ID)->flags, REGION_DENY_FLOOD);
 }
 
 int main(int argc, char** argv) {
