@@ -1,0 +1,96 @@
+#include <gtest/gtest.h>
+#include <helpers/OutOfHours.h>
+#include <Utils.h>
+
+namespace {
+constexpr uint32_t MIDNIGHT = 1767225600;
+constexpr uint32_t HOUR = 3600;
+constexpr uint32_t DAY = 24 * HOUR;
+
+class FixedRng : public mesh::RNG {
+public:
+  uint32_t value = 0;
+  unsigned draws = 0;
+
+  void random(uint8_t* dest, size_t size) override {
+    EXPECT_EQ(size, sizeof(value));
+    memcpy(dest, &value, size);
+    ++draws;
+  }
+};
+
+TEST(OutOfHoursTest, EqualHoursAndUnsetClockKeepOriginalDelay) {
+  FixedRng rng;
+  OutOfHours window;
+  EXPECT_EQ(window.delayMillis(MIDNIGHT, 1234, rng), 1234u);
+  window.begin = 22;
+  window.end = 5;
+  EXPECT_EQ(window.delayMillis(MIDNIGHT - 1, 1234, rng), 1234u);
+  EXPECT_EQ(rng.draws, 0u);
+}
+
+TEST(OutOfHoursTest, MidnightWindowEndsAtFiveWithNoOutOfWindowJitter) {
+  FixedRng rng;
+  OutOfHours window{22, 5, 0};
+  EXPECT_EQ(window.delayMillis(MIDNIGHT + 22 * HOUR, 0, rng), 0u);
+  EXPECT_EQ(window.delayMillis(MIDNIGHT + 5 * HOUR - 1, 0, rng), 0u);
+  EXPECT_EQ(rng.draws, 0u);
+
+  const uint32_t now = MIDNIGHT + 5 * HOUR;
+  EXPECT_EQ(window.delayMillis(now, 0, rng), 17 * HOUR * 1000);
+  rng.value = 7 * HOUR - 1;
+  EXPECT_EQ(now + window.delayMillis(now, 0, rng) / 1000,
+            MIDNIGHT + DAY + 5 * HOUR - 1);
+  rng.value = 7 * HOUR;
+  EXPECT_EQ(window.delayMillis(now, 0, rng), 17 * HOUR * 1000);
+}
+
+TEST(OutOfHoursTest, DaytimeWindowUsesTheNominalDueTimeAcrossDays) {
+  FixedRng rng;
+  OutOfHours window{13, 16, 0};
+  const uint32_t now = MIDNIGHT + 12 * HOUR;
+  EXPECT_EQ(window.delayMillis(now, HOUR * 1000, rng), HOUR * 1000);
+  EXPECT_EQ(window.delayMillis(now, (DAY + 4 * HOUR) * 1000 + 750, rng),
+            (2 * DAY + HOUR) * 1000);
+}
+
+TEST(OutOfHoursTest, AdvertDeadlineWrapsAndNeverUsesTheDisabledSentinel) {
+  EXPECT_EQ(OutOfHours::deadline(UINT32_MAX - 999, 1000), 1u);
+  EXPECT_EQ(OutOfHours::deadline(UINT32_MAX - 999, 1500), 500u);
+  EXPECT_EQ(OutOfHours::deadline(100, 500), 600u);
+}
+
+TEST(OutOfHoursTest, LongitudeEstimatesAOneTimeUtcWindow) {
+  OutOfHours east;
+  EXPECT_FALSE(east.setFromPosition(0, 0));
+  EXPECT_FALSE(east.setFromPosition(51, 181));
+  ASSERT_TRUE(east.setFromPosition(52, 30));
+  EXPECT_EQ(east.begin, 22);
+  EXPECT_EQ(east.end, 4);
+  EXPECT_FALSE(east.setFromPosition(52, -75));
+  EXPECT_EQ(east.begin, 22);
+
+  OutOfHours west;
+  ASSERT_TRUE(west.setFromPosition(40, -75));
+  EXPECT_EQ(west.begin, 5);
+  EXPECT_EQ(west.end, 11);
+}
+
+TEST(OutOfHoursTest, SettingsRejectMalformedOrOutOfRangeValues) {
+  uint8_t value = 7;
+  for (const char* input : {"", "-1", "24", "256", "five", "5x"}) {
+    EXPECT_FALSE(OutOfHours::parseSetting(input, 23, value)) << input;
+    EXPECT_EQ(value, 7);
+  }
+  EXPECT_TRUE(OutOfHours::parseSetting("23", 23, value));
+  EXPECT_EQ(value, 23);
+  EXPECT_FALSE(OutOfHours::parseSetting("2", 1, value));
+  EXPECT_TRUE(OutOfHours::parseSetting("0", 1, value));
+  EXPECT_EQ(value, 0);
+}
+}
+
+int main(int argc, char** argv) {
+  ::testing::InitGoogleTest(&argc, argv);
+  return RUN_ALL_TESTS();
+}

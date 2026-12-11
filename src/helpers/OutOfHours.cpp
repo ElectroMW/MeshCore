@@ -1,0 +1,52 @@
+#include "OutOfHours.h"
+#include <Utils.h>
+
+namespace {
+constexpr uint32_t SECONDS_PER_HOUR = 3600;
+constexpr uint32_t SECONDS_PER_DAY = 24 * SECONDS_PER_HOUR;
+constexpr uint32_t CLOCK_FLOOR = 1767225600;  // 2026-01-01 UTC
+}
+
+bool OutOfHours::setFromPosition(double latitude, double longitude) {
+  if (!auto_set || (latitude == 0 && longitude == 0) ||
+      !(latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180)) {
+    return false;
+  }
+
+  // Estimate a whole-hour offset from longitude. The default local window is midnight to 06:00.
+  int offset = static_cast<int>(longitude / 15);
+  begin = (24 - offset) % 24;
+  end = (30 - offset) % 24;
+  auto_set = 0;
+  return true;
+}
+
+uint32_t OutOfHours::delayMillis(uint32_t utc_seconds, uint32_t delay_ms, mesh::RNG& rng) const {
+  if (utc_seconds < CLOCK_FLOOR || begin == end || begin > 23 || end > 23) return delay_ms;
+
+  const uint32_t start = begin * SECONDS_PER_HOUR;
+  const uint32_t length = ((end + 24 - begin) % 24) * SECONDS_PER_HOUR;
+  const uint32_t due = (utc_seconds % SECONDS_PER_DAY + delay_ms / 1000) % SECONDS_PER_DAY;
+  const uint32_t since_start = (due + SECONDS_PER_DAY - start) % SECONDS_PER_DAY;
+  if (since_start < length) return delay_ms;
+
+  const uint32_t defer_seconds = SECONDS_PER_DAY - since_start + rng.nextInt(0, length);
+  return delay_ms - delay_ms % 1000 + defer_seconds * 1000;
+}
+
+uint32_t OutOfHours::deadline(uint32_t now_ms, uint32_t delay_ms) {
+  const uint32_t due = now_ms + delay_ms;
+  return due == 0 ? 1 : due;  // Zero disables the periodic timer.
+}
+
+bool OutOfHours::parseSetting(const char* text, uint8_t maximum, uint8_t& value) {
+  if (*text == '\0') return false;
+  unsigned number = 0;
+  for (; *text; ++text) {
+    if (*text < '0' || *text > '9') return false;
+    number = number * 10 + (*text - '0');
+    if (number > maximum) return false;
+  }
+  value = number;
+  return true;
+}

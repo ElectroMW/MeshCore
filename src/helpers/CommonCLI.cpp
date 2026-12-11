@@ -453,6 +453,32 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* rep
     _prefs->allow_read_only = memcmp(&config[16], "on", 2) == 0;
     savePrefs();
     strcpy(reply, "OK");
+  } else if (strncmp(config, "out_of_hours.", 13) == 0) {
+    const char* field = config + 13;
+    auto& window = _prefs->out_of_hours;
+    uint8_t* value = nullptr;
+    uint8_t max = 23;
+    if (strncmp(field, "begin ", 6) == 0) {
+      value = &window.begin;
+      field += 6;
+    } else if (strncmp(field, "end ", 4) == 0) {
+      value = &window.end;
+      field += 4;
+    } else if (strncmp(field, "auto_set ", 9) == 0) {
+      value = &window.auto_set;
+      field += 9;
+      max = 1;
+    }
+    if (!value || !OutOfHours::parseSetting(field, max, *value)) {
+      strcpy(reply, "Error: use begin/end 0-23 (UTC) or auto_set 0/1");
+    } else {
+      if (value != &window.auto_set) window.auto_set = 0;
+      if (window.auto_set) window.setFromPosition(_prefs->node_lat, _prefs->node_lon);
+      savePrefs();
+      _callbacks->updateAdvertTimer();
+      _callbacks->updateFloodAdvertTimer();
+      strcpy(reply, "OK");
+    }
   } else if (memcmp(config, "flood.advert.interval ", 22) == 0) {
     int hours = _atoi(&config[22]);
     if ((hours > 0 && hours < 3) || (hours > 168)) {
@@ -734,6 +760,12 @@ void CommonCLI::handleGetCmd(uint32_t sender_timestamp, char* command, char* rep
     sprintf(reply, "> %s", StrHelper::ftoa(_prefs->node_lat));
   } else if (memcmp(config, "lon", 3) == 0) {
     sprintf(reply, "> %s", StrHelper::ftoa(_prefs->node_lon));
+  } else if (strcmp(config, "out_of_hours.begin") == 0) {
+    sprintf(reply, "> %u (UTC)", (unsigned)_prefs->out_of_hours.begin);
+  } else if (strcmp(config, "out_of_hours.end") == 0) {
+    sprintf(reply, "> %u (UTC)", (unsigned)_prefs->out_of_hours.end);
+  } else if (strcmp(config, "out_of_hours.auto_set") == 0) {
+    sprintf(reply, "> %u", (unsigned)_prefs->out_of_hours.auto_set);
   } else if (memcmp(config, "flood.max.advert", 16) == 0) {
     sprintf(reply, "> %d", (uint32_t)_prefs->flood_max_advert);
   } else if (memcmp(config, "flood.max.unscoped", 18) == 0) {
