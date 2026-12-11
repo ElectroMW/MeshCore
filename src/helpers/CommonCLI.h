@@ -6,6 +6,7 @@
 #include <helpers/ClientACL.h>
 #include <helpers/RegionMap.h>
 #include <helpers/ConfigSerializer.h>
+#include <helpers/OutOfHours.h>
 #include <helpers/CommonRadioPrefs.h>
 #include <helpers/CommonGpsPrefs.h>
 #include <helpers/DynamicConfigSerializer.h>
@@ -80,6 +81,7 @@ public:
   uint8_t loop_detect = 0;
   uint8_t cad_enabled = 0;      // hardware Channel Activity Detection before TX (boolean)
   uint8_t extra_sf[4];
+  OutOfHours out_of_hours;
 
 private:
   class RadioPrefs : public CommonRadioPrefs {
@@ -261,6 +263,9 @@ protected:
     def("owner", owner_info, sizeof(owner_info));
     def("adv_int", advert_interval);
     def("f_adv_int", flood_advert_interval);
+    def("ooh_begin", out_of_hours.begin);
+    def("ooh_end", out_of_hours.end);
+    def("ooh_auto", out_of_hours.auto_set);
     def("lat", node_lat);
     def("lon", node_lon);
     def("radio", radio);

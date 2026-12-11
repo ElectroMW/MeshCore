@@ -205,6 +205,8 @@ public:
   void applyTempRadioParams(float freq, float bw, uint8_t sf, uint8_t cr, int timeout_mins) override;
   bool formatFileSystem() override;
   void sendSelfAdvertisement(int delay_millis, bool flood) override;
+  uint32_t advertDelay(uint32_t delay_ms);
+  bool periodicAdvertDue(unsigned long& deadline);
   void updateAdvertTimer() override;
   void updateFloodAdvertTimer() override;
 
