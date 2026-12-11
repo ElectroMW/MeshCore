@@ -38,32 +38,44 @@ jobs:
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          upstream_url=https://github.com/meshcore-dev/MeshCore.git
-          source_ref=refs/heads/main
+          merge_source() {
+            local repo=$1 source_ref=$2 upstream
+            local url="https://github.com/$repo.git"
+            if [[ "$source_ref" == latest-repeater ]]; then
+              source_ref=$(git ls-remote --exit-code --tags --refs "$url" 'refs/tags/repeater-v*' |
+                awk '$2 ~ /^refs\/tags\/repeater-v[0-9]+\.[0-9]+\.[0-9]+$/ { print $2 }' |
+                sort -V | tail -n 1)
+              if [[ -z "$source_ref" ]]; then
+                echo "::error::No stable repeater tag found in $repo."
+                return 1
+              fi
+            fi
+
+            git fetch --no-tags "$url" "$source_ref"
+            upstream=$(git rev-parse 'FETCH_HEAD^{commit}')
+            if git merge-base --is-ancestor "$upstream" HEAD; then
+              echo "$TARGET_BRANCH already contains $repo:${source_ref#refs/*/} ($upstream)."
+              return 0
+            fi
+
+            if ! git merge --no-edit -m "Merge $repo:${source_ref#refs/*/}" "$upstream"; then
+              git diff --name-only --diff-filter=U
+              if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+                git merge --abort
+              fi
+              echo "::error::Could not merge $repo:$source_ref ($upstream) into $TARGET_BRANCH."
+              return 1
+            fi
+          }
+
+          original_head=$(git rev-parse HEAD)
           if [[ "$TARGET_BRANCH" == spam9b-any-region ]]; then
-            source_ref=$(git ls-remote --exit-code --tags --refs "$upstream_url" 'refs/tags/repeater-v*' |
-              awk '$2 ~ /^refs\/tags\/repeater-v[0-9]+\.[0-9]+\.[0-9]+$/ { print $2 }' |
-              sort -V | tail -n 1)
-            if [[ -z "$source_ref" ]]; then
-              echo '::error::No stable upstream repeater tag found.'
-              exit 1
-            fi
+            merge_source meshcore-dev/MeshCore latest-repeater
+            merge_source dale-ruane/MeshCore latest-repeater
+          else
+            merge_source meshcore-dev/MeshCore refs/heads/main
           fi
 
-          git fetch --no-tags "$upstream_url" "$source_ref"
-          upstream=$(git rev-parse 'FETCH_HEAD^{commit}')
-          if git merge-base --is-ancestor "$upstream" HEAD; then
-            echo "$TARGET_BRANCH already contains upstream $source_ref ($upstream)."
-            exit 0
+          if [[ "$(git rev-parse HEAD)" != "$original_head" ]]; then
+            git push origin "HEAD:refs/heads/$TARGET_BRANCH"
           fi
-
-          if ! git merge --no-edit -m "Merge upstream ${source_ref#refs/*/}" "$upstream"; then
-            git diff --name-only --diff-filter=U
-            if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
-              git merge --abort
-            fi
-            echo "::error::Could not merge upstream $source_ref ($upstream) into $TARGET_BRANCH."
-            exit 1
-          fi
-
-          git push origin "HEAD:refs/heads/$TARGET_BRANCH"
