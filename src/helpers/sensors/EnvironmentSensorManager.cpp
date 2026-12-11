@@ -115,7 +115,6 @@ static Adafruit_INA3221 INA3221;
 #define TELEM_INA219_ADDRESS    0x40      // INA219 single channel current sensor I2C address
 #endif
 #include <Adafruit_INA219.h>
-#include "INA260Probe.h"
 static Adafruit_INA219 INA219(TELEM_INA219_ADDRESS);
 #endif
 
@@ -330,7 +329,6 @@ static Adafruit_INA219 INA219_ALT((TELEM_INA219_ADDRESS == 0x40) ? 0x41 : 0x40);
 static Adafruit_INA219* active_ina219 = &INA219;
 
 static uint8_t init_ina219(TwoWire* wire, uint8_t addr) {
-  if (isINA260(*wire, addr)) return 0;
   active_ina219 = (addr == TELEM_INA219_ADDRESS) ? &INA219 : &INA219_ALT;
   return active_ina219->begin(wire) ? 1 : 0;
 }
