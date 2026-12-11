@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <string>
 #include <helpers/OutOfHours.h>
 #include <Utils.h>
 
@@ -74,6 +75,35 @@ TEST(OutOfHoursTest, LongitudeEstimatesAOneTimeUtcWindow) {
   ASSERT_TRUE(west.setFromPosition(40, -75));
   EXPECT_EQ(west.begin, 5);
   EXPECT_EQ(west.end, 11);
+}
+
+class MemoryStream : public Stream {
+public:
+  std::string text;
+  size_t position = 0;
+  size_t write(uint8_t byte) override {
+    text.push_back(static_cast<char>(byte));
+    return 1;
+  }
+  int available() override { return text.size() - position; }
+  int read() override { return available() ? text[position++] : -1; }
+};
+
+TEST(OutOfHoursTest, VersionedSettingsRoundTrip) {
+  MemoryStream stream;
+  const OutOfHours configured{22, 5, 0};
+  ASSERT_TRUE(configured.saveSettings(stream));
+  EXPECT_EQ(stream.text, "{\"version\":1,\"begin\":22,\"end\":5,\"auto_set\":0}");
+  OutOfHours restored;
+  ASSERT_TRUE(restored.loadSettings(stream));
+  EXPECT_EQ(restored.begin, 22);
+  EXPECT_EQ(restored.end, 5);
+  EXPECT_EQ(restored.auto_set, 0);
+
+  stream.position = 0;
+  stream.text = "{\"version\":2,\"begin\":12,\"end\":18,\"auto_set\":1}";
+  EXPECT_FALSE(restored.loadSettings(stream));
+  EXPECT_EQ(restored.begin, 22);
 }
 
 TEST(OutOfHoursTest, SettingsRejectMalformedOrOutOfRangeValues) {

@@ -1,10 +1,42 @@
 #include "OutOfHours.h"
 #include <Utils.h>
+#include <cstdio>
 
 namespace {
 constexpr uint32_t SECONDS_PER_HOUR = 3600;
 constexpr uint32_t SECONDS_PER_DAY = 24 * SECONDS_PER_HOUR;
 constexpr uint32_t CLOCK_FLOOR = 1767225600;  // 2026-01-01 UTC
+
+constexpr char FORMAT[] = "{\"version\":1,\"begin\":%u,\"end\":%u,\"auto_set\":%u}";
+constexpr size_t BUFFER_SIZE = 64;
+}
+
+bool OutOfHours::loadSettings(Stream& stream) {
+  char data[BUFFER_SIZE];
+  const int size = stream.available();
+  if (size <= 0 || static_cast<size_t>(size) >= sizeof(data) ||
+      stream.readBytes(data, size) != static_cast<size_t>(size)) return false;
+  data[size] = 0;
+
+  unsigned start, stop, automatic;
+  if (sscanf(data, "{\"version\":1,\"begin\":%2u,\"end\":%2u,\"auto_set\":%1u}",
+             &start, &stop, &automatic) != 3 || start > 23 || stop > 23 || automatic > 1) {
+    return false;
+  }
+  char expected[BUFFER_SIZE];
+  if (snprintf(expected, sizeof(expected), FORMAT, start, stop, automatic) != size ||
+      memcmp(data, expected, size) != 0) return false;
+  begin = start;
+  end = stop;
+  auto_set = automatic;
+  return true;
+}
+
+bool OutOfHours::saveSettings(Stream& stream) const {
+  char data[BUFFER_SIZE];
+  const int size = snprintf(data, sizeof(data), FORMAT, unsigned(begin), unsigned(end), unsigned(auto_set));
+  return size > 0 && static_cast<size_t>(size) < sizeof(data) &&
+    stream.write(reinterpret_cast<const uint8_t*>(data), size) == static_cast<size_t>(size);
 }
 
 bool OutOfHours::setFromPosition(double latitude, double longitude) {
