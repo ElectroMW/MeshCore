@@ -1,13 +1,15 @@
-# MeshCore: Remote-Configurable Repeater Firmware
+# BBN Brew
 
-This is a feature fork of [MeshCore](https://github.com/meshcore-dev/MeshCore).
-It tracks upstream `main` releases and adds repeater management, power,
-radio, fleet and update capabilities on top of stock firmware. The packet
-filter is one of them, not the fork's identity. Everything else (supported
-boards, clients, protocols, build system) is identical to upstream;
-see the
-[upstream README](https://github.com/meshcore-dev/MeshCore#readme) for the
-general project, hardware support, and getting-started guide.
+BBN Brew is MeshCore repeater firmware for the BBN community and anyone else
+who wants the same tools. It combines stable
+[MeshCore releases](https://github.com/meshcore-dev/MeshCore/releases) with
+[Dale's Spam9b work](https://github.com/dale-ruane/MeshCore/tree/spam9b-full-build)
+and features such as the `any` region fallback and Out of Hours advert
+scheduling. The goal is to give operators more control over their repeaters
+while working with existing MeshCore clients.
+
+For general setup and supported hardware, see the
+[upstream MeshCore README](https://github.com/meshcore-dev/MeshCore#readme).
 
 ## What this fork adds
 
