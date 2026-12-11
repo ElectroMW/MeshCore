@@ -25,7 +25,7 @@ jobs:
           - e22p-support
           - feature/add-default-region-scope-support
           - out-of-hours-window-updated
-          - spam9b-any-region
+          - bbn-brew
     steps:
       - uses: actions/checkout@v6
         with:
@@ -77,7 +77,7 @@ jobs:
             dev|e22p-support|feature/add-default-region-scope-support|out-of-hours-window-updated)
               merge_source meshcore-dev/MeshCore refs/heads/dev
               ;;
-            spam9b-any-region)
+            bbn-brew)
               merge_source meshcore-dev/MeshCore latest-repeater
               merge_source dale-ruane/MeshCore refs/heads/spam9b-full-build
               ;;
