@@ -24,6 +24,7 @@ jobs:
           - dev
           - e22p-support
           - feature/add-default-region-scope-support
+          - out-of-hours-window-updated
           - spam9b-any-region
     steps:
       - uses: actions/checkout@v6
@@ -69,14 +70,22 @@ jobs:
           }
 
           original_head=$(git rev-parse HEAD)
-          if [[ "$TARGET_BRANCH" == spam9b-any-region ]]; then
-            merge_source meshcore-dev/MeshCore latest-repeater
-            merge_source dale-ruane/MeshCore latest-repeater
-          elif [[ "$TARGET_BRANCH" == dev ]]; then
-            merge_source meshcore-dev/MeshCore refs/heads/dev
-          else
-            merge_source meshcore-dev/MeshCore refs/heads/main
-          fi
+          case "$TARGET_BRANCH" in
+            main)
+              merge_source meshcore-dev/MeshCore refs/heads/main
+              ;;
+            dev|e22p-support|feature/add-default-region-scope-support|out-of-hours-window-updated)
+              merge_source meshcore-dev/MeshCore refs/heads/dev
+              ;;
+            spam9b-any-region)
+              merge_source meshcore-dev/MeshCore latest-repeater
+              merge_source dale-ruane/MeshCore refs/heads/spam9b-full-build
+              ;;
+            *)
+              echo "::error::No sync policy for $TARGET_BRANCH."
+              exit 1
+              ;;
+          esac
 
           if [[ "$(git rev-parse HEAD)" != "$original_head" ]]; then
             git push origin "HEAD:refs/heads/$TARGET_BRANCH"
