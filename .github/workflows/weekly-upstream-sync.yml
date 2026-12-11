@@ -24,32 +24,45 @@ jobs:
           - dev
           - e22p-support
           - feature/add-default-region-scope-support
+          - spam9b-any-region
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ matrix.branch }}
           fetch-depth: 0
 
-      - name: Merge upstream main
+      - name: Merge the configured upstream source
         shell: bash
         env:
           TARGET_BRANCH: ${{ matrix.branch }}
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git fetch --no-tags https://github.com/meshcore-dev/MeshCore.git refs/heads/main
-          upstream=$(git rev-parse FETCH_HEAD)
+          upstream_url=https://github.com/meshcore-dev/MeshCore.git
+          source_ref=refs/heads/main
+          if [[ "$TARGET_BRANCH" == spam9b-any-region ]]; then
+            source_ref=$(git ls-remote --exit-code --tags --refs "$upstream_url" 'refs/tags/repeater-v*' |
+              awk '$2 ~ /^refs\/tags\/repeater-v[0-9]+\.[0-9]+\.[0-9]+$/ { print $2 }' |
+              sort -V | tail -n 1)
+            if [[ -z "$source_ref" ]]; then
+              echo '::error::No stable upstream repeater tag found.'
+              exit 1
+            fi
+          fi
+
+          git fetch --no-tags "$upstream_url" "$source_ref"
+          upstream=$(git rev-parse 'FETCH_HEAD^{commit}')
           if git merge-base --is-ancestor "$upstream" HEAD; then
-            echo "$TARGET_BRANCH already contains upstream $upstream."
+            echo "$TARGET_BRANCH already contains upstream $source_ref ($upstream)."
             exit 0
           fi
 
-          if ! git merge --no-edit "$upstream"; then
+          if ! git merge --no-edit -m "Merge upstream ${source_ref#refs/*/}" "$upstream"; then
             git diff --name-only --diff-filter=U
             if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
               git merge --abort
             fi
-            echo "::error::Could not merge upstream $upstream into $TARGET_BRANCH."
+            echo "::error::Could not merge upstream $source_ref ($upstream) into $TARGET_BRANCH."
             exit 1
           fi
 
