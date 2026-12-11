@@ -34,6 +34,13 @@ scoping to roll out gradually. Explicit region rules still take precedence.
 
 [Usage and rollout guide](./ANY_REGION.md)
 
+### Out of Hours advert scheduling
+
+Schedule a repeater's or room server's periodic adverts within a daily UTC
+window. Adverts due outside the window are spread across the next one.
+
+[Out of Hours usage guide](./OUT_OF_HOURS.md)
+
 ### 🔋 Battery gate
 
 A configurable low-battery cut-off: below a set voltage the repeater stops
