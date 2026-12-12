@@ -2,6 +2,7 @@
 #include <Mesh.h>
 
 #include "MyMesh.h"
+#include "SysStats.h"
 #if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
 #include "NrfOtaLayout.h"
 #endif
@@ -19,6 +20,8 @@ MyMesh the_mesh(board, radio_driver, *new ArduinoMillis(), fast_rng, rtc_clock, 
 void halt() {
   while (1) ;
 }
+
+SysStats sysStats;
 
 static char command[160];
 #ifdef ETHERNET_ENABLED
@@ -139,6 +142,7 @@ void setup() {
 }
 
 void loop() {
+  sysStats.begin(micros());
 #if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
   // Stage0 starts the watchdog for a job or trial boot; it stays running after
   // the jump and survives a soft reset. A cold boot with no OTA work has none,
@@ -227,7 +231,9 @@ void loop() {
 #ifdef HAS_EXTERNAL_WATCHDOG
   external_watchdog.loop();
 #endif
-  if (the_mesh.getNodePrefs()->powersaving_enabled && !the_mesh.hasPendingWork()) {
+  const bool may_sleep = the_mesh.getNodePrefs()->powersaving_enabled && !the_mesh.hasPendingWork();
+  sysStats.end(micros(), may_sleep);   // the pass ends here: sleep below is idle time
+  if (may_sleep) {
     uint32_t sleep_ms = the_mesh.getSleepMs();
 #if defined(NRF52_PLATFORM)
     if (sleep_ms) board.sleepMs(sleep_ms);

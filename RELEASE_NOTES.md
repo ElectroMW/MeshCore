@@ -1,3 +1,7 @@
+- **`sys` reports memory and load.** The repeater answers `sys` with free heap,
+  the loop task's unused stack, CPU load over the last minute and since boot,
+  and the longest loop pass. It works over remote admin. See
+  [docs/cli_commands.md](./docs/cli_commands.md).
 - **nRF52 OTA has a one-command seed installer.** Releases ship a
   `-seed.zip` serial DFU seed. `scripts/nrf52_seed_install.py` enters serial
   DFU with the 1200-baud touch, writes Stage0 plus the app, and needs no BOOT
