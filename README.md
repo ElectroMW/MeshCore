@@ -63,6 +63,20 @@ window. Adverts due outside the window are spread across the next one.
 
 [Out of Hours usage guide](./OUT_OF_HOURS.md)
 
+### Remote diagnostics and recovery
+
+Use `cli.probe.*` to check whether a repeater received a test command and how far
+its reply got. If a bad timestamp blocks ordinary remote CLI, an existing admin
+can use `admin prepare` and `admin confirm` to run one command through a one-time
+code. [Repeater CLI reference](./docs/cli_commands.md)
+
+### Radio and telemetry fixes
+
+The SX1262 AGC workaround helps prevent receive lockup after strong off-channel
+interference. Sensor detection keeps the INA219 driver from taking over an
+INA260 address and lets BME280 and BMP280 sensors reach their own drivers on
+BSEC-enabled builds.
+
 ### 🔋 Battery gate
 
 A configurable low-battery cut-off: below a set voltage the repeater stops

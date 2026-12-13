@@ -2,6 +2,7 @@
 
 #include <RadioLib.h>
 #include "MeshCore.h"
+#include "SX1262AgcPatch.h"
 
 // PowerSaving variant
 #include "RXPowerSaving.h"   // MC_TCXO_DELAY_US
@@ -155,10 +156,9 @@ class CustomSX1262 : public SX1262 {
     // Prevent AGC lockup under strong off-channel interference. Build with -D SX126X_REGISTER_PATCH=0 to disable.
     void applyAgcLockupFix() {
     #if SX126X_REGISTER_PATCH
-      uint8_t r_data = 0;
-      readRegister(0x8B5, &r_data, 1);
-      r_data |= 0x01;
-      writeRegister(0x8B5, &r_data, 1);
+      applySX1262AgcPatch(
+          [this](uint16_t reg, uint8_t* value, uint8_t length) { return readRegister(reg, value, length); },
+          [this](uint16_t reg, uint8_t* value, uint8_t length) { return writeRegister(reg, value, length); });
     #endif
     }
 
