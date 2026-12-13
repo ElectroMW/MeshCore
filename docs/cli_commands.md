@@ -209,27 +209,40 @@ Flags stay set until the node reboots or `clear stats` is run. `clear stats` doe
 
 ---
 
-### Probe remote admin delivery
+### Send a remote admin probe
+**Usage:** `cli.probe.send <id>`
 
-Run these commands in the repeater's remote admin console. They use the existing
-MeshCore CLI route and work through intermediate repeaters that can forward the
-chosen path format.
+**Parameters:**
+- `id` is one or two hexadecimal digits (`0` to `ff`).
 
-- `cli.probe.reset` clears the shared probe buffer. Do this before starting a batch.
-- `cli.probe.send 1` records receipt of a probe and sends a normal CLI reply.
-  Use one or two hexadecimal digits (`0` to `ff`).
-- `cli.probe.get` returns the totals for all retained probes in one reply.
-- `cli.probe.get 1` returns the newest retained result for that ID, even if its
+**Note:** Run this command in the target repeater's remote admin console. It
+uses the existing MeshCore CLI route and works through intermediate repeaters
+that can forward the chosen path format. Measure round-trip time on the client.
+
+---
+
+### View remote admin probe results
+**Usage:** `cli.probe.get [id]`
+
+**Parameters:**
+- Omit `id` to return totals for all retained probes in one reply.
+- Supply `id` to return the newest retained result for that ID, even if the
   original reply was missed.
 
-The totals include `rx` (probes received), `not_queued`, `queued`, `sent`, and
-`failed`. Compare `rx` with the number of probes your client sent and compare
-`sent` with the number of original probe replies it received. `sent` means the
-repeater's radio reported transmit completion. Measure round-trip time on the client.
+**Note:** The totals report `rx` (probes received), `not_queued`, `queued`,
+`sent`, and `failed`. Compare `rx` with the number of probes your client sent
+and `sent` with the number of original replies it received. `sent` means the
+repeater's radio reported transmit completion.
 
-Keep batches to 63 probes or fewer to avoid overwriting records. Any authenticated
-admin can retrieve or reset the shared buffer. It uses up to 1 KiB of RAM on
-32-bit targets and clears on reboot. The repeater writes no trace data to storage.
+---
+
+### Clear remote admin probe results
+**Usage:** `cli.probe.reset`
+
+**Note:** Reset the shared buffer before each batch. Keep batches to 63 probes
+or fewer to avoid overwriting records. Any authenticated admin can read or reset
+the buffer. It uses up to 1 KiB of RAM on 32-bit targets and clears on reboot.
+The repeater writes no probe data to storage.
 
 ---
 
