@@ -36,7 +36,7 @@ public:
     const char* id_text = command + (probe ? 6 : get ? 4 : 0);
     uint32_t id = 0;
     if ((!probe && !get) || !parseId(id_text, id)) {
-      strcpy(reply, "Usage: cli.trace probe|get <8 hex digits>, or cli.trace reset");
+      strcpy(reply, "Usage: cli.trace probe|get <1-8 hex digits>, or cli.trace reset");
       return nullptr;
     }
 
@@ -47,17 +47,17 @@ public:
       } else {
         const char* state = stateName(entry->state);
         if (entry->state == TxState::Sent || entry->state == TxState::Failed) {
-          snprintf(reply, 80, "%08lx rx=yes tx=%s elapsed_ms=%lu", (unsigned long)id, state,
+          snprintf(reply, 80, "%lx rx=yes tx=%s elapsed_ms=%lu", (unsigned long)id, state,
                    (unsigned long)(entry->finished - entry->received));
         } else {
-          snprintf(reply, 80, "%08lx rx=yes tx=%s age_ms=%lu", (unsigned long)id, state,
+          snprintf(reply, 80, "%lx rx=yes tx=%s age_ms=%lu", (unsigned long)id, state,
                    (unsigned long)(now - entry->received));
         }
       }
       return nullptr;
     }
 
-    snprintf(reply, 80, "%08lx rx=yes", (unsigned long)id);
+    snprintf(reply, 80, "%lx rx=yes", (unsigned long)id);
     if (entry) return nullptr;  // Keep the result of the first probe with this ID.
 
     entry = &_entries[_next];
@@ -94,7 +94,7 @@ public:
   }
 
 private:
-  static constexpr unsigned COUNT = 8;
+  static constexpr unsigned COUNT = 16;
   Entry _entries[COUNT]{};
   unsigned _next = 0;
 
@@ -106,8 +106,9 @@ private:
   }
 
   static bool parseId(const char* text, uint32_t& id) {
-    if (strlen(text) != 8) return false;
-    for (unsigned i = 0; i < 8; ++i) {
+    const size_t length = strlen(text);
+    if (length == 0 || length > 8) return false;
+    for (size_t i = 0; i < length; ++i) {
       const char c = text[i];
       const char lower = static_cast<char>(c | 0x20);
       unsigned digit;
@@ -130,5 +131,5 @@ private:
   }
 };
 
-static_assert(sizeof(void*) != 4 || sizeof(CliTrace) <= 512,
-              "Remote CLI trace must fit in 512 bytes on repeater targets");
+static_assert(sizeof(void*) != 4 || sizeof(CliTrace) <= 1024,
+              "Remote CLI trace must fit in 1 KiB on repeater targets");

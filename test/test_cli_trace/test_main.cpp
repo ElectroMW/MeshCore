@@ -5,12 +5,12 @@ TEST(CliTrace, RecordsTransmitOutcomeAndPreservesFirstResult) {
   CliTrace trace;
   const uint8_t admin[PUB_KEY_SIZE] = {1};
   char reply[80];
-  auto* entry = trace.handle(admin, "probe 000000ab", reply, 100);
+  auto* entry = trace.handle(admin, "probe ab", reply, 100);
   ASSERT_NE(entry, nullptr);
-  EXPECT_STREQ(reply, "000000ab rx=yes");
+  EXPECT_STREQ(reply, "ab rx=yes");
 
   trace.handle(admin, "get 000000ab", reply, 110);
-  EXPECT_STREQ(reply, "000000ab rx=yes tx=not_queued age_ms=10");
+  EXPECT_STREQ(reply, "ab rx=yes tx=not_queued age_ms=10");
 
   mesh::Packet packet;
   packet.header = ROUTE_TYPE_DIRECT | (PAYLOAD_TYPE_TXT_MSG << PH_TYPE_SHIFT);
@@ -18,7 +18,7 @@ TEST(CliTrace, RecordsTransmitOutcomeAndPreservesFirstResult) {
   packet.payload[0] = 11;
   trace.queued(*entry, &packet);
   trace.handle(admin, "get 000000ab", reply, 120);
-  EXPECT_STREQ(reply, "000000ab rx=yes tx=queued age_ms=20");
+  EXPECT_STREQ(reply, "ab rx=yes tx=queued age_ms=20");
 
   mesh::Packet unrelated = packet;
   trace.complete(&unrelated, false, 130);
@@ -30,7 +30,7 @@ TEST(CliTrace, RecordsTransmitOutcomeAndPreservesFirstResult) {
   trace.complete(&packet, true, 750);
   EXPECT_EQ(trace.handle(admin, "probe 000000AB", reply, 800), nullptr);
   trace.handle(admin, "get 000000ab", reply, 900);
-  EXPECT_STREQ(reply, "000000ab rx=yes tx=sent elapsed_ms=650");
+  EXPECT_STREQ(reply, "ab rx=yes tx=sent elapsed_ms=650");
 }
 
 TEST(CliTrace, ScopesTheQueryAndResetToTheRequestingPeer) {
@@ -55,23 +55,24 @@ TEST(CliTrace, ScopesTheQueryAndResetToTheRequestingPeer) {
   trace.handle(first, "get 00000001", reply, 40);
   EXPECT_STREQ(reply, "Not found (missed, overwritten or cleared)");
   trace.handle(second, "get 00000001", reply, 40);
-  EXPECT_STREQ(reply, "00000001 rx=yes tx=failed elapsed_ms=15");
+  EXPECT_STREQ(reply, "1 rx=yes tx=failed elapsed_ms=15");
 }
 
 TEST(CliTrace, RejectsMalformedIdsAndOverwritesOldEntries) {
   CliTrace trace;
   const uint8_t admin[PUB_KEY_SIZE] = {1};
   char command[32], reply[80];
+  EXPECT_EQ(trace.handle(admin, "probe ", reply, 0), nullptr);
   EXPECT_EQ(trace.handle(admin, "probe 0000000g", reply, 0), nullptr);
   EXPECT_EQ(trace.handle(admin, "probe 000000000", reply, 0), nullptr);
-  for (unsigned id = 0; id < 9; ++id) {
+  for (unsigned id = 0; id < 17; ++id) {
     snprintf(command, sizeof(command), "probe %08x", id);
     ASSERT_NE(trace.handle(admin, command, reply, id), nullptr);
   }
   trace.handle(admin, "get 00000000", reply, 10);
   EXPECT_STREQ(reply, "Not found (missed, overwritten or cleared)");
-  trace.handle(admin, "get 00000008", reply, 10);
-  EXPECT_STREQ(reply, "00000008 rx=yes tx=not_queued age_ms=2");
+  trace.handle(admin, "get 10", reply, 18);
+  EXPECT_STREQ(reply, "10 rx=yes tx=not_queued age_ms=2");
 }
 
 int main(int argc, char** argv) {
