@@ -878,7 +878,7 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
       CliTrace::Entry* trace = nullptr;
       if (is_retry) {
         *reply = 0;
-      } else if (strncmp(command, "cli.trace ", 10) == 0) {
+      } else if (strncmp(command, "cli.probe.", 10) == 0) {
         trace = _cli_trace.handle(command + 10, reply);
       } else {
         handleCommand(sender_timestamp, command, reply);

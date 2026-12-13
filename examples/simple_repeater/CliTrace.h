@@ -23,16 +23,21 @@ public:
         entry.response = nullptr;
       }
       _next = 0;
-      strcpy(reply, "OK - trace reset");
+      strcpy(reply, "OK - probe reset");
       return nullptr;
     }
 
-    const bool probe = strncmp(command, "probe ", 6) == 0;
+    if (strcmp(command, "get") == 0) {
+      summarize(reply);
+      return nullptr;
+    }
+
+    const bool probe = strncmp(command, "send ", 5) == 0;
     const bool get = strncmp(command, "get ", 4) == 0;
-    const char* id_text = command + (probe ? 6 : get ? 4 : 0);
+    const char* id_text = command + (probe ? 5 : get ? 4 : 0);
     uint8_t id = 0;
     if ((!probe && !get) || !parseId(id_text, id)) {
-      strcpy(reply, "Usage: cli.trace probe|get <1-2 hex digits>, or cli.trace reset");
+      strcpy(reply, "Usage: cli.probe.send <id>, cli.probe.get [id], cli.probe.reset");
       return nullptr;
     }
 
@@ -81,6 +86,22 @@ private:
   static constexpr unsigned COUNT = 63;
   Entry _entries[COUNT]{};
   unsigned _next = 0;
+
+  void summarize(char* reply) const {
+    unsigned received = 0;
+    unsigned by_state[4]{};
+    for (const auto& entry : _entries) {
+      if (!entry.valid) continue;
+      ++received;
+      ++by_state[static_cast<unsigned>(entry.state)];
+    }
+
+    snprintf(reply, 80, "rx=%u not_queued=%u queued=%u sent=%u failed=%u",
+             received, by_state[static_cast<unsigned>(TxState::NotQueued)],
+             by_state[static_cast<unsigned>(TxState::Queued)],
+             by_state[static_cast<unsigned>(TxState::Sent)],
+             by_state[static_cast<unsigned>(TxState::Failed)]);
+  }
 
   const Entry* find(uint8_t id) const {
     for (unsigned offset = 1; offset <= COUNT; ++offset) {
