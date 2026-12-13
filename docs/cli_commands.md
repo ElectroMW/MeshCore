@@ -208,27 +208,27 @@ Flags stay set until the node reboots or `clear stats` is run.
 
 ---
 
-### Trace a remote admin reply
+### Probe remote admin delivery
 
 Run these commands in the repeater's remote admin console. They use the existing
 MeshCore CLI route and work through intermediate repeaters that can forward the
 chosen path format.
 
-- `cli.trace probe 1` records receipt of the probe and sends a normal CLI
-  reply. Use one or two hexadecimal digits (`0` to `ff`). Use a fresh ID
-  if you need to retrieve an older result with that ID.
-- `cli.trace get 1` retrieves the trace later, even if the original reply
-  was missed. If the ID was reused, this returns the newest retained trace with
-  that ID. The result reports `rx=yes` and one of `not_queued`, `queued`,
-  `sent`, or `failed`. Measure probe round-trip time on the client.
-- `cli.trace reset` clears the shared trace buffer.
+- `cli.probe.reset` clears the shared probe buffer. Do this before starting a batch.
+- `cli.probe.send 1` records receipt of a probe and sends a normal CLI reply.
+  Use one or two hexadecimal digits (`0` to `ff`).
+- `cli.probe.get` returns the totals for all retained probes in one reply.
+- `cli.probe.get 1` returns the newest retained result for that ID, even if its
+  original reply was missed.
 
-`sent` means the repeater's radio reported transmit completion. It does not
-confirm that the companion received the reply. A missing record can mean the
-probe never reached the CLI, was overwritten, or was cleared. The repeater keeps
-the last 63 probe records in a shared RAM buffer (up to 1 KiB on 32-bit
-targets). Any authenticated admin can retrieve or reset the buffer. A reboot
-clears it, and the repeater writes no trace data to storage.
+The totals include `rx` (probes received), `not_queued`, `queued`, `sent`, and
+`failed`. Compare `rx` with the number of probes your client sent and compare
+`sent` with the number of original probe replies it received. `sent` means the
+repeater's radio reported transmit completion. Measure round-trip time on the client.
+
+Keep batches to 63 probes or fewer to avoid overwriting records. Any authenticated
+admin can retrieve or reset the shared buffer. It uses up to 1 KiB of RAM on
+32-bit targets and clears on reboot. The repeater writes no trace data to storage.
 
 ---
 
