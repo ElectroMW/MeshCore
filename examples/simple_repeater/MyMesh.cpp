@@ -739,6 +739,7 @@ void MyMesh::logRx(mesh::Packet *pkt, int len, float score) {
 }
 
 void MyMesh::logTx(mesh::Packet *pkt, int len) {
+  _cli_trace.complete(pkt, true, _ms->getMillis());
   // The scanner's current preset is the one selectTxProfile() just tuned for;
   // a fallback send (paused/inactive) goes out on primary whatever the packet
   // asked for.
@@ -773,6 +774,7 @@ void MyMesh::logTx(mesh::Packet *pkt, int len) {
 }
 
 void MyMesh::logTxFail(mesh::Packet *pkt, int len) {
+  _cli_trace.complete(pkt, false, _ms->getMillis());
   if (qos_cancelled) {   // the QoS policy cancelled this relay: not a radio failure
     qos_cancelled = false;
     return;
@@ -1057,8 +1059,11 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
       uint8_t temp[169];
       char *command = (char *)&data[5];
       char *reply = (char *)&temp[5];
+      CliTrace::Entry* trace = nullptr;
       if (is_retry) {
         *reply = 0;
+      } else if (strncmp(command, "cli.trace ", 10) == 0) {
+        trace = _cli_trace.handle(client->id.pub_key, command + 10, reply, _ms->getMillis());
       } else {
         handleCommand(sender_timestamp, command, reply);
       }
@@ -1079,6 +1084,14 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
             sendFloodReply(reply, CLI_REPLY_DELAY_MILLIS, packet->getPathHashSize());
           } else {
             sendDirect(reply, client->out_path, client->out_path_len, CLI_REPLY_DELAY_MILLIS);
+          }
+          if (trace) {
+            for (int i = 0; i < _mgr->getOutboundTotal(); ++i) {
+              if (_mgr->getOutboundByIdx(i) == reply) {
+                _cli_trace.queued(*trace, reply);
+                break;
+              }
+            }
           }
         }
       }
