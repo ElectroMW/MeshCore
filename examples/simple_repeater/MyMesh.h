@@ -1,5 +1,7 @@
 #pragma once
 
+#include "CliTrace.h"
+
 #include <Arduino.h>
 #include <Mesh.h>
 #include <RTClib.h>
@@ -86,6 +88,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   NodePrefs _prefs;
   ClientACL  acl;
   ReplyEchoGuard _reply_echo;
+  CliTrace _cli_trace;
   CommonCLI _cli;
   uint8_t reply_data[MAX_PACKET_PAYLOAD];
   uint8_t reply_path[MAX_PATH_SIZE];

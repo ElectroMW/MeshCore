@@ -209,6 +209,28 @@ Flags stay set until the node reboots or `clear stats` is run. `clear stats` doe
 
 ---
 
+### Trace a remote admin reply
+
+Run these commands in the repeater's remote admin console. They use the existing
+MeshCore CLI route and work through intermediate repeaters that can forward the
+chosen path format.
+
+- `cli.trace probe 00000001` records receipt of the probe and sends a normal CLI
+  reply. Choose a fresh eight-digit hexadecimal ID for each probe.
+- `cli.trace get 00000001` retrieves the trace later, even if the original reply
+  was missed. The result reports `rx=yes` and one of `not_queued`, `queued`,
+  `sent`, or `failed`. Completed transmissions include elapsed milliseconds
+  from receipt of the probe.
+- `cli.trace reset` clears the requesting admin's traces.
+
+`sent` means the repeater's radio reported transmit completion. It does not
+confirm that the companion received the reply. A missing record can mean the
+probe never reached the CLI, was overwritten, or was cleared. The repeater keeps
+only the last eight probe records in RAM across all admins (up to 512 bytes on
+32-bit targets). A reboot clears them, and no data is written to storage. Each admin can retrieve only records from their own companion identity.
+
+---
+
 ## Info
 
 ### Get the Version
