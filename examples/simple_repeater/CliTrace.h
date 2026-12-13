@@ -11,22 +11,18 @@ public:
   struct Entry {
     const mesh::Packet* response = nullptr;
     uint8_t hash[MAX_HASH_SIZE];
-    uint8_t peer[PUB_KEY_SIZE];
-    uint32_t received;
-    uint32_t finished;
     uint8_t id;
     TxState state;
     bool valid;
   };
 
-  Entry* handle(const uint8_t* peer, const char* command, char* reply, uint32_t now) {
+  Entry* handle(const char* command, char* reply) {
     if (strcmp(command, "reset") == 0) {
       for (auto& entry : _entries) {
-        if (entry.valid && memcmp(entry.peer, peer, PUB_KEY_SIZE) == 0) {
-          entry.valid = false;
-          entry.response = nullptr;
-        }
+        entry.valid = false;
+        entry.response = nullptr;
       }
+      _next = 0;
       strcpy(reply, "OK - trace reset");
       return nullptr;
     }
@@ -41,18 +37,11 @@ public:
     }
 
     if (get) {
-      const Entry* entry = find(peer, id);
+      const Entry* entry = find(id);
       if (!entry) {
         strcpy(reply, "Not found (missed, overwritten or cleared)");
       } else {
-        const char* state = stateName(entry->state);
-        if (entry->state == TxState::Sent || entry->state == TxState::Failed) {
-          snprintf(reply, 80, "%lx rx=yes tx=%s elapsed_ms=%lu", (unsigned long)id, state,
-                   (unsigned long)(entry->finished - entry->received));
-        } else {
-          snprintf(reply, 80, "%lx rx=yes tx=%s age_ms=%lu", (unsigned long)id, state,
-                   (unsigned long)(now - entry->received));
-        }
+        snprintf(reply, 80, "%lx rx=yes tx=%s", (unsigned long)id, stateName(entry->state));
       }
       return nullptr;
     }
@@ -61,9 +50,7 @@ public:
     Entry* entry = &_entries[_next];
     _next = (_next + 1) % COUNT;
     entry->valid = true;
-    memcpy(entry->peer, peer, PUB_KEY_SIZE);
     entry->id = id;
-    entry->received = now;
     entry->state = TxState::NotQueued;
     entry->response = nullptr;
     return entry;
@@ -75,7 +62,7 @@ public:
     entry.state = TxState::Queued;
   }
 
-  void complete(const mesh::Packet* packet, bool sent, uint32_t now) {
+  void complete(const mesh::Packet* packet, bool sent) {
     for (auto& entry : _entries) {
       if (entry.response != packet) continue;
 
@@ -85,21 +72,20 @@ public:
       if (memcmp(hash, entry.hash, sizeof(hash)) != 0) continue;
 
       entry.state = sent ? TxState::Sent : TxState::Failed;
-      entry.finished = now;
       entry.response = nullptr;
       return;
     }
   }
 
 private:
-  static constexpr unsigned COUNT = 18;
+  static constexpr unsigned COUNT = 63;
   Entry _entries[COUNT]{};
   unsigned _next = 0;
 
-  const Entry* find(const uint8_t* peer, uint8_t id) const {
+  const Entry* find(uint8_t id) const {
     for (unsigned offset = 1; offset <= COUNT; ++offset) {
       const auto& entry = _entries[(_next + COUNT - offset) % COUNT];
-      if (entry.valid && entry.id == id && memcmp(entry.peer, peer, PUB_KEY_SIZE) == 0) return &entry;
+      if (entry.valid && entry.id == id) return &entry;
     }
     return nullptr;
   }

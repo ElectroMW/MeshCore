@@ -637,7 +637,7 @@ void MyMesh::logRx(mesh::Packet *pkt, int len, float score) {
 }
 
 void MyMesh::logTx(mesh::Packet *pkt, int len) {
-  _cli_trace.complete(pkt, true, _ms->getMillis());
+  _cli_trace.complete(pkt, true);
 #ifdef WITH_BRIDGE
   if (_prefs.bridge_pkt_src == 0) {
     bridge.sendPacket(pkt);
@@ -663,7 +663,7 @@ void MyMesh::logTx(mesh::Packet *pkt, int len) {
 }
 
 void MyMesh::logTxFail(mesh::Packet *pkt, int len) {
-  _cli_trace.complete(pkt, false, _ms->getMillis());
+  _cli_trace.complete(pkt, false);
   if (_logging) {
     File f = openAppend(PACKET_LOG_FILE);
     if (f) {
@@ -879,7 +879,7 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
       if (is_retry) {
         *reply = 0;
       } else if (strncmp(command, "cli.trace ", 10) == 0) {
-        trace = _cli_trace.handle(client->id.pub_key, command + 10, reply, _ms->getMillis());
+        trace = _cli_trace.handle(command + 10, reply);
       } else {
         handleCommand(sender_timestamp, command, reply);
       }
