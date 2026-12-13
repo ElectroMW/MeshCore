@@ -28,6 +28,7 @@
 #include <helpers/ArduinoHelpers.h>
 #include <helpers/ClientACL.h>
 #include <helpers/ReplyEchoGuard.h>
+#include "AdminRecovery.h"
 #include <helpers/CommonCLI.h>
 #include <helpers/IdentityStore.h>
 #include <helpers/SimpleMeshTables.h>
@@ -86,6 +87,9 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   NodePrefs _prefs;
   ClientACL  acl;
   ReplyEchoGuard _reply_echo;
+  AdminRecovery _admin_recovery;
+  uint8_t _admin_recovery_seed[PUB_KEY_SIZE];
+  uint64_t _admin_recovery_counter = 0;
   CommonCLI _cli;
   uint8_t reply_data[MAX_PACKET_PAYLOAD];
   uint8_t reply_path[MAX_PATH_SIZE];
@@ -237,6 +241,8 @@ public:
   void clearStats() override;
 
   void handleCommand(uint32_t sender_timestamp, char* command, char* reply);
+  void handleAdminRecovery(AdminRecovery::Action action, const uint8_t* owner,
+                           uint32_t sender_timestamp, const char* arg, char* reply);
   void loop();
 
 #if defined(WITH_BRIDGE)
