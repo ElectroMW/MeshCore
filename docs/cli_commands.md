@@ -220,16 +220,15 @@ chosen path format.
 - `cli.trace get 1` retrieves the trace later, even if the original reply
   was missed. If the ID was reused, this returns the newest retained trace with
   that ID. The result reports `rx=yes` and one of `not_queued`, `queued`,
-  `sent`, or `failed`. Completed transmissions include elapsed milliseconds
-  from receipt of the probe.
-- `cli.trace reset` clears the requesting admin's traces.
+  `sent`, or `failed`. Measure probe round-trip time on the client.
+- `cli.trace reset` clears the shared trace buffer.
 
 `sent` means the repeater's radio reported transmit completion. It does not
 confirm that the companion received the reply. A missing record can mean the
 probe never reached the CLI, was overwritten, or was cleared. The repeater keeps
-only the last 18 probe records in RAM across all admins (up to 1 KiB on
-32-bit targets). A reboot clears them, and no data is written to storage. Each
-admin can retrieve only records from their own companion identity.
+the last 63 probe records in a shared RAM buffer (up to 1 KiB on 32-bit
+targets). Any authenticated admin can retrieve or reset the buffer. A reboot
+clears it, and the repeater writes no trace data to storage.
 
 ---
 

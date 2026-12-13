@@ -3,79 +3,77 @@
 
 TEST(CliTrace, RecordsTransmitOutcomeAndReturnsNewestResult) {
   CliTrace trace;
-  const uint8_t admin[PUB_KEY_SIZE] = {1};
   char reply[80];
-  auto* entry = trace.handle(admin, "probe ab", reply, 100);
+  auto* entry = trace.handle("probe ab", reply);
   ASSERT_NE(entry, nullptr);
   EXPECT_STREQ(reply, "ab rx=yes");
 
-  trace.handle(admin, "get ab", reply, 110);
-  EXPECT_STREQ(reply, "ab rx=yes tx=not_queued age_ms=10");
+  trace.handle("get ab", reply);
+  EXPECT_STREQ(reply, "ab rx=yes tx=not_queued");
 
   mesh::Packet packet;
   packet.header = ROUTE_TYPE_DIRECT | (PAYLOAD_TYPE_TXT_MSG << PH_TYPE_SHIFT);
   packet.payload_len = 1;
   packet.payload[0] = 11;
   trace.queued(*entry, &packet);
-  trace.handle(admin, "get ab", reply, 120);
-  EXPECT_STREQ(reply, "ab rx=yes tx=queued age_ms=20");
+  trace.handle("get ab", reply);
+  EXPECT_STREQ(reply, "ab rx=yes tx=queued");
 
   mesh::Packet unrelated = packet;
-  trace.complete(&unrelated, false, 130);
+  trace.complete(&unrelated, false);
   EXPECT_EQ(entry->state, CliTrace::TxState::Queued);
   packet.payload[0] = 12;
-  trace.complete(&packet, false, 140);
+  trace.complete(&packet, false);
   EXPECT_EQ(entry->state, CliTrace::TxState::Queued);
   packet.payload[0] = 11;
-  trace.complete(&packet, true, 750);
-  trace.handle(admin, "get ab", reply, 900);
-  EXPECT_STREQ(reply, "ab rx=yes tx=sent elapsed_ms=650");
+  trace.complete(&packet, true);
+  trace.handle("get ab", reply);
+  EXPECT_STREQ(reply, "ab rx=yes tx=sent");
 
-  ASSERT_NE(trace.handle(admin, "probe AB", reply, 800), nullptr);
-  trace.handle(admin, "get ab", reply, 900);
-  EXPECT_STREQ(reply, "ab rx=yes tx=not_queued age_ms=100");
+  ASSERT_NE(trace.handle("probe AB", reply), nullptr);
+  trace.handle("get ab", reply);
+  EXPECT_STREQ(reply, "ab rx=yes tx=not_queued");
 }
 
-TEST(CliTrace, ScopesTheQueryAndResetToTheRequestingPeer) {
+TEST(CliTrace, ResetClearsTheWholeBufferAndPendingAssociations) {
   CliTrace trace;
-  const uint8_t first[PUB_KEY_SIZE] = {1};
-  const uint8_t second[PUB_KEY_SIZE] = {2};
   char reply[80];
-  ASSERT_NE(trace.handle(first, "probe 1", reply, 0), nullptr);
-  trace.handle(second, "get 1", reply, 0);
-  EXPECT_STREQ(reply, "Not found (missed, overwritten or cleared)");
-
-  auto* entry = trace.handle(second, "probe 1", reply, 5);
+  auto* entry = trace.handle("probe 1", reply);
   ASSERT_NE(entry, nullptr);
   mesh::Packet packet;
   packet.header = ROUTE_TYPE_DIRECT | (PAYLOAD_TYPE_TXT_MSG << PH_TYPE_SHIFT);
   packet.payload_len = 0;
   trace.queued(*entry, &packet);
-  trace.complete(&packet, false, 20);
+  trace.complete(&packet, false);
+  trace.handle("get 1", reply);
+  EXPECT_STREQ(reply, "1 rx=yes tx=failed");
 
-  EXPECT_EQ(trace.handle(first, "reset", reply, 30), nullptr);
+  entry = trace.handle("probe 2", reply);
+  ASSERT_NE(entry, nullptr);
+  trace.queued(*entry, &packet);
+  EXPECT_EQ(trace.handle("reset", reply), nullptr);
   EXPECT_STREQ(reply, "OK - trace reset");
-  trace.handle(first, "get 1", reply, 40);
-  EXPECT_STREQ(reply, "Not found (missed, overwritten or cleared)");
-  trace.handle(second, "get 1", reply, 40);
-  EXPECT_STREQ(reply, "1 rx=yes tx=failed elapsed_ms=15");
+  trace.complete(&packet, true);
+  for (const char* command : {"get 1", "get 2"}) {
+    trace.handle(command, reply);
+    EXPECT_STREQ(reply, "Not found (missed, overwritten or cleared)");
+  }
 }
 
 TEST(CliTrace, RejectsMalformedIdsAndOverwritesOldEntries) {
   CliTrace trace;
-  const uint8_t admin[PUB_KEY_SIZE] = {1};
   char command[32], reply[80];
-  EXPECT_EQ(trace.handle(admin, "probe ", reply, 0), nullptr);
-  EXPECT_EQ(trace.handle(admin, "probe 0g", reply, 0), nullptr);
-  EXPECT_EQ(trace.handle(admin, "probe 100", reply, 0), nullptr);
-  for (unsigned id = 0; id < 19; ++id) {
+  EXPECT_EQ(trace.handle("probe ", reply), nullptr);
+  EXPECT_EQ(trace.handle("probe 0g", reply), nullptr);
+  EXPECT_EQ(trace.handle("probe 100", reply), nullptr);
+  for (unsigned id = 0; id < 64; ++id) {
     snprintf(command, sizeof(command), "probe %x", id);
-    ASSERT_NE(trace.handle(admin, command, reply, id), nullptr);
+    ASSERT_NE(trace.handle(command, reply), nullptr);
   }
-  trace.handle(admin, "get 0", reply, 10);
+  trace.handle("get 0", reply);
   EXPECT_STREQ(reply, "Not found (missed, overwritten or cleared)");
-  trace.handle(admin, "get 12", reply, 20);
-  EXPECT_STREQ(reply, "12 rx=yes tx=not_queued age_ms=2");
+  trace.handle("get 3f", reply);
+  EXPECT_STREQ(reply, "3f rx=yes tx=not_queued");
 }
 
 int main(int argc, char** argv) {
