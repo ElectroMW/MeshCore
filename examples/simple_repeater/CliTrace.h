@@ -12,9 +12,9 @@ public:
     const mesh::Packet* response = nullptr;
     uint8_t hash[MAX_HASH_SIZE];
     uint8_t peer[PUB_KEY_SIZE];
-    uint32_t id;
     uint32_t received;
     uint32_t finished;
+    uint8_t id;
     TxState state;
     bool valid;
   };
@@ -34,14 +34,14 @@ public:
     const bool probe = strncmp(command, "probe ", 6) == 0;
     const bool get = strncmp(command, "get ", 4) == 0;
     const char* id_text = command + (probe ? 6 : get ? 4 : 0);
-    uint32_t id = 0;
+    uint8_t id = 0;
     if ((!probe && !get) || !parseId(id_text, id)) {
-      strcpy(reply, "Usage: cli.trace probe|get <1-8 hex digits>, or cli.trace reset");
+      strcpy(reply, "Usage: cli.trace probe|get <1-2 hex digits>, or cli.trace reset");
       return nullptr;
     }
 
-    Entry* entry = find(peer, id);
     if (get) {
+      const Entry* entry = find(peer, id);
       if (!entry) {
         strcpy(reply, "Not found (missed, overwritten or cleared)");
       } else {
@@ -58,9 +58,7 @@ public:
     }
 
     snprintf(reply, 80, "%lx rx=yes", (unsigned long)id);
-    if (entry) return nullptr;  // Keep the result of the first probe with this ID.
-
-    entry = &_entries[_next];
+    Entry* entry = &_entries[_next];
     _next = (_next + 1) % COUNT;
     entry->valid = true;
     memcpy(entry->peer, peer, PUB_KEY_SIZE);
@@ -94,20 +92,21 @@ public:
   }
 
 private:
-  static constexpr unsigned COUNT = 16;
+  static constexpr unsigned COUNT = 18;
   Entry _entries[COUNT]{};
   unsigned _next = 0;
 
-  Entry* find(const uint8_t* peer, uint32_t id) {
-    for (auto& entry : _entries) {
+  const Entry* find(const uint8_t* peer, uint8_t id) const {
+    for (unsigned offset = 1; offset <= COUNT; ++offset) {
+      const auto& entry = _entries[(_next + COUNT - offset) % COUNT];
       if (entry.valid && entry.id == id && memcmp(entry.peer, peer, PUB_KEY_SIZE) == 0) return &entry;
     }
     return nullptr;
   }
 
-  static bool parseId(const char* text, uint32_t& id) {
+  static bool parseId(const char* text, uint8_t& id) {
     const size_t length = strlen(text);
-    if (length == 0 || length > 8) return false;
+    if (length == 0 || length > 2) return false;
     for (size_t i = 0; i < length; ++i) {
       const char c = text[i];
       const char lower = static_cast<char>(c | 0x20);

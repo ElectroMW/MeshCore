@@ -216,10 +216,11 @@ MeshCore CLI route and work through intermediate repeaters that can forward the
 chosen path format.
 
 - `cli.trace probe 1` records receipt of the probe and sends a normal CLI
-  reply. Choose a fresh ID of one to eight hexadecimal digits for each probe.
-  Leading zeros are optional.
+  reply. Use one or two hexadecimal digits (`0` to `ff`). Use a fresh ID
+  if you need to retrieve an older result with that ID.
 - `cli.trace get 1` retrieves the trace later, even if the original reply
-  was missed. The result reports `rx=yes` and one of `not_queued`, `queued`,
+  was missed. If the ID was reused, this returns the newest retained trace with
+  that ID. The result reports `rx=yes` and one of `not_queued`, `queued`,
   `sent`, or `failed`. Completed transmissions include elapsed milliseconds
   from receipt of the probe.
 - `cli.trace reset` clears the requesting admin's traces.
@@ -227,7 +228,7 @@ chosen path format.
 `sent` means the repeater's radio reported transmit completion. It does not
 confirm that the companion received the reply. A missing record can mean the
 probe never reached the CLI, was overwritten, or was cleared. The repeater keeps
-only the last 16 probe records in RAM across all admins (up to 1 KiB on
+only the last 18 probe records in RAM across all admins (up to 1 KiB on
 32-bit targets). A reboot clears them, and no data is written to storage. Each
 admin can retrieve only records from their own companion identity.
 
