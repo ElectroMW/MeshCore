@@ -215,10 +215,6 @@ Flags stay set until the node reboots or `clear stats` is run. `clear stats` doe
 **Parameters:**
 - `id` is one or two hexadecimal digits (`0` to `ff`).
 
-**Note:** Run this command in the target repeater's remote admin console. It
-uses the existing MeshCore CLI route and works through intermediate repeaters
-that can forward the chosen path format. Measure round-trip time on the client.
-
 ---
 
 ### View remote admin probe results
@@ -229,20 +225,10 @@ that can forward the chosen path format. Measure round-trip time on the client.
 - Supply `id` to return the newest retained result for that ID, even if the
   original reply was missed.
 
-**Note:** The totals report `rx` (probes received), `not_queued`, `queued`,
-`sent`, and `failed`. Compare `rx` with the number of probes your client sent
-and `sent` with the number of original replies it received. `sent` means the
-repeater's radio reported transmit completion.
-
 ---
 
 ### Clear remote admin probe results
 **Usage:** `cli.probe.reset`
-
-**Note:** Reset the shared buffer before each batch. Keep batches to 63 probes
-or fewer to avoid overwriting records. Any authenticated admin can read or reset
-the buffer. It uses up to 1 KiB of RAM on 32-bit targets and clears on reboot.
-The repeater writes no probe data to storage.
 
 ---
 
