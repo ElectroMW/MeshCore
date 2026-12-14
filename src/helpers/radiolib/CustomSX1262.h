@@ -16,6 +16,15 @@ class CustomSX1262 : public SX1262 {
   public:
     CustomSX1262(Module *mod) : SX1262(mod) { }
 
+#ifdef SX1262_PA_MAX_DRIVE_DBM
+    static_assert(LORA_TX_POWER <= SX1262_PA_MAX_DRIVE_DBM, "Default SX1262 drive exceeds the board limit");
+
+    int16_t setOutputPower(int8_t power) override {
+      if (power > SX1262_PA_MAX_DRIVE_DBM) return RADIOLIB_ERR_INVALID_OUTPUT_POWER;
+      return SX1262::setOutputPower(power);
+    }
+#endif
+
   #ifdef RP2040_PLATFORM
     bool std_init(SPIClassRP2040* spi = NULL)
   #else

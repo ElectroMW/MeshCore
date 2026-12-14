@@ -2,6 +2,7 @@
 #include "TxtDataHelpers.h"
 #include "Utils.h"
 #include "target.h"
+#include "TxPowerLimit.h"
 #include <ctype.h>
 
 namespace {
@@ -155,7 +156,16 @@ bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timest
     return true;
   }
   if (memcmp(command, "set tx ", 7) == 0) {
+#ifdef SX1262_PA_MAX_DRIVE_DBM
+    int8_t power;
+    if (!parseTxPower(command + 7, SX1262_PA_MAX_DRIVE_DBM, power)) {
+      sprintf(reply, "Error: TX power must be -9 to %d dBm", SX1262_PA_MAX_DRIVE_DBM);
+      return true;
+    }
+    setTxPower(power);
+#else
     setTxPower(atoi(&command[7]));
+#endif
     radio_driver.setTxPower(getTxPower());
     strcpy(reply, "OK");
     return true;
