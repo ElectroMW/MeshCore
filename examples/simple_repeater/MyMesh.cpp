@@ -1,4 +1,5 @@
 #include "MyMesh.h"
+#include "SysStats.h"
 #include <helpers/PowerProfile.h>
 #include <algorithm>
 #include <helpers/sensors/LPPDataHelpers.h>
@@ -2131,6 +2132,26 @@ void MyMesh::formatPacketStatsReply(char *reply) {
                                        getNumRecvFlood(), getNumRecvDirect());
 }
 
+// `sys`: free heap (and its low point where the platform tracks one), the loop
+// task's unused stack, and the loop load from SysStats. Reads counters only: no
+// file writes, so it is safe over remote admin.
+void MyMesh::formatSysReply(char *reply) {
+  const uint32_t now = micros();
+  int w = 0;
+#if defined(NRF52_PLATFORM)
+  w = snprintf(reply, CLI_REPLY_MAX, "heap %d free of %d; stack %u free; ", dbgHeapTotal() - dbgHeapUsed(),
+               dbgHeapTotal(), (unsigned)(uxTaskGetStackHighWaterMark(NULL) * sizeof(StackType_t)));
+#elif defined(ESP32)
+  w = snprintf(reply, CLI_REPLY_MAX, "heap %u free (min %u) of %u; stack %u free; ", (unsigned)ESP.getFreeHeap(),
+               (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getHeapSize(),
+               (unsigned)uxTaskGetStackHighWaterMark(NULL));   // bytes on ESP32
+#endif
+  if (w < 0 || w >= CLI_REPLY_MAX) w = 0;
+  const uint16_t m = sysStats.minutePerMille(now), b = sysStats.bootPerMille(now);
+  snprintf(reply + w, CLI_REPLY_MAX - w, "cpu %u.%u%% 1m, %u.%u%% boot; loop max %lums", m / 10, m % 10, b / 10,
+           b % 10, (unsigned long)((sysStats.maxPassUs() + 500) / 1000));
+}
+
 void MyMesh::saveIdentity(const mesh::LocalIdentity &new_id) {
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   IdentityStore store(*_fs, "");
@@ -2272,6 +2293,8 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
       strcpy(reply + w, " | ");
       qos.formatBrief(reply + w + 3, CLI_REPLY_MAX - w - 3, millis());
     }
+  } else if (strcmp(command, "sys") == 0) {
+    formatSysReply(reply);
   } else if (memcmp(command, "req", 3) == 0 && (command[3] == ' ' || command[3] == 0)) {
     const char* sub = command + 3;
     while (*sub == ' ') sub++;
