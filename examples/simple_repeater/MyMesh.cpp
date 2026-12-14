@@ -1,4 +1,5 @@
 #include "MyMesh.h"
+#include <helpers/BenchStallTrace.h>
 #include <helpers/PowerProfile.h>
 #include <algorithm>
 #include <helpers/sensors/LPPDataHelpers.h>
@@ -2378,21 +2379,21 @@ void MyMesh::loop() {
   // Battery FIRST, before any receive can be dispatched: at a sampling boundary
   // the receive that follows must see this loop's reading, not the previous one.
   // One sample per interval, not one per packet.
-  battGate.loop(_fs, board);
-  batteryAlerts(battGate, fleet);
+  BENCH_STALL_CALL("battery.loop", battGate.loop(_fs, board));
+  BENCH_STALL_CALL("battery.alerts", batteryAlerts(battGate, fleet));
   // OTA boot health check (only active right after a freshly-applied boot)
-  ota.loop();
+  BENCH_STALL_CALL("ota.loop", ota.loop());
 #ifdef WITH_MQTT_OBSERVER
   onlineOta.loop();   // one bounded step of a release download, or inert
 #endif
 
-  mesh::Mesh::loop();
-  qos.tick(millis());   // ladder level and time-at-level
-  msync.loop(millis() / 1000);
-  modelService();
+  BENCH_STALL_CALL("dispatcher.loop", mesh::Mesh::loop());
+  BENCH_STALL_CALL("qos.tick", qos.tick(millis()));   // ladder level and time-at-level
+  BENCH_STALL_CALL("model_sync.loop", msync.loop(millis() / 1000));
+  BENCH_STALL_CALL("model_service", modelService());
 
   if (radio2.needsService()) {
-    radio2.loop(_fs, _mgr->getOutboundTotal() == 0);
+    BENCH_STALL_CALL("radio2.loop", radio2.loop(_fs, _mgr->getOutboundTotal() == 0));
     // Keep the radio layer free of radio2 whenever it is not needed: with
     // radio2 off and on primary, selectTxProfile() is the upstream default.
     radio_driver.setProfileControl(
@@ -2403,24 +2404,25 @@ void MyMesh::loop() {
   // Watches the active-state transition (arming the ID timer) and flushes a
   // pending config save. Runs before the advert branches so the ID decision
   // below sees this pass's state.
-  ham.loop(millis(), _fs, hamAdvertName());
+  BENCH_STALL_CALL("ham.loop", ham.loop(millis(), _fs, hamAdvertName()));
 
   if (periodicAdvertDue(next_flood_advert)) {
-    sendSelfAdvertisement(0, true);
+    BENCH_STALL_CALL("advert.flood", sendSelfAdvertisement(0, true));
 
     updateFloodAdvertTimer(); // schedule next flood advert
     updateAdvertTimer();      // also schedule local advert (so they don't overlap)
   } else if (periodicAdvertDue(next_local_advert)) {
-    sendSelfAdvertisement(0, false);
+    BENCH_STALL_CALL("advert.local", sendSelfAdvertisement(0, false));
 
     updateAdvertTimer(); // schedule next local advert
   } else if (ham.idDue(millis())) {
     // A station ID is an ordinary zero-hop advert. The ID timer is independent
     // of the normal advert schedule, which is left untouched.
-    sendSelfAdvertisement(HAM_ID_SEND_DELAY_MS, false);
+    BENCH_STALL_CALL("advert.ham_id", sendSelfAdvertisement(HAM_ID_SEND_DELAY_MS, false));
   }
 
   if (set_radio_at && millisHasNowPassed(set_radio_at)) { // apply pending (temporary) radio params
+    BENCH_STALL_SCOPE("radio.temp_apply");
     set_radio_at = 0;                                     // clear timer
     radio2.pauseForPrimaryChange();
     radio_driver.setParams(pending_freq, pending_bw, pending_sf, pending_cr);
@@ -2430,6 +2432,7 @@ void MyMesh::loop() {
   }
 
   if (revert_radio_at && millisHasNowPassed(revert_radio_at)) { // revert radio params to orig
+    BENCH_STALL_SCOPE("radio.temp_revert");
     revert_radio_at = 0;                                        // clear timer
     radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
     powerApplyRadioProfile(_prefs);
@@ -2440,6 +2443,7 @@ void MyMesh::loop() {
 
   uint32_t curr = getRTCClock()->getCurrentTime();
   if (curr >= last_read_time + SENSOR_READ_INTERVAL_SECS) {
+    BENCH_STALL_SCOPE("telemetry.poll");
     telemetry.reset();
     telemetry.addVoltage(TELEM_CHANNEL_SELF, (float)board.getBattMilliVolts() / 1000.0f);
     // query other sensors -- target specific
@@ -2483,27 +2487,27 @@ void MyMesh::loop() {
 
   // is pending dirty contacts write needed?
   if (dirty_contacts_expiry && millisHasNowPassed(dirty_contacts_expiry)) {
-    acl.save(_fs);
+    BENCH_STALL_CALL("acl.save", acl.save(_fs));
     dirty_contacts_expiry = 0;
   }
 
   // lazy dirty-flag save for the packet filter config
-  filter.loop(_fs);
-  bot.loop(_fs);
+  BENCH_STALL_CALL("filter.loop", filter.loop(_fs));
+  BENCH_STALL_CALL("bot.loop", bot.loop(_fs));
 #ifdef WITH_MQTT_OBSERVER
   mqttObserver.setRadio(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
   mqttObserver.loop();
 #endif
 
   // lazy dirty-flag save for the mesh clock sync config
-  meshClock.loop(_fs);
+  BENCH_STALL_CALL("mesh_clock.loop", meshClock.loop(_fs));
 
   // fleet config save + script drain (one per pass, after mesh::Mesh::loop()
   // and outside the receive bracket that produced it — never while the filter
   // is evaluating a packet; handleCommand(0, ...) gives a script line the same
   // dispatch and privilege as the serial console). Also sends due ack replies.
-  fleet.loop(_fs);
-  fleet.runScripts(execCliLine, this);
+  BENCH_STALL_CALL("fleet.loop", fleet.loop(_fs));
+  BENCH_STALL_CALL("fleet.scripts", fleet.runScripts(execCliLine, this));
 
   // update uptime
   uint32_t now = millis();

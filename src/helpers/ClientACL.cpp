@@ -1,8 +1,10 @@
+#include "BenchStallTrace.h"
 #include "ClientACL.h"
 
 static File openWrite(FILESYSTEM* _fs, const char* filename) {
+  BENCH_STALL_SCOPE("acl.open");
   #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
-    _fs->remove(filename);
+    BENCH_STALL_CALL("acl.remove_old", _fs->remove(filename));
     return _fs->open(filename, FILE_O_WRITE);
   #elif defined(RP2040_PLATFORM)
     return _fs->open(filename, "w");
@@ -63,6 +65,7 @@ void ClientACL::save(FILESYSTEM* fs, bool (*filter)(ClientInfo*)) {
       auto c = &clients[i];
       if (c->permissions == 0 || c->shared_login || (filter && !filter(c))) continue;    // skip deleted/transient entries, or by filter function
 
+      BENCH_STALL_SCOPE("acl.write_record");
       bool success = (file.write(c->id.pub_key, 32) == 32);
       success = success && (file.write((uint8_t *) &c->permissions, 1) == 1);
       success = success && (file.write((uint8_t *) &c->extra.room.sync_since, 4) == 4);
@@ -73,7 +76,7 @@ void ClientACL::save(FILESYSTEM* fs, bool (*filter)(ClientInfo*)) {
 
       if (!success) break; // write failed
     }
-    file.close();
+    BENCH_STALL_CALL("acl.close", file.close());
   }
 }
 

@@ -247,6 +247,8 @@ fork is for operators who want policy and resilience at the node:
 
 ## Getting the firmware
 
+For USB-only testing on a bare XIAO nRF52840, see the [repeater benchmark guide](docs/xiao_repeater_bench.md). It covers synthetic traffic, admin probes and CPU and flash timing.
+
 Prebuilt binaries for all supported boards are on the
 [Releases page](https://github.com/jhuebert/MeshCore/releases), except the
 STM32WLE5 boards (wio-e5, wio-e5-mini, the wio-e5 bridge, RAK3172 and Tiny

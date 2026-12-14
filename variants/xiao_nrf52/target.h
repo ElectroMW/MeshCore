@@ -19,8 +19,22 @@
   extern UITask ui_task;
 #endif
 
+#ifdef XIAO_REPEATER_BENCH
+#include <CustomLFS.h>
+class BenchXiaoBoard final : public XiaoNrf52Board {
+public:
+  BenchXiaoBoard() : NRF52Board("XIAO_BENCH") {}
+  uint16_t getBattMilliVolts() override { return 3900; }
+  bool startOTAUpdate(const char*, char[]) override { return false; }
+};
+extern BenchXiaoBoard board;
+extern CustomLFS benchFS;
+#include "BenchRadio.h"
+extern BenchRadio radio_driver;
+#else
 extern XiaoNrf52Board board;
 extern WRAPPER_CLASS radio_driver;
+#endif
 extern AutoDiscoverRTCClock rtc_clock;
 extern EnvironmentSensorManager sensors;
 

@@ -1,4 +1,5 @@
 #include "Dispatcher.h"
+#include <helpers/BenchStallTrace.h>
 
 #if MESH_PACKET_LOGGING
   #include <Arduino.h>
@@ -69,7 +70,7 @@ void Dispatcher::loop() {
     _radio->setCADEnabled(getCADEnabled());
     next_floor_calib_time = futureMillis(NOISE_FLOOR_CALIB_INTERVAL);
   }
-  _radio->loop();
+  BENCH_STALL_CALL("radio.loop", _radio->loop());
 
   // check for radio 'stuck' in mode other than Rx
   bool is_recv = _radio->isInRecvMode();
@@ -106,7 +107,7 @@ void Dispatcher::loop() {
       }
 
       _radio->onSendFinished();
-      logTx(outbound, 2 + outbound->getPathByteLen() + outbound->payload_len);
+      BENCH_STALL_CALL("dispatcher.tx_log", logTx(outbound, 2 + outbound->getPathByteLen() + outbound->payload_len));
       if (outbound->isRouteFlood()) {
         n_sent_flood++;
       } else {
@@ -118,7 +119,7 @@ void Dispatcher::loop() {
       MESH_DEBUG_PRINTLN("%s Dispatcher::loop(): WARNING: outbound packed send timed out!", getLogDateTime());
 
       _radio->onSendFinished();
-      logTxFail(outbound, 2 + outbound->getPathByteLen() + outbound->payload_len);
+      BENCH_STALL_CALL("dispatcher.tx_fail_log", logTxFail(outbound, 2 + outbound->getPathByteLen() + outbound->payload_len));
 
       releasePacket(outbound);  // return to pool
       outbound = NULL;
@@ -139,11 +140,11 @@ void Dispatcher::loop() {
   {
     Packet* pkt = _mgr->getNextInbound(_ms->getMillis());
     if (pkt) {
-      processRecvPacket(pkt);
+      BENCH_STALL_CALL("dispatcher.delayed_rx", processRecvPacket(pkt));
     }
   }
-  checkRecv();
-  checkSend();
+  BENCH_STALL_CALL("dispatcher.recv", checkRecv());
+  BENCH_STALL_CALL("dispatcher.send", checkSend());
 }
 
 bool Dispatcher::tryParsePacket(Packet* pkt, const uint8_t* raw, int len) {

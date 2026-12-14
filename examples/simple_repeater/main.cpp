@@ -2,6 +2,9 @@
 #include <Mesh.h>
 
 #include "MyMesh.h"
+#ifdef XIAO_REPEATER_BENCH
+#include "BenchRepeater.h"
+#endif
 #if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
 #include "NrfOtaLayout.h"
 #endif
@@ -14,7 +17,11 @@
 StdRNG fast_rng;
 SimpleMeshTables tables;
 
+#ifdef XIAO_REPEATER_BENCH
+BenchRepeater the_mesh(board, radio_driver, *new ArduinoMillis(), fast_rng, rtc_clock, tables);
+#else
 MyMesh the_mesh(board, radio_driver, *new ArduinoMillis(), fast_rng, rtc_clock, tables);
+#endif
 
 void halt() {
   while (1) ;
@@ -84,7 +91,14 @@ void setup() {
   fast_rng.begin(radio_driver.getRngSeed());
 
   FILESYSTEM* fs;
-#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
+#if defined(XIAO_REPEATER_BENCH)
+  if (!benchFS.begin()) {
+    Serial.println("Error: benchmark flash filesystem could not be mounted");
+    halt();
+  }
+  fs = &benchFS;
+  IdentityStore store(benchFS, "");
+#elif defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   InternalFS.begin();
   fs = &InternalFS;
   IdentityStore store(InternalFS, "");
@@ -156,6 +170,9 @@ void loop() {
   }
   while (Serial.available() && len < sizeof(command)-1) {
     char c = Serial.read();
+#ifdef XIAO_REPEATER_BENCH
+    if (c == '\n' && len > 0) c = '\r';
+#endif
     if (c != '\n') {
       command[len++] = c;
       command[len] = 0;
@@ -178,6 +195,9 @@ void loop() {
       the_mesh.handleCommand(0, command, reply);
     }
 #else
+#ifdef XIAO_REPEATER_BENCH
+    if (!the_mesh.benchCommand(command, reply))
+#endif
     the_mesh.handleCommand(0, command, reply);  // NOTE: there is no sender_timestamp via serial!
 #endif
     if (reply[0]) {
@@ -217,7 +237,11 @@ void loop() {
   }
 #endif
 
+#ifdef XIAO_REPEATER_BENCH
+  the_mesh.benchLoop();
+#else
   the_mesh.loop();
+#endif
   sensors.loop();
 #ifdef DISPLAY_CLASS
   ui_task.loop();
@@ -227,6 +251,7 @@ void loop() {
 #ifdef HAS_EXTERNAL_WATCHDOG
   external_watchdog.loop();
 #endif
+#ifndef XIAO_REPEATER_BENCH
   if (the_mesh.getNodePrefs()->powersaving_enabled && !the_mesh.hasPendingWork()) {
     uint32_t sleep_ms = the_mesh.getSleepMs();
 #if defined(NRF52_PLATFORM)
@@ -239,4 +264,5 @@ void loop() {
     }
 #endif
   }
+#endif
 }
