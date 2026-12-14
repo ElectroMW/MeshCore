@@ -138,6 +138,7 @@ uint8_t MyMesh::handleLoginReq(const mesh::Identity& sender, const uint8_t* secr
 
     MESH_DEBUG_PRINTLN("Login success!");
     client->last_timestamp = sender_timestamp;
+    const bool save_admin = !shared_pw && !client->matchesSavedAdmin(secret);
     if (!shared_pw || client->permissions == 0 || client->shared_login) {  // shared passwords don't change saved entries
       client->permissions &= ~PERM_ACL_ROLE_MASK;
       client->permissions |= perms;
@@ -145,7 +146,7 @@ uint8_t MyMesh::handleLoginReq(const mesh::Identity& sender, const uint8_t* secr
     }
     memcpy(client->shared_secret, secret, PUB_KEY_SIZE);
 
-    if (!shared_pw) {   // keep number of FS writes to a minimum
+    if (save_admin) {
       dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);
     }
   }
