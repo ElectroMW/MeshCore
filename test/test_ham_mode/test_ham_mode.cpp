@@ -436,6 +436,25 @@ TEST_F(HamTest, CliStatsAndUsage) {
 
 // ============================================================ persistence
 
+TEST_F(HamTest, BoardPowerLimitRejectsCommandsAndCapsSavedPower) {
+  ham.setEnabled(true);
+  ham.setCallsign("N0CALL");
+  ham.setHamDbm(22);
+  ham.save(&fs);
+
+  HamMode capped(20);
+  capped.load(&fs);
+  EXPECT_TRUE(capped.isEnabled());
+  EXPECT_STREQ(capped.getCallsign(), "N0CALL");
+  EXPECT_EQ(capped.getHamDbm(), 20);
+
+  CliReplyBuf reply;
+  EXPECT_EQ(cli(capped, "N0CALL Test", "tx 19", reply), "OK - ham tx set to 19 dBm");
+  EXPECT_EQ(cli(capped, "N0CALL Test", "tx 21", reply), "Err - ham tx must be a number from -9 to 20");
+  capped.setHamDbm(22);
+  EXPECT_EQ(capped.getHamDbm(), 19);
+}
+
 TEST_F(HamTest, SaveLoadRoundtrip) {
   ham.setEnabled(true);
   ham.setCallsign("N0CALL");

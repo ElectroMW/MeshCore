@@ -57,7 +57,7 @@ static bool containsCallWord(HamAdvertName advert, const char* call) {
 
 // ---------------------------------------------------------------- lifecycle
 
-HamMode::HamMode() {
+HamMode::HamMode(int8_t maxTxPower) : max_tx_power(maxTxPower) {
   resetToDefaults();
 }
 
@@ -66,7 +66,7 @@ void HamMode::resetToDefaults() {
   memcpy(cfg.magic, HAM_CFG_MAGIC, 4);
   cfg.version = HAM_CFG_VERSION;
   cfg.enabled = 0;
-  cfg.ham_dbm = (int8_t)HAM_TX_POWER;
+  cfg.ham_dbm = HAM_TX_POWER > max_tx_power ? max_tx_power : HAM_TX_POWER;
   cfg.callsign[0] = 0;
   private_dbm = HAM_TX_POWER;
   applied_dbm = HAM_TX_POWER;
@@ -244,7 +244,7 @@ void HamMode::setCallsign(const char* call) {
 }
 
 void HamMode::setHamDbm(int8_t dbm) {
-  if (dbm < -9 || dbm > 30) return;
+  if (dbm < -9 || dbm > max_tx_power) return;
   cfg.ham_dbm = dbm;
   markDirty();
 }
@@ -319,6 +319,15 @@ void HamMode::save(FILESYSTEM* fs) {
                        hamValidateFile, NULL, hamValidateFile, NULL);
   if (ok) save_flag.clear();
   else save_flag.retryLater();
+}
+
+void HamMode::applyRecord(const HamCfgRecord& rec) {
+  cfg = rec;
+  if (cfg.ham_dbm > max_tx_power) {
+    cfg.ham_dbm = max_tx_power;
+    markDirty();
+  }
+  rebuildKeys();
 }
 
 void HamMode::load(FILESYSTEM* fs) {
@@ -429,8 +438,8 @@ void hamCLI(HamMode& ham, HamAdvertName node_name, const char* command, char* re
       snprintf(reply, CLI_REPLY_MAX, "ham tx is %d dBm", ham.getHamDbm());
     } else {
       long v;
-      if (!parseIntRange(tok, -9, 30, &v)) {
-        snprintf(reply, CLI_REPLY_MAX, "Err - ham tx must be a number from -9 to 30");
+      if (!parseIntRange(tok, -9, ham.getMaxTxPower(), &v)) {
+        snprintf(reply, CLI_REPLY_MAX, "Err - ham tx must be a number from -9 to %d", ham.getMaxTxPower());
         return;
       }
       if (!cliNoExtra(p, reply, HAM_USAGE)) return;

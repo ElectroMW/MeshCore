@@ -33,6 +33,12 @@
   #define HAM_TX_POWER 20
 #endif
 
+#ifdef SX1262_PA_MAX_DRIVE_DBM
+  #define HAM_TX_MAX_POWER SX1262_PA_MAX_DRIVE_DBM
+#else
+  #define HAM_TX_MAX_POWER 30
+#endif
+
 // Persisted payload: 4 + 1 + 1 + 1 + 1 + 16 + 8*16 = 152 B. The file appends a
 // 2-byte CRC-16, so the record on disk is 154 B. Names are stored; the compact
 // key cache is derived on load and on every add/remove.

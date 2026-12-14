@@ -33,7 +33,7 @@ struct HamAdvertName {
 
 class HamMode {
 public:
-  HamMode();
+  explicit HamMode(int8_t maxTxPower = HAM_TX_MAX_POWER);
 
   void load(FILESYSTEM* fs);
   void save(FILESYSTEM* fs);
@@ -80,6 +80,7 @@ public:
   bool isEnabled() const { return cfg.enabled != 0; }
   const char* getCallsign() const { return cfg.callsign; }
   int8_t getHamDbm() const { return cfg.ham_dbm; }
+  int8_t getMaxTxPower() const { return max_tx_power; }
   int8_t getPrivateDbm() const { return private_dbm; }
   int8_t getAppliedDbm() const { return applied_dbm; }
   bool powerKnown() const { return power_known; }
@@ -99,7 +100,7 @@ public:
 
   // Used only by the staged-save callbacks in HamMode.cpp.
   const HamCfgRecord& getRecord() const { return cfg; }
-  void applyRecord(const HamCfgRecord& rec) { cfg = rec; rebuildKeys(); }
+  void applyRecord(const HamCfgRecord& rec);
 
 private:
   struct KnownKey {
@@ -108,6 +109,7 @@ private:
     bool used;
   };
 
+  const int8_t max_tx_power;
   HamCfgRecord cfg;
   KnownKey public_key;
   KnownKey tag_keys[HAM_MAX_TAGS];
