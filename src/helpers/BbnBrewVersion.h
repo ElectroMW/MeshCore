@@ -3,7 +3,7 @@
 // BBN Brew uses its own major.minor.patch version.
 // Bump the minor version and reset the patch when adding a feature to bbn-brew.
 #ifndef BBN_BREW_VERSION
-#define BBN_BREW_VERSION "0.2.0"
+#define BBN_BREW_VERSION "0.3.0"
 #endif
 
 #define BBN_BREW_VERSION_SUFFIX " [BBN Brew " BBN_BREW_VERSION "]"
