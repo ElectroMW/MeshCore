@@ -6,7 +6,9 @@ constexpr uint8_t FloodRequests = 0x12;
 constexpr uint8_t FloodAdverts = 0x13;
 constexpr uint8_t ExtendedDrop = 0xE0;
 constexpr uint8_t ClearRule = 0xE2;
-constexpr const char* ChannelAliases[] = {"#local", "#weather", "#test", "#wardriving"};
+constexpr const char* ChannelAliases[] = {
+  "Public", "#test", "#wardriving", "#ping", "#bot", "#testing", "#weather"
+};
 constexpr size_t AliasCount = sizeof(ChannelAliases) / sizeof(ChannelAliases[0]);
 
 bool fixedRule(uint8_t id) { return id == FloodRequests || id == FloodAdverts; }
