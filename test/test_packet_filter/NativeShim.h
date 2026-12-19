@@ -10,6 +10,8 @@
 
 #pragma once
 
+#ifdef __cplusplus
+
 #include <cstdarg>
 #include <cstddef>
 #include <cstdint>
@@ -131,3 +133,5 @@ public:
 
 using FILESYSTEM = NativeFS;
 using File = NativeFile;
+
+#endif

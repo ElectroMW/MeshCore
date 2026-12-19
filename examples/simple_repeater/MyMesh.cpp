@@ -1,4 +1,7 @@
 #include "MyMesh.h"
+#if WITH_NOC_RECEIVER
+#include "BuildEpoch.h"
+#endif
 #include "SysStats.h"
 #include <helpers/PowerProfile.h>
 #include <algorithm>
@@ -584,6 +587,7 @@ bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
     radio2.notePolicyDrop();
     return false;
   }
+  if (!filter.allowsForwardingDuringPause(packet, millis())) return false;
   // Fleet-channel packets bypass the battery gate (fleet.checkForward returns
   // false for them, which short-circuits before the gate is consulted, so a
   // fleet packet is never counted as a battery drop and relays even while
@@ -633,13 +637,30 @@ int MyMesh::searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel channel
   // merge: the filter's store, the fleet channel and the bot channel. A key
   // already offered by an earlier source is skipped, so a shared PSK costs no
   // extra candidate slot; any matching key decrypts.
-  int n = filter.searchChannelsByHash(hash, channels, max_matches);
+  int n = 0;
+#if WITH_NOC_RECEIVER
+  // Check the control channel first while paused, even with other candidate keys.
+  if (filter.forwardingPauseSeconds(millis())) n = _noc.appendChannels(hash, channels, max_matches, n);
+#endif
+  n += filter.searchChannelsByHash(hash, channels + n, max_matches - n);
   if (n < max_matches) n += fleet.appendChannelByHash(hash, channels, max_matches, n);
   if (n < max_matches) n += bot.appendChannelByHash(hash, channels, max_matches, n);
+#if WITH_NOC_RECEIVER
+  n = _noc.appendChannels(hash, channels, max_matches, n);
+#endif
   return n;
 }
 
 void MyMesh::onGroupDataRecv(mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel, uint8_t* data, size_t len) {
+#if WITH_NOC_RECEIVER
+  if (type == PAYLOAD_TYPE_GRP_DATA && packet->isRouteFlood()) {
+    const bool paused = filter.forwardingPauseSeconds(millis()) != 0;
+    const uint32_t verified = _noc.onGroupData(channel, data, len, paused);
+    if (verified && mesh::noc::leaseSeconds(verified, getRTCClock()->getCurrentTime(), _nocBuildEpoch)) {
+      filter.allowAuthenticatedManagementForward(packet);
+    }
+  }
+#endif
   // The fleet hook sits ABOVE the battery gate's early return, deliberately:
   // fleet management must work when the battery is low — a node in trouble is
   // exactly the node you need to reach. Scripts enqueue and run while
@@ -849,6 +870,7 @@ mesh::DispatcherAction MyMesh::onRecvPacket(mesh::Packet* pkt) {
   // core decides to do in between — including returning early or never reaching
   // the forwarding hook at all.
   filter.clearContentVerdict();
+  filter.clearAuthenticatedForwardingSource();
 
   mesh::DispatcherAction action;
   if (radio2_rx) {
@@ -863,6 +885,7 @@ mesh::DispatcherAction MyMesh::onRecvPacket(mesh::Packet* pkt) {
   }
 
   filter.clearContentVerdict();
+  filter.clearAuthenticatedForwardingSource();
 
   if (radio2_rx && rx_action == RADIO2_ACTION_BOTH &&
       action != ACTION_RELEASE && action != ACTION_MANUAL_HOLD) {
@@ -965,6 +988,7 @@ static bool isShare(const mesh::Packet *packet) {
 void MyMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32_t timestamp,
                           const uint8_t *app_data, size_t app_data_len) {
   mesh::Mesh::onAdvertRecv(packet, id, timestamp, app_data, app_data_len); // chain to super impl
+  filter.recordAuthenticatedForwardingSource(packet, id.pub_key);
 
   // mesh clock sync: one vote per signature-verified advert source. Gated at
   // the call site so a disabled feature costs nothing on the receive path
@@ -1469,6 +1493,12 @@ void MyMesh::begin(FILESYSTEM *fs) {
 #endif
   acl.load(_fs, self_id);
   filter.begin(fs);
+#if WITH_NOC_RECEIVER
+  _nocBuildEpoch = meshclock::buildEpoch();
+  _nocFilters.begin(*getRTCClock(), _nocBuildEpoch);
+  _noc.addHandler(_nocFilters);
+  _noc.begin(fs, self_id.pub_key);
+#endif
   loadQosCfg(fs);
   modelBegin(fs);
   ham.load(_fs);

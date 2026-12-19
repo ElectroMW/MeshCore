@@ -52,6 +52,10 @@ void FilterRules::resetToDefaults() {
   memset(channels, 0, sizeof(channels));
   num_rules = 0;
   num_channels = 0;
+  forwarding_key_count = 0;
+  forward_pause_until_ms = 0;
+  spam_feed = false;
+  clearAuthenticatedForwardingSource();
   uptime_ms = 0;
   last_millis = millis();   // the accumulator starts from the boot clock
   limiter.reset();
@@ -69,6 +73,7 @@ void FilterRules::begin(FILESYSTEM* fs) {
   bool fresh = !fs->exists(FILTER_CFG_FILE);
   load(fs);
   loadSpam(fs);
+  loadForwarding(fs);
   loadSpamNames(fs);
   loadSpamLines(fs);
 
@@ -85,6 +90,7 @@ void FilterRules::loop(FILESYSTEM* fs) {
   uptimeMillis(millis());
   if (save_flag.due()) save(fs);
   if (spam_save.due()) saveSpam(fs);
+  if (forwarding_save.due()) saveForwarding(fs);
   if (spam.getMode() != SPAM_MODE_OFF && uptimeSeconds() - spam_names_saved_s >= SPAM_NAMES_SAVE_S) {
     spam_names_saved_s = uptimeSeconds();   // hourly, success or not: a failing disk is not hammered
     saveSpamNames(fs);
@@ -95,6 +101,7 @@ void FilterRules::loop(FILESYSTEM* fs) {
 // ---------------------------------------------------------------- enable / stats
 
 void FilterRules::setEnabled(bool on) {
+  if (!on) forward_pause_until_ms = 0;
   clearContentVerdict();   // the rule list just changed meaning for any stashed packet
   if (enabled != on) {
     enabled = on;
@@ -106,6 +113,144 @@ void FilterRules::setEnabled(bool on) {
 // forwarding check has passed. This is the only place an advert's window starts,
 // so a repeater that refuses to relay (manual off, hop limit, unknown region,
 // loop detect) never spends a node's budget.
+bool FilterRules::setForwardingPaused(bool on, uint32_t now_millis) {
+  if (on && !enabled) return false;
+  forward_pause_until_ms = on ? uptimeMillis(now_millis) + 3600000UL : 0;
+  clearAuthenticatedForwardingSource();
+  return true;
+}
+
+uint32_t FilterRules::forwardingPauseSeconds(uint32_t now_millis) {
+  if (forward_pause_until_ms == 0) return 0;
+  const uint64_t now = uptimeMillis(now_millis);
+  if (now >= forward_pause_until_ms) {
+    forward_pause_until_ms = 0;
+    return 0;
+  }
+  return (forward_pause_until_ms - now + 999) / 1000;
+}
+
+bool FilterRules::allowsForwardingDuringPause(const mesh::Packet* packet, uint32_t now_millis) {
+  return forwardingPauseSeconds(now_millis) == 0 ||
+         (verified_forwarding_packet && verified_forwarding_packet == packet);
+}
+
+void FilterRules::recordAuthenticatedForwardingSource(const mesh::Packet* packet, const uint8_t* public_key) {
+  if (forward_pause_until_ms && findForwardingKey(public_key) < forwarding_key_count) {
+    verified_forwarding_packet = packet;
+  }
+}
+
+uint8_t FilterRules::findForwardingKey(const uint8_t* public_key) const {
+  for (uint8_t i = 0; i < forwarding_key_count; ++i) {
+    if (memcmp(forwarding_keys[i], public_key, PUB_KEY_SIZE) == 0) return i;
+  }
+  return forwarding_key_count;
+}
+
+bool FilterRules::appendForwardingKey(const uint8_t* public_key) {
+  const uint8_t zero_key[PUB_KEY_SIZE] = {};
+  if (forwarding_key_count == FILTER_FORWARDING_KEYS ||
+      memcmp(public_key, zero_key, PUB_KEY_SIZE) == 0 ||
+      findForwardingKey(public_key) < forwarding_key_count) return false;
+  memcpy(forwarding_keys[forwarding_key_count++], public_key, PUB_KEY_SIZE);
+  return true;
+}
+
+bool FilterRules::addForwardingKey(const uint8_t* public_key) {
+  if (!appendForwardingKey(public_key)) return false;
+  forwarding_save.markDirty();
+  return true;
+}
+
+bool FilterRules::removeForwardingKey(const uint8_t* public_key) {
+  const uint8_t index = findForwardingKey(public_key);
+  if (index == forwarding_key_count) return false;
+  --forwarding_key_count;
+  if (index < forwarding_key_count) {
+    memmove(forwarding_keys[index], forwarding_keys[index + 1],
+            (forwarding_key_count - index) * PUB_KEY_SIZE);
+  }
+  clearAuthenticatedForwardingSource();
+  forwarding_save.markDirty();
+  return true;
+}
+
+void FilterRules::setSpamFeed(bool on) {
+  spam_feed = on;
+  if (!on && rule_overlay) rule_overlay->clearSpamPolicy();
+  forwarding_save.markDirty();
+  clearContentVerdict();
+}
+
+void FilterRules::effectiveSpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const {
+  mode = spam.getMode();
+  threshold = spam.getThreshold();
+  if (spam_feed && rule_overlay) rule_overlay->applySpamPolicy(now, mode, threshold);
+}
+
+namespace {
+constexpr char ForwardingConfigPath[] = "/bbn_forward_cfg";
+
+struct ForwardingConfig {
+  uint8_t version = 1;
+  uint8_t feed = 0;
+  uint8_t count = 0;
+  uint8_t keys[FILTER_FORWARDING_KEYS][PUB_KEY_SIZE] = {};
+};
+
+bool readForwardingConfig(File& file, ForwardingConfig& record) {
+  auto* bytes = reinterpret_cast<uint8_t*>(&record);
+  uint8_t check[2];
+  if (file.read(bytes, sizeof(record)) != sizeof(record) || file.read(check, sizeof(check)) != sizeof(check) ||
+      record.version != 1 || record.feed > 1 || record.count > FILTER_FORWARDING_KEYS) return false;
+  return crc16_ccitt(bytes, sizeof(record)) == (uint16_t(check[0]) | uint16_t(check[1]) << 8);
+}
+
+bool writeForwardingConfig(File& file, void* ctx) {
+  auto* bytes = static_cast<const uint8_t*>(ctx);
+  const auto crc = crc16_ccitt(bytes, sizeof(ForwardingConfig));
+  const uint8_t check[] = {uint8_t(crc), uint8_t(crc >> 8)};
+  return file.write(bytes, sizeof(ForwardingConfig)) == sizeof(ForwardingConfig) &&
+         file.write(check, sizeof(check)) == sizeof(check);
+}
+
+bool usableForwardingConfig(File& file, void*) {
+  ForwardingConfig record;
+  return readForwardingConfig(file, record);
+}
+
+bool writtenForwardingConfig(File& file, void* expected) {
+  ForwardingConfig record;
+  return readForwardingConfig(file, record) && memcmp(&record, expected, sizeof(record)) == 0;
+}
+}  // namespace
+
+void FilterRules::loadForwarding(FILESYSTEM* fs) {
+  forwarding_save.reset();
+  char path[64];
+  if (chooseConfigToLoad(fs, ForwardingConfigPath, usableForwardingConfig, nullptr,
+                         path, sizeof(path)) == PERSIST_LOAD_NONE) return;
+  File file = fsOpenRead(fs, path);
+  ForwardingConfig record;
+  if (!file || !readForwardingConfig(file, record)) return;
+  spam_feed = record.feed != 0;
+  for (uint8_t i = 0; i < record.count; ++i) appendForwardingKey(record.keys[i]);
+}
+
+void FilterRules::saveForwarding(FILESYSTEM* fs) {
+  ForwardingConfig record;
+  record.feed = spam_feed;
+  record.count = forwarding_key_count;
+  if (record.count) memcpy(record.keys, forwarding_keys, record.count * PUB_KEY_SIZE);
+  if (saveStaged(fs, ForwardingConfigPath, writeForwardingConfig, &record,
+                 writtenForwardingConfig, &record, usableForwardingConfig, nullptr)) {
+    forwarding_save.clear();
+  } else {
+    forwarding_save.retryLater();
+  }
+}
+
 void FilterRules::onForwardAllowed(const mesh::Packet* pkt, uint32_t now_millis) {
   if (!enabled) return;
   if (pkt->getPayloadType() != PAYLOAD_TYPE_ADVERT) return;
@@ -482,9 +627,10 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
   billEvaluated(est_air_ms);
   uint8_t payload_type = pkt->getPayloadType();
   uint8_t action = FILTER_ACT_ALLOW;
-  for (int i = 0; i < num_rules; i++) {
-    FilterRule* r = &rules[i];
-    if (!r->enabled || ruleIsDeferred(r)) continue;   // deferred rules decide on decrypted content
+  const int count = num_rules + (rule_overlay ? rule_overlay->ruleCount(now) : 0);
+  for (int i = 0; i < count; i++) {
+    FilterRule* r = i < num_rules ? &rules[i] : rule_overlay->ruleAt(i - num_rules);
+    if (!r || !r->enabled || ruleIsDeferred(r)) continue;   // deferred rules decide on decrypted content
     if (!ruleMatchesPacket(r, pkt, payload_type, region)) continue;
     if (decideMatch(r, pkt_hash, now, est_air_ms, action)) break;   // first match wins
   }
@@ -596,7 +742,12 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   if (type != PAYLOAD_TYPE_GRP_TXT && type != PAYLOAD_TYPE_GRP_DATA) return FILTER_ACT_ALLOW;
   // An empty store can match nothing, so a fresh node does no content work at
   // all: no parse, no stack buffers, no packet hash for the stash.
-  if (num_rules == 0 && spam.getMode() == SPAM_MODE_OFF) return FILTER_ACT_ALLOW;
+  if (!num_rules && !rule_overlay && spam.getMode() == SPAM_MODE_OFF) return FILTER_ACT_ALLOW;
+  const uint64_t now = uptimeMillis(millis());
+  const int count = num_rules + (rule_overlay ? rule_overlay->ruleCount(now) : 0);
+  uint8_t spamMode, spamThreshold;
+  effectiveSpamPolicy(now, spamMode, spamThreshold);
+  if (!count && spamMode == SPAM_MODE_OFF) return FILTER_ACT_ALLOW;
 
   // single pass over the WHOLE rule list in listed order: packet-level
   // predicates and content predicates alike — every predicate is computable
@@ -609,18 +760,15 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
 
   uint8_t verdict = FILTER_ACT_ALLOW;
   PacketHashCache pkt_hash(pkt);
-  // one clock reading for the whole scan, folded into the same 64-bit
-  // accumulator checkPacket() reads: a raw millis() reading would compare as a
-  // 32-bit wrap and hand out a fresh throttle pass milliseconds after the last
-  // one, and both phases stamp the same rule's rate state
-  const uint64_t now = uptimeMillis(millis());
   bool rule_decided = false;
-  for (int i = 0; i < num_rules; i++) {
-    FilterRule* r = &rules[i];
-    if (!r->enabled) continue;
+  for (int i = 0; i < count; i++) {
+    const bool local = i < num_rules;
+    FilterRule* r = local ? &rules[i] : rule_overlay->ruleAt(i - num_rules);
+    if (!r || !r->enabled) continue;
     if (!ruleMatchesPacket(r, pkt, type, region)) continue;
     uint8_t cp = contentPredicates(r);
-    if ((cp & FILTER_CONTENT_CHAN) && !channelMatchesStore(r, channel)) continue;
+    if ((cp & FILTER_CONTENT_CHAN) &&
+        !(local ? channelMatchesStore(r, channel) : rule_overlay->matchesChannel(r->chan_mask, channel))) continue;
     if ((cp & FILTER_CONTENT_SENDER) && (!parsed || !has_sender || !regexMatches(r->sender, sender))) continue;
     if ((cp & FILTER_CONTENT_TEXT) && (!parsed || !has_text || !regexMatches(r->text, text))) continue;
     if (decideMatch(r, pkt_hash, now, est_air_ms, verdict)) {   // first match wins
@@ -632,13 +780,15 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   // Spam scorer: every decrypted group text feeds its history, but it decides
   // only when no rule did. Inputs match ml/spamref.py: the first repeater on a
   // flood path, the on-air channel hash and payload length, the hop count.
-  if (parsed && spam.getMode() != SPAM_MODE_OFF) {
+  if (parsed && spamMode != SPAM_MODE_OFF) {
     const uint8_t hops = pkt->getPathHashCount();
     const uint8_t first_hop = (pkt->isRouteFlood() && hops > 0) ? pkt->path[0] : 0;
     const uint8_t score = spam.score((uint32_t)(now / 1000), first_hop, pkt->payload[0], hops,
                                      (uint16_t)pkt->payload_len, sender, strlen(sender), text, strlen(text));
-    char what = spam.flags(score) ? 'f' : 0;   // drop log tag (SpamFlag::what)
-    if (!rule_decided && spam.shouldDrop(score)) {
+    // Keep the scorer's recent-sender reply history tied to the local setting.
+    // A temporary feed threshold only affects the decision on this packet.
+    char what = score >= spamThreshold ? 'f' : 0;
+    if (!rule_decided && spamMode == SPAM_MODE_DROP && score >= spamThreshold && !spam.isWarming()) {
       verdict = FILTER_ACT_DROP;
       spam_drops++;
       billSaved(est_air_ms);
@@ -1906,6 +2056,54 @@ static bool cliRuleIdx(FilterRules& filter, char* arg, int& idx, char* reply) {
 #define FILTER_USAGE "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|spam|stats"
 #define SPAM_USAGE "Err - usage: spam [off|shadow|drop|threshold <1-100>|last [model] [<skip>]|reset]"
 
+static void cliForwardingPause(FilterRules& filter, char*& p, char* reply) {
+  static const char usage[] = "Err - usage: pause [on|off|add <public-key>|del <public-key>|get <index>]";
+  const char* cmd = nextToken(&p);
+  bool on = false;
+  if (!cmd) {
+    const uint32_t seconds = filter.forwardingPauseSeconds(millis());
+    snprintf(reply, CLI_REPLY_MAX, "pause %s; %lus left; keys %u/%u",
+             seconds ? "on" : "off", (unsigned long)seconds,
+             (unsigned)filter.forwardingKeyCount(), (unsigned)FILTER_FORWARDING_KEYS);
+    return;
+  }
+  if (strcmp(cmd, "on") == 0 || strcmp(cmd, "off") == 0) {
+    on = strcmp(cmd, "on") == 0;
+    if (!cliNoExtra(p, reply, usage)) return;
+    if (!filter.setForwardingPaused(on, millis())) strcpy(reply, "Err - enable filter first");
+    else snprintf(reply, CLI_REPLY_MAX, "OK - forwarding pause %s", on ? "on" : "off");
+    return;
+  }
+
+  const char* value = nextToken(&p);
+  if (!value || !cliNoExtra(p, reply, usage)) {
+    strcpy(reply, usage);
+    return;
+  }
+  if (strcmp(cmd, "get") == 0) {
+    long index;
+    if (!parseIntRange(value, 0, filter.forwardingKeyCount() - 1, &index)) {
+      strcpy(reply, "Err - not found");
+      return;
+    }
+    mesh::Utils::toHex(reply, filter.forwardingKey(index), PUB_KEY_SIZE);
+    return;
+  }
+  const bool adding = strcmp(cmd, "add") == 0;
+  if (!adding && strcmp(cmd, "del") != 0) {
+    strcpy(reply, usage);
+    return;
+  }
+  uint8_t key[PUB_KEY_SIZE];
+  const size_t size = strlen(value);
+  if (size != 2 * sizeof(key) || !cliDecodeHex(value, size, key, sizeof(key))) {
+    strcpy(reply, "Err - expected full public key");
+    return;
+  }
+  if (adding ? filter.addForwardingKey(key) : filter.removeForwardingKey(key)) strcpy(reply, "OK");
+  else strcpy(reply, adding ? "Err - invalid, duplicate or full" : "Err - not found");
+}
+
 void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap* regions) {
   // An oversized command is refused whole rather than acted on as a prefix, and
   // unbalanced quotes are an error rather than a silent misparse. Both are
@@ -2023,10 +2221,26 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
     } else {
       strcpy(reply, "Err - usage: ratelimit [advert <hours>|clear]");
     }
+  } else if (strcmp(cmd, "pause") == 0) {
+    cliForwardingPause(filter, p, reply);
   } else if (strcmp(cmd, "spam") == 0) {
     static const char* const mode_names[] = { "off", "shadow", "drop" };
     char* sub = nextToken(&p);
-    if (sub == NULL) {
+    if (sub && strcmp(sub, "feed") == 0) {
+      const char* value = nextToken(&p);
+      if (!value) {
+        uint8_t mode, threshold;
+        filter.effectiveSpamPolicy(filter.uptimeMillis(millis()), mode, threshold);
+        snprintf(reply, CLI_REPLY_MAX, "spam feed %s; effective %s; threshold %u",
+                 filter.spamFeedEnabled() ? "on" : "off", mode_names[mode], (unsigned)threshold);
+      } else if ((strcmp(value, "on") == 0 || strcmp(value, "off") == 0) &&
+                 cliNoExtra(p, reply, "Err - usage: spam feed [on|off]")) {
+        filter.setSpamFeed(strcmp(value, "on") == 0);
+        snprintf(reply, CLI_REPLY_MAX, "OK - spam feed %s", value);
+      } else {
+        strcpy(reply, "Err - usage: spam feed [on|off]");
+      }
+    } else if (sub == NULL) {
       const uint32_t warm = filter.spamWarmRemaining();
       char names[40];
       if (warm > 0) snprintf(names, sizeof(names), "warming up %luh (no drops)", (unsigned long)((warm + 3599) / 3600));

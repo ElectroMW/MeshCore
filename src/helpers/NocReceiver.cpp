@@ -1,0 +1,185 @@
+#include "NocReceiver.h"
+#include "UTF8Helpers.h"
+#include <string.h>
+
+namespace mesh {
+namespace noc {
+namespace {
+
+bool validGroup(const uint8_t* name, size_t size) {
+  if (!size || size > MaxGroupNameSize) return false;
+  char text[MaxGroupNameSize + 1];
+  for (size_t i = 0; i < size; ++i) {
+    if (name[i] < 0x20 || name[i] == 0x7F) return false;
+    text[i] = static_cast<char>(name[i]);
+  }
+  text[size] = 0;
+  return validUtf8PrefixLength(text, size) == size;
+}
+
+bool readBlock(const uint8_t* bytes, size_t size, size_t& offset, TargetBlock& block) {
+  if (offset >= size || size - offset < 2) return false;
+  const uint8_t descriptor = bytes[offset++];
+  block.kind = descriptor >> 6;
+  block.selectorSize = descriptor & 0x3F;
+  block.rulesSize = bytes[offset++];
+  if (!block.rulesSize || block.selectorSize + block.rulesSize > size - offset) return false;
+  block.selector = bytes + offset;
+  block.rules = block.selector + block.selectorSize;
+  offset += block.selectorSize + block.rulesSize;
+  if (block.kind == 0) return block.selectorSize <= PublicKeySize;
+  if (block.kind == 1) return validGroup(block.selector, block.selectorSize);
+  return true;
+}
+
+}  // namespace
+
+uint32_t leaseSeconds(uint32_t revision, uint32_t now, uint32_t minimumEpoch) {
+  if (now < minimumEpoch || revision < minimumEpoch ||
+      (revision > now && revision - now > 60)) return 0;
+  const uint32_t age = revision < now ? now - revision : 0;
+  return age < 3600 ? 3600 - age : 0;
+}
+
+bool Part::nextTarget(size_t& offset, TargetBlock& block) const {
+  while (readBlock(_blocks, _size, offset, block)) {
+    if (_receiver->matches(block)) return true;
+  }
+  return false;
+}
+
+void Receiver::setLocalKey(const uint8_t* key) { memcpy(_localKey, key, PublicKeySize); }
+
+size_t Receiver::publisherIndex(const uint8_t* key) const {
+  for (size_t i = 0; i < _publisherCount; ++i) {
+    if (memcmp(_publishers[i].key, key, PublicKeySize) == 0) return i;
+  }
+  return _publisherCount;
+}
+
+bool Receiver::addPublisher(const uint8_t* key) {
+  const uint8_t zero[PublicKeySize] = {};
+  if (_publisherCount == MaxPublishers || publisherIndex(key) != _publisherCount ||
+      memcmp(key, zero, PublicKeySize) == 0) return false;
+  Publisher& publisher = _publishers[_publisherCount++];
+  publisher = Publisher{};
+  memcpy(publisher.key, key, PublicKeySize);
+  return true;
+}
+
+bool Receiver::removePublisher(const uint8_t* key) {
+  const size_t index = publisherIndex(key);
+  if (index == _publisherCount) return false;
+  for (size_t i = 0; i < _handlerCount; ++i) _handlers[i]->publisherRemoved(_publishers[index].key);
+  for (size_t i = index + 1; i < _publisherCount; ++i) _publishers[i - 1] = _publishers[i];
+  _publishers[--_publisherCount] = Publisher{};
+  return true;
+}
+
+bool Receiver::addGroup(const char* group) {
+  const size_t size = strlen(group);
+  if (_groupCount == MaxGroups || !validGroup(reinterpret_cast<const uint8_t*>(group), size)) return false;
+  for (size_t i = 0; i < _groupCount; ++i) if (strcmp(_groups[i], group) == 0) return false;
+  memcpy(_groups[_groupCount++], group, size + 1);
+  return true;
+}
+
+bool Receiver::removeGroup(const char* group) {
+  for (size_t i = 0; i < _groupCount; ++i) {
+    if (strcmp(_groups[i], group) != 0) continue;
+    for (size_t j = i + 1; j < _groupCount; ++j) strcpy(_groups[j - 1], _groups[j]);
+    _groups[--_groupCount][0] = 0;
+    return true;
+  }
+  return false;
+}
+
+bool Receiver::addHandler(Handler& handler) {
+  if (_handlerCount == MaxHandlers) return false;
+  for (size_t i = 0; i < _handlerCount; ++i) if (_handlers[i] == &handler) return false;
+  _handlers[_handlerCount++] = &handler;
+  return true;
+}
+
+bool Receiver::matches(const TargetBlock& block) const {
+  if (block.kind == 0) return memcmp(_localKey, block.selector, block.selectorSize) == 0;
+  if (block.kind != 1) return false;
+  for (size_t i = 0; i < _groupCount; ++i) {
+    if (strlen(_groups[i]) == block.selectorSize &&
+        memcmp(_groups[i], block.selector, block.selectorSize) == 0) return true;
+  }
+  return false;
+}
+
+Result Receiver::receiveGroupData(const uint8_t* key, const uint8_t* data, size_t size, uint32_t* verifiedRevision) {
+  if (verifiedRevision) *verifiedRevision = 0;
+  if (size < 3 || size % 16) return Result::Invalid;
+  const uint16_t app = uint16_t(data[0]) | uint16_t(data[1]) << 8;
+  const size_t length = data[2];
+  if (app != ApplicationId || length > size - 3 || size - 3 - length >= 16) return Result::Invalid;
+  for (size_t i = length + 3; i < size; ++i) if (data[i] != 0) return Result::Invalid;
+  return receive(key, data + 3, length, verifiedRevision);
+}
+
+Result Receiver::receive(const uint8_t* key, const uint8_t* payload, size_t size, uint32_t* verifiedRevision) {
+  if (verifiedRevision) *verifiedRevision = 0;
+  if (size < HeaderSize + SignatureSize + 3 || size > MaxPayloadSize) return Result::Invalid;
+  const size_t first = key ? publisherIndex(key) : 0;
+  if (first == _publisherCount) return Result::Untrusted;
+  const size_t limit = key ? first + 1 : _publisherCount;
+
+  const size_t signedSize = size - SignatureSize;
+  Part part(payload + HeaderSize, signedSize - HeaderSize, this);
+  part.revision = uint32_t(payload[0]) | uint32_t(payload[1]) << 8 |
+                  uint32_t(payload[2]) << 16 | uint32_t(payload[3]) << 24;
+  part.index = payload[4] >> 4;
+  part.total = (payload[4] & 15) + 1;
+  part.schema = payload[5];
+  part.version = payload[6];
+  if (part.index >= part.total || !part.schema) return Result::Invalid;
+
+  bool matched = false;
+  size_t offset = 0;
+  while (offset < part._size) {
+    TargetBlock block;
+    if (!readBlock(part._blocks, part._size, offset, block)) return Result::Invalid;
+    matched |= matches(block);
+  }
+  Handler* handler = nullptr;
+  for (size_t i = 0; i < _handlerCount; ++i) {
+    if (_handlers[i]->supports(part.schema, part.version)) {
+      handler = _handlers[i];
+      break;
+    }
+  }
+  if (!verifiedRevision && !handler) return Result::Unsupported;
+  if (!verifiedRevision && !matched) return Result::NoTarget;
+
+  uint8_t message[2 + MaxPayloadSize - SignatureSize];
+  message[0] = static_cast<uint8_t>(ApplicationId);
+  message[1] = static_cast<uint8_t>(ApplicationId >> 8);
+  memcpy(message + 2, payload, signedSize);
+  size_t index = first;
+  while (index < limit && !_verify(_publishers[index].key, payload + signedSize, message, signedSize + 2)) ++index;
+  if (index == limit) return Result::Untrusted;
+  if (verifiedRevision) *verifiedRevision = part.revision;
+  if (!handler) return Result::Unsupported;
+  if (!matched) return Result::NoTarget;
+
+  Publisher& publisher = _publishers[index];
+  part.publisher = publisher.key;
+  const uint16_t bit = uint16_t(1u << part.index);
+  if (publisher.parts && (part.revision < publisher.revision ||
+      (part.revision == publisher.revision && (part.total != publisher.total || (publisher.parts & bit))))) {
+    return Result::Replay;
+  }
+  if (!handler->apply(part)) return Result::Rejected;
+  if (part.revision != publisher.revision) publisher.parts = 0;
+  publisher.revision = part.revision;
+  publisher.total = part.total;
+  publisher.parts |= bit;
+  return Result::Applied;
+}
+
+}  // namespace noc
+}  // namespace mesh

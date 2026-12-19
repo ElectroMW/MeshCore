@@ -1,0 +1,44 @@
+#pragma once
+
+#ifndef WITH_NOC_RECEIVER
+#define WITH_NOC_RECEIVER 1
+#endif
+
+#if WITH_NOC_RECEIVER
+
+#include <Mesh.h>
+#include <helpers/IdentityStore.h>
+#include <helpers/NocReceiver.h>
+
+class NocRepeater {
+  static constexpr size_t ChannelNameSize = 32;
+  struct Config {
+    uint8_t version = 2;
+    uint8_t publishers = 0;
+    uint8_t groups = 0;
+    uint8_t keys[mesh::noc::MaxPublishers][mesh::noc::PublicKeySize] = {};
+    char names[mesh::noc::MaxGroups][mesh::noc::MaxGroupNameSize + 1] = {};
+    char channel[ChannelNameSize] = "#noc";
+  };
+
+  FILESYSTEM* _fs = nullptr;
+  mesh::noc::Receiver _receiver{verify};
+  mesh::GroupChannel _channel;
+  Config _config;
+
+  static bool verify(const uint8_t*, const uint8_t*, const uint8_t*, size_t);
+  static bool read(File& file, Config& config);
+  static bool write(File& file, void* config);
+  static bool usable(File& file, void*);
+  static bool written(File& file, void* expected);
+  bool save(Config& config);
+  void updateChannel();
+
+public:
+  void begin(FILESYSTEM* fs, const uint8_t* localKey);
+  bool handleSerialCommand(const char* command, char* reply);
+  int appendChannels(const uint8_t* hash, mesh::GroupChannel* channels, int limit, int count) const;
+  uint32_t onGroupData(const mesh::GroupChannel& channel, const uint8_t* data, size_t len, bool checkTransit);
+  bool addHandler(mesh::noc::Handler& handler) { return _receiver.addHandler(handler); }
+};
+#endif
