@@ -155,4 +155,99 @@ TEST_F(NocFilterTest, ChannelAliasesMatchOnlyTheirConfiguredLocalKeys) {
   }
   EXPECT_EQ(send(all({0xE0, 7, 0x31, 1, 1, 0x08, 2, 1, 'a'}), Epoch + 8), Result::Rejected);
 }
+
+TEST_F(NocFilterTest, NamedChannelAndHashRulesUseSeparateMatchingPaths) {
+  const int channelIndex = filter.getNumChannels();
+  ASSERT_NE(filter.addChannel("#pesa", nullptr), nullptr);
+  const auto keyed = channelFromStore(filter, channelIndex);
+  auto text = makeGroupText("Alice", "notice");
+  auto group = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  // Registry-independent channel name, plus a hop range starting at zero.
+  ASSERT_EQ(send(all({0xE0, 12, 0x31, 7, 5, '#', 'p', 'e', 's', 'a', 5, 2, 0, 0xFF})), Result::Applied);
+  EXPECT_EQ(filter.checkContent(&group, PAYLOAD_TYPE_GRP_TXT, keyed, text.data, text.len, nullptr),
+            FILTER_ACT_DROP);
+  mesh::GroupChannel wrong{};
+  EXPECT_EQ(filter.checkContent(&group, PAYLOAD_TYPE_GRP_TXT, wrong, text.data, text.len, nullptr),
+            FILTER_ACT_ALLOW);
+
+  const auto hash = all({0xE0, 4, 0x32, 6, 1, 0xC3});
+  EXPECT_EQ(send(hash, Epoch + 1), Result::Rejected);
+  filter.setNocChannelHashEnabled(true);
+  ASSERT_EQ(send(hash, Epoch + 1), Result::Applied);
+  filter.clearContentVerdict();
+  group.payload[0] = 0xC3;
+  EXPECT_EQ(filter.checkPacket(&group, millis(), nullptr), FILTER_ACT_DROP);
+  group.payload[0] = 0x55;
+  EXPECT_EQ(filter.checkPacket(&group, millis(), nullptr), FILTER_ACT_ALLOW);
+  filter.setNocChannelHashEnabled(false);
+  group.payload[0] = 0xC3;
+  EXPECT_EQ(filter.checkPacket(&group, millis(), nullptr), FILTER_ACT_ALLOW);
+}
+
+TEST_F(NocFilterTest, GeneralPacketRuleUsesFloodRouteHopRangeAndUnknownTypeBits) {
+  // Request, TXT_MSG, PATH, TRACE and raw type 12. Match 2 or more hops.
+  ASSERT_EQ(send(all({0xE3, 9, 0x30, 8, 2, 0x05, 0x13, 5, 2, 2, 0xFF})), Result::Applied);
+  for (uint8_t type : {PAYLOAD_TYPE_REQ, PAYLOAD_TYPE_TXT_MSG, PAYLOAD_TYPE_PATH, PAYLOAD_TYPE_TRACE, 12}) {
+    auto flood = makePacket(ROUTE_TYPE_FLOOD, type, 64, 1, 2);
+    auto shortFlood = makePacket(ROUTE_TYPE_FLOOD, type, 64, 1, 1);
+    auto direct = makePacket(ROUTE_TYPE_DIRECT, type, 64, 1, 2);
+    EXPECT_EQ(filter.checkPacket(&flood, millis(), nullptr), FILTER_ACT_DROP) << unsigned(type);
+    EXPECT_EQ(filter.checkPacket(&shortFlood, millis(), nullptr), FILTER_ACT_ALLOW);
+    EXPECT_EQ(filter.checkPacket(&direct, millis(), nullptr), FILTER_ACT_ALLOW);
+  }
+  EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_ALLOW);
+}
+
+TEST_F(NocFilterTest, AdvertOriginRequiresExactVerifiedKeyAndCanHaveAHopRange) {
+  std::vector<uint8_t> block{0, 45, 0xE3, 43, 0x31, 8, 2, 0x10, 0, 5, 2, 0, 0, 9, 32};
+  block.insert(block.end(), signer.key, signer.key + sizeof(signer.key));
+  ASSERT_EQ(send(block), Result::Applied);
+
+  auto advert = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT, 64);
+  memcpy(advert.payload, signer.key, sizeof(signer.key));
+  EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_ALLOW);
+  filter.recordAuthenticatedForwardingSource(&advert, signer.key);
+  EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_DROP);
+  filter.clearAuthenticatedForwardingSource();
+  memcpy(advert.payload, other.key, sizeof(other.key));
+  filter.recordAuthenticatedForwardingSource(&advert, other.key);
+  EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_ALLOW);
+
+  auto relayed = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT, 64, 1, 1);
+  memcpy(relayed.payload, signer.key, sizeof(signer.key));
+  filter.recordAuthenticatedForwardingSource(&relayed, signer.key);
+  EXPECT_EQ(filter.checkPacket(&relayed, millis(), nullptr), FILTER_ACT_ALLOW);
+}
+
+TEST_F(NocFilterTest, ThrottlesVerifiedAdvertsPerOriginAndRequestsAsAnAggregate) {
+  ASSERT_EQ(send(all({0xE3, 11, 0x31, 8, 2, 0x10, 0, 4, 2, 10, 0, 10, 0})), Result::Applied);
+  ASSERT_EQ(send(all({0xE3, 9, 0x32, 8, 2, 0x81, 0, 4, 2, 10, 0}), Epoch + 1), Result::Applied);
+  auto advert = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT, 64);
+  for (const auto* signerKey : {signer.key, other.key}) {
+    memcpy(advert.payload, signerKey, PUB_KEY_SIZE);
+    filter.recordAuthenticatedForwardingSource(&advert, signerKey);
+    EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_ALLOW);
+    EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_DROP);
+  }
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_ALLOW);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_ANON_REQ), FILTER_ACT_DROP);
+  g_mock_millis += 10000;
+  EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_ALLOW);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_ANON_REQ), FILTER_ACT_ALLOW);
+}
+
+TEST_F(NocFilterTest, FeedCannotDropAnAuthenticatedNocPacket) {
+  ASSERT_EQ(send(all({0xE3, 5, 0x31, 8, 2, 0x40, 0})), Result::Applied);
+  auto packet = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_DATA, 64);
+  EXPECT_EQ(filter.checkPacket(&packet, millis(), nullptr), FILTER_ACT_DROP);
+  filter.allowAuthenticatedManagementForward(&packet);
+  EXPECT_EQ(filter.checkPacket(&packet, millis(), nullptr), FILTER_ACT_ALLOW);
+
+  mesh::GroupChannel channel{};
+  uint8_t data[MAX_PACKET_PAYLOAD] = {};
+  EXPECT_EQ(filter.checkContent(&packet, PAYLOAD_TYPE_GRP_DATA, channel, data, 64, nullptr), FILTER_ACT_ALLOW);
+  filter.clearAuthenticatedForwardingSource();
+  filter.clearContentVerdict();
+  EXPECT_EQ(filter.checkPacket(&packet, millis(), nullptr), FILTER_ACT_DROP);
+}
 }  // namespace

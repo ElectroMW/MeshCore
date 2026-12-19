@@ -128,13 +128,24 @@ uint32_t FilterRules::forwardingPauseSeconds(uint32_t now_millis) {
 
 bool FilterRules::allowsForwardingDuringPause(const mesh::Packet* packet, uint32_t now_millis) {
   return forwardingPauseSeconds(now_millis) == 0 ||
-         (verified_forwarding_packet && verified_forwarding_packet == packet);
+         (verified_forwarding_packet && verified_forwarding_packet == packet) ||
+         (verified_management_packet && verified_management_packet == packet);
 }
 
 void FilterRules::recordAuthenticatedForwardingSource(const mesh::Packet* packet, const uint8_t* public_key) {
+  if (rule_overlay && packet->getPayloadType() == PAYLOAD_TYPE_ADVERT && packet->payload_len >= PUB_KEY_SIZE) {
+    verified_advert_packet = packet;
+  }
   if (forward_pause_until_ms && findForwardingKey(public_key) < forwarding_key_count) {
     verified_forwarding_packet = packet;
   }
+}
+
+bool FilterRules::overlayCanMatch(int index, const mesh::Packet* packet) const {
+  // Only a trusted management signature can exempt this exact packet from feed rules.
+  if (packet == verified_management_packet) return false;
+  const uint8_t* origin = packet == verified_advert_packet ? packet->payload : nullptr;
+  return rule_overlay->matchesVerifiedOrigin(index, origin);
 }
 
 uint8_t FilterRules::findForwardingKey(const uint8_t* public_key) const {
@@ -648,9 +659,13 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
   uint8_t action = FILTER_ACT_ALLOW;
   const int count = num_rules + (rule_overlay ? rule_overlay->ruleCount(now) : 0);
   for (int i = 0; i < count; i++) {
-    FilterRule* r = i < num_rules ? &rules[i] : rule_overlay->ruleAt(i - num_rules);
-    if (!r || !r->enabled || ruleIsDeferred(r)) continue;   // deferred rules decide on decrypted content
+    const bool local = i < num_rules;
+    FilterRule* r = local ? &rules[i] : rule_overlay->ruleAt(i - num_rules);
+    if (!r || !r->enabled || ruleIsDeferred(r) ||
+        (!local && !overlayCanMatch(i - num_rules, pkt))) continue;   // deferred rules decide on decrypted content
     if (!ruleMatchesPacket(r, pkt, payload_type, region, rssi, rssi_known)) continue;
+    if (!local && pkt == verified_advert_packet &&
+        rule_overlay->admitsAdvert(i - num_rules, pkt->payload, now)) continue;
     if (decideMatch(r, pkt_hash, now, est_air_ms, action)) break;   // first match wins
   }
   if (action == FILTER_ACT_DROP) return FILTER_ACT_DROP;
@@ -717,11 +732,11 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   for (int i = 0; i < count; i++) {
     const bool local = i < num_rules;
     FilterRule* r = local ? &rules[i] : rule_overlay->ruleAt(i - num_rules);
-    if (!r || !r->enabled) continue;
+    if (!r || !r->enabled || (!local && !overlayCanMatch(i - num_rules, pkt))) continue;
     if (!ruleMatchesPacket(r, pkt, type, region, rssi, rssi_known)) continue;
     uint8_t cp = contentPredicates(r);
     if ((cp & FILTER_CONTENT_CHAN) &&
-        !(local ? channelMatchesStore(r, channel) : rule_overlay->matchesChannel(r->chan_mask, channel))) continue;
+        !(local ? channelMatchesStore(r, channel) : rule_overlay->matchesChannel(i - num_rules, channel))) continue;
     if ((cp & FILTER_CONTENT_SENDER) && (!parsed || !has_sender || !regexMatches(r->sender, sender))) continue;
     if ((cp & FILTER_CONTENT_TEXT) && (!parsed || !has_text || !regexMatches(r->text, text))) continue;
     if (decideMatch(r, pkt_hash, now, est_air_ms, verdict)) {   // first match wins
