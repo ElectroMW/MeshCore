@@ -24,12 +24,17 @@ Schema 01 version 01 supports flooded request and advert profiles (`12` and
 rules across both schemas in a separate RAM table. Manual rules run first. Extended rules require a
 locally configured alias channel and support sender and text patterns, throttle,
 and hop bounds. A malformed or over-capacity part applies no rules. The
-[protocol diagrams](https://github.com/ElectroMW/meshcore-noc-protocol/tree/v1.0.0)
+[protocol diagrams](https://github.com/ElectroMW/meshcore-noc-protocol/tree/main)
 show the rule fields, aliases and target encodings.
 
 Use `filter pause add <public-key>` to add up to five keys whose verified
 adverts may pass a pause. `filter pause on` lasts one hour, and
 `filter pause off` clears it immediately.
+
+The channel alias bytes are `01` Public, `02` #test, `03` #wardriving,
+`04` #ping, `05` #bot, `06` #testing and `07` #weather. Public is the built-in
+channel, separate from the `#public` hashtag. Each alias requires a matching
+local filter channel key.
 
 During a forwarding pause, a fresh, valid NOC signature from a publisher trusted
 by that repeater permits the packet to pass the pause, even if it targets another

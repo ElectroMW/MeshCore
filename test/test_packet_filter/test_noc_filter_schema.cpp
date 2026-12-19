@@ -1,4 +1,5 @@
 #include "FilterTestHelpers.h"
+#include "KeyedChannel.h"
 #include "NocFilterSchema.h"
 #include <ed_25519.h>
 
@@ -132,20 +133,29 @@ TEST_F(NocFilterTest, TrustedTransitCanPassPauseWithoutApplyingRulesLocally) {
   EXPECT_EQ(mesh::noc::leaseSeconds(verified, Epoch + 3600, Epoch - 7200), 0u);
 }
 
-TEST_F(NocFilterTest, DocumentedChannelAndNameRuleUsesTheDecryptedChannel) {
-  auto* entry = filter.addChannel("#local", nullptr);
-  ASSERT_NE(entry, nullptr);
-  const auto channel = channelFromStore(filter, filter.indexOfChannel("#local"));
-  const std::vector<uint8_t> block{0, 16, 0xE0, 14, 0x30, 1, 1, 1, 2, 8,
-                                   '^', 'B', 'o', 't', 'N', 'a', 'm', 'e'};
-  ASSERT_EQ(send(block), Result::Applied);
+TEST_F(NocFilterTest, ChannelAliasesMatchOnlyTheirConfiguredLocalKeys) {
+  const char* const names[] = {"Public", "#test", "#wardriving", "#ping", "#bot", "#testing", "#weather"};
   auto packet = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
-  auto text = makeGroupText("BotName", "notice");
-  EXPECT_EQ(filter.checkContent(&packet, PAYLOAD_TYPE_GRP_TXT, channel, text.data, text.len, nullptr),
-            FILTER_ACT_DROP);
-  mesh::GroupChannel wrong{};
-  EXPECT_EQ(filter.checkContent(&packet, PAYLOAD_TYPE_GRP_TXT, wrong, text.data, text.len, nullptr),
-            FILTER_ACT_ALLOW);
+  const auto text = makeGroupText("BotName", "notice");
+  ASSERT_NE(filter.addChannel("#public", nullptr), nullptr);
+  for (int i = 6; i >= 0; --i) {
+    // Channel store order differs from wire alias order.
+    ASSERT_NE(filter.addChannel(names[i], i == 0 ? MESHCORE_PUBLIC_PSK_HEX : nullptr), nullptr);
+  }
+  const auto hashtagPublic = channelFromStore(filter, filter.indexOfChannel("#public"));
+  for (uint8_t id = 1; id <= 7; ++id) {
+    const std::vector<uint8_t> block{0, 16, 0xE0, 14, 0x30, 1, 1, id, 2, 8,
+                                     '^', 'B', 'o', 't', 'N', 'a', 'm', 'e'};
+    ASSERT_EQ(send(block, Epoch + id), Result::Applied);
+    for (uint8_t channelId = 1; channelId <= 7; ++channelId) {
+      const auto channel = channelFromStore(filter, filter.indexOfChannel(names[channelId - 1]));
+      EXPECT_EQ(filter.checkContent(&packet, PAYLOAD_TYPE_GRP_TXT, channel, text.data, text.len, nullptr),
+                id == channelId ? FILTER_ACT_DROP : FILTER_ACT_ALLOW);
+    }
+    EXPECT_EQ(filter.checkContent(&packet, PAYLOAD_TYPE_GRP_TXT, hashtagPublic, text.data, text.len, nullptr),
+              FILTER_ACT_ALLOW);
+  }
+  EXPECT_EQ(send(all({0xE0, 7, 0x31, 1, 1, 0x08, 2, 1, 'a'}), Epoch + 8), Result::Rejected);
 }
 TEST_F(NocFilterTest, SpamControlsAreOptInAndExpireWithoutChangingLocalSettings) {
   filter.setSpamMode(SPAM_MODE_DROP);
