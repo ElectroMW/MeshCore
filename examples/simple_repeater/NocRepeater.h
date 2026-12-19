@@ -13,17 +13,18 @@
 class NocRepeater {
   static constexpr size_t ChannelNameSize = 32;
   struct Config {
-    uint8_t version = 3;
+    uint8_t version = 4;
     uint8_t publishers = 0;
     uint8_t groups = 0;
     uint8_t keys[mesh::noc::MaxPublishers][mesh::noc::PublicKeySize] = {};
     char names[mesh::noc::MaxGroups][mesh::noc::MaxGroupNameSize + 1] = {};
     char channel[ChannelNameSize] = "#noc";
     uint8_t channelHash = 0;
+    uint8_t revisions[mesh::noc::MaxPublishers][sizeof(uint32_t)] = {};
   };
 
   FILESYSTEM* _fs = nullptr;
-  mesh::noc::Receiver _receiver{verify};
+  mesh::noc::Receiver _receiver{verify, saveRevision, this};
   mesh::GroupChannel _channel;
   Config _config;
 
@@ -32,6 +33,8 @@ class NocRepeater {
   static bool write(File& file, void* config);
   static bool usable(File& file, void*);
   static bool written(File& file, void* expected);
+  static bool saveRevision(void* context, const uint8_t* key, uint32_t revision);
+  bool writeConfig(Config& config);
   bool save(Config& config);
   void updateChannel();
 

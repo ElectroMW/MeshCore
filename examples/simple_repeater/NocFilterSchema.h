@@ -14,7 +14,7 @@ class NocFilterSchema final : public mesh::noc::Handler, public FilterRuleOverla
 public:
   static constexpr size_t MaxRules = 8;
   explicit NocFilterSchema(FilterRules& filter) : _filter(filter) {}
-  void begin(mesh::RTCClock& clock, uint32_t minimumEpoch);
+  void begin();
   bool supports(uint8_t schema, uint8_t version) const override;
   bool apply(const mesh::noc::Part& part) override;
   void publisherRemoved(const uint8_t* publisher) override;
@@ -41,8 +41,6 @@ private:
   };
 
   FilterRules& _filter;
-  mesh::RTCClock* _clock = nullptr;
-  uint32_t _minimumEpoch = 0;
   uint64_t _nextExpiry = UINT64_MAX;
   Slot _slots[MaxRules];
   int _ruleCount = 0;

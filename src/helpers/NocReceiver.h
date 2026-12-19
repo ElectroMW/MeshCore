@@ -15,6 +15,7 @@ constexpr size_t MaxGroupNameSize = 63;
 constexpr size_t MaxPublishers = 4;
 constexpr size_t MaxGroups = 4;
 constexpr size_t MaxHandlers = 4;
+constexpr uint32_t LeaseMillis = 3600000;
 
 struct TargetBlock {
   uint8_t kind;
@@ -45,6 +46,8 @@ public:
 
   // Views are only valid within Handler::apply.
   bool nextTarget(size_t& offset, TargetBlock& block) const;
+  // Call after validating the entire part and before changing policy.
+  bool checkpoint() const;
 };
 
 class Handler {
@@ -58,7 +61,7 @@ public:
 enum class Result { Applied, Invalid, Untrusted, Unsupported, Replay, NoTarget, Rejected };
 using VerifySignature = bool (*)(const uint8_t*, const uint8_t*, const uint8_t*, size_t);
 
-uint32_t leaseSeconds(uint32_t revision, uint32_t now, uint32_t minimumEpoch);
+using SaveRevision = bool (*)(void*, const uint8_t*, uint32_t);
 
 class Receiver {
   friend class Part;
@@ -77,14 +80,17 @@ class Receiver {
   size_t _groupCount = 0;
   size_t _handlerCount = 0;
   VerifySignature _verify;
+  SaveRevision _saveRevision;
+  void* _saveContext;
 
   size_t publisherIndex(const uint8_t* key) const;
   bool matches(const TargetBlock& block) const;
 
 public:
-  explicit Receiver(VerifySignature verify) : _verify(verify) {}
+  explicit Receiver(VerifySignature verify, SaveRevision saveRevision = nullptr, void* saveContext = nullptr)
+    : _verify(verify), _saveRevision(saveRevision), _saveContext(saveContext) {}
   void setLocalKey(const uint8_t* key);
-  bool addPublisher(const uint8_t* key);
+  bool addPublisher(const uint8_t* key, uint32_t savedRevision = 0);
   bool removePublisher(const uint8_t* key);
   bool addGroup(const char* group);
   bool removeGroup(const char* group);
