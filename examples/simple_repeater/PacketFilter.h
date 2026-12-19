@@ -239,6 +239,8 @@ class FilterRuleOverlay {
 public:
   virtual int ruleCount(uint64_t now) = 0;
   virtual FilterRule* ruleAt(int index) = 0;
+  virtual void applySpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const = 0;
+  virtual void clearSpamPolicy() = 0;
   virtual bool matchesChannel(uint32_t mask, const mesh::GroupChannel& channel) = 0;
 
 protected:
@@ -249,6 +251,10 @@ class FilterRules {
   FilterRule rules[FILTER_MAX_RULES];
   int num_rules;
   FilterRuleOverlay* rule_overlay = nullptr;
+  bool spam_feed = false;
+  uint8_t local_spam_mode;
+  uint8_t local_spam_threshold;
+  void refreshSpamPolicy(uint64_t now);
   FilterChannel channels[FILTER_MAX_CHANNELS];
   int num_channels;
   AdvertRateLimiter limiter;   // per-node advert repeat window
@@ -395,13 +401,13 @@ public:
 
   // Spam scorer (state lives in SpamScorer, RAM-only; config in fork store)
   SpamScorer& spamScorer() { return spam; }
-  uint8_t getSpamMode() const { return spam.getMode(); }
-  void setSpamMode(uint8_t m) {
-    spam.setMode(m, uptimeSeconds());
-    markDirty();
-  }
-  uint8_t getSpamThreshold() const { return spam.getThreshold(); }
-  void setSpamThreshold(uint8_t t) { spam.setThreshold(t); markDirty(); }
+  uint8_t getSpamMode() const { return local_spam_mode; }
+  void setSpamMode(uint8_t mode);
+  uint8_t getSpamThreshold() const { return local_spam_threshold; }
+  void setSpamThreshold(uint8_t threshold);
+  bool spamFeedEnabled() const { return spam_feed; }
+  void setSpamFeed(bool on);
+  void effectiveSpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const;
   uint32_t getSpamScored() const { return spam.getScored(); }
   uint32_t getSpamFlagged() const { return spam.getFlagged(); }
   uint32_t getSpamDropped() const { return spam.getDropped(); }

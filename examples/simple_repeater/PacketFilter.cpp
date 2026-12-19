@@ -65,6 +65,9 @@ void FilterRules::resetToDefaults() {
   limiter.reset();
   dead_pair.reset();
   spam.resetAll();
+  local_spam_mode = spam.getMode();
+  local_spam_threshold = spam.getThreshold();
+  spam_feed = false;
   budget_aborts = 0;
   air_saved_ms = 0;
   air_evaluated_ms = 0;
@@ -94,6 +97,7 @@ void FilterRules::loop(FILESYSTEM* fs) {
   // repeater still has to notice the 32-bit wrap, and it gets at least one loop
   // per 49.7 days without trying.
   uint64_t now_ms = uptimeMillis(millis());
+  if (spam_feed) refreshSpamPolicy(now_ms);
   if (deadPairActive()) dead_pair.loop(now_ms);
   if (!fork_managed && save_flag.due()) save(fs);
 }
@@ -107,6 +111,38 @@ void FilterRules::setEnabled(bool on) {
     enabled = on;
     markDirty();
   }
+}
+
+void FilterRules::effectiveSpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const {
+  mode = local_spam_mode;
+  threshold = local_spam_threshold;
+  if (spam_feed && rule_overlay) rule_overlay->applySpamPolicy(now, mode, threshold);
+}
+
+void FilterRules::refreshSpamPolicy(uint64_t now) {
+  uint8_t mode, threshold;
+  effectiveSpamPolicy(now, mode, threshold);
+  if (spam.getMode() != mode) spam.setMode(mode, now / 1000);
+  if (spam.getThreshold() != threshold) spam.setThreshold(threshold);
+}
+
+void FilterRules::setSpamMode(uint8_t mode) {
+  local_spam_mode = mode <= SpamScorer::MODE_DROP ? mode : SpamScorer::MODE_OFF;
+  refreshSpamPolicy(uptimeMillis(millis()));
+  markDirty();
+}
+
+void FilterRules::setSpamThreshold(uint8_t threshold) {
+  local_spam_threshold = threshold < 1 ? 1 : (threshold > 100 ? 100 : threshold);
+  refreshSpamPolicy(uptimeMillis(millis()));
+  markDirty();
+}
+
+void FilterRules::setSpamFeed(bool on) {
+  spam_feed = on;
+  if (!on && rule_overlay) rule_overlay->clearSpamPolicy();
+  refreshSpamPolicy(uptimeMillis(millis()));
+  markDirty();
 }
 
 bool FilterRules::setForwardingPaused(bool on, uint32_t now_millis) {
@@ -698,6 +734,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   if (!num_rules && !rule_overlay && spam.getMode() == SpamScorer::MODE_OFF) return FILTER_ACT_ALLOW;
   const uint64_t now = uptimeMillis(millis());
   const int count = num_rules + (rule_overlay ? rule_overlay->ruleCount(now) : 0);
+  if (spam_feed && type == PAYLOAD_TYPE_GRP_TXT) refreshSpamPolicy(now);
   if (!count && spam.getMode() == SpamScorer::MODE_OFF) return FILTER_ACT_ALLOW;
 
   // single pass over the WHOLE rule list in listed order: packet-level
@@ -1148,6 +1185,7 @@ static bool forkWriteRule(ForkWriter& out, const FilterRule& r) {
 
 // Downstream field in the filter message (see ForkConfig.h).
 static constexpr uint16_t ForkForwardingKeyField = 0x8000;
+static constexpr uint16_t ForkSpamFeedField = 0x8001;
 
 bool FilterRules::forkWrite(ForkWriter& out) {
   if (!out.boolf(1, enabled)) return false;
@@ -1159,8 +1197,9 @@ bool FilterRules::forkWrite(ForkWriter& out) {
   for (int i = 0; i < num_rules; i++) {
     if (!out.composite(4, forkWriteRule, rules[i])) return false;
   }
-  if (!out.u8f(6, spam.getMode())) return false;
-  if (!out.u8f(7, spam.getThreshold())) return false;
+  if (!out.u8f(6, getSpamMode())) return false;
+  if (!out.u8f(7, getSpamThreshold())) return false;
+  if (spam_feed && !out.boolf(ForkSpamFeedField, true)) return false;
   for (uint8_t i = 0; i < forwarding_key_count; ++i) {
     if (!out.bytesf(ForkForwardingKeyField, forwarding_keys[i], PUB_KEY_SIZE)) return false;
   }
@@ -1240,6 +1279,7 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
   bool enabledLocal = true;
   uint16_t advertLocal = 0;
   bool deadPairLocal = false;
+  bool spamFeedLocal = false;
   const uint8_t spamModeDefault = SpamScorer::defaultMode();
   const uint8_t spamThresholdDefault = SpamScorer::defaultThreshold();
   uint8_t spamModeLocal = spamModeDefault;
@@ -1319,6 +1359,9 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
         else spamThresholdLocal = (v >= 1 && v <= 100) ? v : spamThresholdDefault;
         break;
       }
+      case ForkSpamFeedField:
+        if (!in.boolValue(len, spamFeedLocal, wholeInvalid)) wholeInvalid = true;
+        break;
       case ForkForwardingKeyField: {
         uint8_t key[PUB_KEY_SIZE];
         bool invalid = false;
@@ -1343,8 +1386,10 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
     num_channels = nchans;
     num_rules = nrules;
     confineChanMasks(rules, num_rules, num_channels);
-    spam.setMode(spamModeLocal, uptimeSeconds());
-    spam.setThreshold(spamThresholdLocal);
+    local_spam_mode = spamModeLocal;
+    local_spam_threshold = spamThresholdLocal;
+    spam_feed = spamFeedLocal;
+    refreshSpamPolicy(uptimeMillis(millis()));
   }
   return true;
 }
@@ -1791,6 +1836,24 @@ static void cliDeadPair(FilterRules& filter, CliCursor& args, char* reply) {
 
 static void cliSpam(FilterRules& filter, CliCursor& args, char* reply) {
   char* cmd = args.next();
+  if (cmd && strcmp(cmd, "feed") == 0) {
+    const char* arg = args.next();
+    bool on = false;
+    if (!arg) {
+      uint8_t mode, threshold;
+      filter.effectiveSpamPolicy(filter.uptimeMillis(millis()), mode, threshold);
+      const char* modes[] = {"off", "shadow", "drop"};
+      snprintf(reply, CLI_REPLY_MAX, "spam feed %s; effective %s; threshold %u",
+               filter.spamFeedEnabled() ? "on" : "off", modes[mode], (unsigned)threshold);
+    } else if (cliOnOff(arg, on) && args.noExtra(reply, cliErrUsage)) {
+      filter.setSpamFeed(on);
+      snprintf(reply, CLI_REPLY_MAX, "OK - spam feed %s", on ? "on" : "off");
+    } else {
+      strcpy(reply, cliErrUsage);
+    }
+    return;
+  }
+
   if (cmd == NULL) {
     if (!args.noExtra(reply, cliErrUsage)) return;
     CliBuf buf(reply, CLI_REPLY_MAX);
