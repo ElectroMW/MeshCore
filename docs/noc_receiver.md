@@ -11,6 +11,7 @@ by default. To configure it, use the USB serial console.
 | `noc untrust <public-key>` | Revoke a publisher and clear its feed policy |
 | `noc join <group name>` / `noc leave <group name>` | Change which named targets can apply rules |
 | `noc channel #name` | Override the public hashtag channel |
+| `noc chanhash on` / `noc chanhash off` | Allow feed rules that match a Group Data or group-text channel tag |
 | `noc reset` | Save an empty enrollment and restore the default channel |
 
 Set the repeater clock before receiving policy. The signed revision is Unix UTC
@@ -31,11 +32,20 @@ The channel alias bytes are `01` Public, `02` #test, `03` #wardriving,
 `04` #ping, `05` #bot, `06` #testing and `07` #weather. Public is the built-in
 channel, separate from the `#public` hashtag. Each alias requires a matching
 local filter channel key.
+Extended group text rules can instead select one exact local channel name or,
+with local opt-in, one channel tag. An E3 rule selects flooded packet types
+and can also set hop limits or a throttle. E3 advert rules can use a verified
+origin key or independent throttle budgets for verified advert origins.
+Rules for requests and transit direct messages use aggregate throttles.
+See the [schema reference](https://github.com/ElectroMW/meshcore-noc-protocol/blob/main/docs/filter-schemas-v1.md)
+for the exact records.
 
 During a forwarding pause, a fresh, valid NOC signature from a publisher trusted
 by that repeater permits the packet to pass the pause, even if it targets another
 node. Local filters, hop limits, and routing checks still apply. The proof is
 confined to that received packet. Public channel access alone grants no exception.
+Feed filters skip fresh verified NOC packets in both forwarding modes.
+Local filter rules remain in force.
 
 Schema 02 version 01 adds `E1 02 <mode> <threshold>` for the firmware's spam engine.
 Enable the feed via `filter spam feed on`. Mode `01` requests shadow and `02`

@@ -662,8 +662,7 @@ int MyMesh::searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel channel
 void MyMesh::onGroupDataRecv(mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel, uint8_t* data, size_t len) {
 #if WITH_NOC_RECEIVER
   if (type == PAYLOAD_TYPE_GRP_DATA && packet->isRouteFlood()) {
-    const bool paused = filter.forwardingPauseSeconds(millis()) != 0;
-    const uint32_t verified = _noc.onGroupData(channel, data, len, paused);
+    const uint32_t verified = _noc.onGroupData(channel, data, len);
     if (verified && mesh::noc::leaseSeconds(verified, getRTCClock()->getCurrentTime(), _nocBuildEpoch)) {
       filter.allowAuthenticatedManagementForward(packet);
     }
@@ -1451,6 +1450,7 @@ void MyMesh::begin(FILESYSTEM *fs) {
   _nocFilters.begin(*getRTCClock(), _nocBuildEpoch);
   _noc.addHandler(_nocFilters);
   _noc.begin(fs, self_id.pub_key);
+  filter.setNocChannelHashEnabled(_noc.channelHashEnabled());
 #endif
   ota.begin(fs, &battGate, &board, FIRMWARE_VERSION, getRNG());
   ota.setSender(otaSend, this);

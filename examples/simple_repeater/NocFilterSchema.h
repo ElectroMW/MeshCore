@@ -3,6 +3,13 @@
 #include "PacketFilter.h"
 #include <helpers/NocReceiver.h>
 
+struct NocRuleMatch {
+  char channel[FILTER_CHAN_NAME_LEN] = {};
+  uint8_t origin[mesh::noc::PublicKeySize] = {};
+  uint16_t originThrottleSeconds = 0;
+  bool hasOrigin = false;
+};
+
 class NocFilterSchema final : public mesh::noc::Handler, public FilterRuleOverlay {
 public:
   static constexpr size_t MaxRules = 16;
@@ -15,7 +22,9 @@ public:
   FilterRule* ruleAt(int index) override;
   void applySpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const override;
   void clearSpamPolicy() override;
-  bool matchesChannel(uint32_t aliases, const mesh::GroupChannel& channel) override;
+  bool matchesChannel(int index, const mesh::GroupChannel& channel) override;
+  bool matchesVerifiedOrigin(int index, const uint8_t* advertKey) const override;
+  bool admitsAdvert(int index, const uint8_t* advertKey, uint64_t now) override;
 
 private:
   struct Slot {
@@ -24,6 +33,7 @@ private:
     uint8_t schema;
     uint8_t id;
     FilterRule rule;
+    NocRuleMatch match;
   };
 
   struct SpamField {
@@ -38,6 +48,12 @@ private:
     bool active(uint64_t now) const { return mode.active(now) || threshold.active(now); }
   };
 
+  struct AdvertBudget {
+    uint64_t until = 0;
+    uint8_t key[mesh::noc::PublicKeySize];
+    uint8_t slot;
+  };
+
   FilterRules& _filter;
   mesh::RTCClock* _clock = nullptr;
   uint32_t _minimumEpoch = 0;
@@ -45,6 +61,9 @@ private:
   Slot _slots[MaxRules];
   SpamLease _spam[mesh::noc::MaxPublishers];
   int _ruleCount = 0;
+  AdvertBudget _advertBudgets[16];
+
+  void clearAdvertBudgets(size_t slot);
 
   void updateExpiry(uint64_t now);
 };

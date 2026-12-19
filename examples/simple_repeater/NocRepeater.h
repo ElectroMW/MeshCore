@@ -13,12 +13,13 @@
 class NocRepeater {
   static constexpr size_t ChannelNameSize = 32;
   struct Config {
-    uint8_t version = 2;
+    uint8_t version = 3;
     uint8_t publishers = 0;
     uint8_t groups = 0;
     uint8_t keys[mesh::noc::MaxPublishers][mesh::noc::PublicKeySize] = {};
     char names[mesh::noc::MaxGroups][mesh::noc::MaxGroupNameSize + 1] = {};
     char channel[ChannelNameSize] = "#noc";
+    uint8_t channelHash = 0;
   };
 
   FILESYSTEM* _fs = nullptr;
@@ -38,7 +39,8 @@ public:
   void begin(FILESYSTEM* fs, const uint8_t* localKey);
   bool handleSerialCommand(const char* command, char* reply);
   int appendChannels(const uint8_t* hash, mesh::GroupChannel* channels, int limit, int count) const;
-  uint32_t onGroupData(const mesh::GroupChannel& channel, const uint8_t* data, size_t len, bool checkTransit);
+  uint32_t onGroupData(const mesh::GroupChannel& channel, const uint8_t* data, size_t len);
+  bool channelHashEnabled() const { return _config.channelHash != 0; }
   bool addHandler(mesh::noc::Handler& handler) { return _receiver.addHandler(handler); }
 };
 #endif
