@@ -233,6 +233,8 @@ public:
 class ForkReader;
 class ForkWriter;
 
+constexpr uint8_t FILTER_FORWARDING_KEYS = 5;
+
 class FilterRules {
   FilterRule rules[FILTER_MAX_RULES];
   int num_rules;
@@ -263,6 +265,10 @@ class FilterRules {
   bool enabled;
   LazySave save_flag;         // needs save, written back by loop()
   bool fork_managed = false;  // ForkConfig owns the save when true
+  uint8_t forwarding_keys[FILTER_FORWARDING_KEYS][PUB_KEY_SIZE];
+  uint8_t forwarding_key_count;
+  uint64_t forward_pause_until_ms;
+  const mesh::Packet* verified_forwarding_packet;
 
 public:
   FilterRules();
@@ -296,6 +302,21 @@ public:
   void noteRxRssi(const mesh::Packet* pkt, float rssi_dbm);
   // Drop the recorded signal once the receive bracket for `pkt` ends.
   void clearRxRssi(const mesh::Packet* pkt);
+
+  // A pause controls transit only. An exception still goes through the
+  // usual route, battery and filter checks.
+  bool setForwardingPaused(bool on, uint32_t now_millis);
+  uint32_t forwardingPauseSeconds(uint32_t now_millis);
+  bool allowsForwardingDuringPause(const mesh::Packet* packet, uint32_t now_millis);
+  // Call only after authenticating the packet to this exact public key.
+  void recordAuthenticatedForwardingSource(const mesh::Packet* packet, const uint8_t* public_key);
+  void clearAuthenticatedForwardingSource() { verified_forwarding_packet = nullptr; }
+  uint8_t forwardingKeyCount() const { return forwarding_key_count; }
+  const uint8_t* forwardingKey(uint8_t index) const {
+    return index < forwarding_key_count ? forwarding_keys[index] : nullptr;
+  }
+  bool addForwardingKey(const uint8_t* public_key);
+  bool removeForwardingKey(const uint8_t* public_key);
 
   // rule management
   int getNumRules() const { return num_rules; }
@@ -412,6 +433,8 @@ public:
 private:
   // state of a fresh node, and the baseline load() resets to before reading
   void resetToDefaults();
+  bool appendForwardingKey(const uint8_t* public_key);
+  uint8_t findForwardingKey(const uint8_t* public_key) const;
   uint32_t uptimeSeconds();
   // Airtime telemetry, both RAM-only. `billEvaluated` counts a packet that was
   // looked at exactly once per packet — checkPacket() bills every packet it

@@ -785,3 +785,22 @@ int main(int argc, char **argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }
+
+TEST(ForkConfig, ForwardingKeysPersistButAnActivePauseDoesNot) {
+  Fixture a;
+  ForkConfig forkA(a.filter, a.batt, a.fleet, a.bot, a.clock, a.radio2, a.ham);
+  forkA.begin(&a.fs);
+  uint8_t key[PUB_KEY_SIZE];
+  memset(key, 0xC3, sizeof(key));
+  ASSERT_TRUE(a.filter.addForwardingKey(key));
+  ASSERT_TRUE(a.filter.setForwardingPaused(true, millis()));
+  forkA.save(&a.fs);
+
+  Fixture b;
+  b.copyFilesFrom(a);
+  ForkConfig forkB(b.filter, b.batt, b.fleet, b.bot, b.clock, b.radio2, b.ham);
+  forkB.begin(&b.fs);
+  ASSERT_EQ(b.filter.forwardingKeyCount(), 1u);
+  EXPECT_EQ(memcmp(b.filter.forwardingKey(0), key, sizeof(key)), 0);
+  EXPECT_EQ(b.filter.forwardingPauseSeconds(millis()), 0u);
+}

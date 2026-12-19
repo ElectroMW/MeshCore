@@ -376,6 +376,10 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter ratelimit` | Show the advert ratelimit window and live admission count |
 | `filter ratelimit advert <hours>` | Set the window (0–720 h; 0 = off) |
 | `filter ratelimit clear` | Empty the advert cache |
+| `filter pause` | Show the forwarding pause, time remaining and whitelist size |
+| `filter pause on` / `filter pause off` | Start or renew a one-hour forwarding pause, or end it |
+| `filter pause add <public-key>` / `filter pause del <public-key>` | Add or remove an exact 64-digit hexadecimal public key |
+| `filter pause get <index>` | Show the full key at a zero-based whitelist index |
 | `filter deadpair` / `filter deadpair status` | Dead-pair backoff state: enable flag, pairs used, dead count, refusal/probe/timeout counters |
 | `filter deadpair on` / `filter deadpair off` | Enable or disable dead-pair backoff (saved in the filter config; off by default). Subject to `filter on` |
 | `filter deadpair clear` | Empty the RAM dead-pair table and zero its counters |
@@ -438,6 +442,22 @@ Notes:
   `<idx><e|d><D|F><digest>` listing and the `r0 en`/`r0 dis` prefix are gone,
   and a rule's digest is no longer printed anywhere. Rule indexes are unchanged,
   so anything that only passes an index keeps working.
+
+## Temporary forwarding pause
+
+`filter pause on` pauses transit forwarding for one hour. Repeating the
+command renews that hour. `filter pause off`, `filter off` or a reboot ends
+the pause. Packets already queued for transmission may still go out. The
+repeater still handles packets addressed to itself, including authorized
+admin commands, and can originate replies.
+
+Add up to five full public keys. A packet gets past the pause only if the
+firmware has authenticated that exact packet to one of those keys. This
+branch uses MeshCore's stock signature verification for adverts. Normal
+routing, duplicate handling and existing filters still apply. Ordinary chat
+and transit admin packets do not qualify by displayed name, path or key
+prefix. The whitelist is saved with the filter configuration. The pause
+deadline is kept in RAM.
 
 ## Common setups
 

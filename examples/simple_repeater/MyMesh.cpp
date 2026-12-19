@@ -592,6 +592,7 @@ bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
   if (!rx_forward_allowed) {
     return false;
   }
+  if (!filter.allowsForwardingDuringPause(packet, millis())) return false;
   // Fleet-channel packets bypass the battery gate (fleet.checkForward returns
   // false for them, which short-circuits before the gate is consulted, so a
   // fleet packet is never counted as a battery drop and relays even while
@@ -843,6 +844,7 @@ mesh::DispatcherAction MyMesh::onRecvPacket(mesh::Packet* pkt) {
   // core decides to do in between — including returning early or never reaching
   // the forwarding hook at all.
   filter.clearContentVerdict();
+  filter.clearAuthenticatedForwardingSource();
 
   mesh::DispatcherAction action;
   if (radio2_rx) {
@@ -857,6 +859,7 @@ mesh::DispatcherAction MyMesh::onRecvPacket(mesh::Packet* pkt) {
   }
 
   filter.clearContentVerdict();
+  filter.clearAuthenticatedForwardingSource();
   filter.clearRxRssi(pkt);
 
   if (radio2_rx && rx_action == RADIO2_ACTION_BOTH &&
@@ -960,6 +963,8 @@ static bool isShare(const mesh::Packet *packet) {
 void MyMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32_t timestamp,
                           const uint8_t *app_data, size_t app_data_len) {
   mesh::Mesh::onAdvertRecv(packet, id, timestamp, app_data, app_data_len); // chain to super impl
+  // Mesh calls this hook only after verifying the advert signature.
+  filter.recordAuthenticatedForwardingSource(packet, id.pub_key);
 
   // mesh clock sync: one vote per signature-verified advert source. Gated at
   // the call site so a disabled feature costs nothing on the receive path

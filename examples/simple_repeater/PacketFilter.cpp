@@ -57,6 +57,9 @@ void FilterRules::resetToDefaults() {
   memset(channels, 0, sizeof(channels));
   num_rules = 0;
   num_channels = 0;
+  forwarding_key_count = 0;
+  forward_pause_until_ms = 0;
+  clearAuthenticatedForwardingSource();
   uptime_ms = 0;
   last_millis = millis();   // the accumulator starts from the boot clock
   limiter.reset();
@@ -98,11 +101,75 @@ void FilterRules::loop(FILESYSTEM* fs) {
 // ---------------------------------------------------------------- enable / stats
 
 void FilterRules::setEnabled(bool on) {
+  if (!on) forward_pause_until_ms = 0;
   clearContentVerdict();   // the rule list just changed meaning for any stashed packet
   if (enabled != on) {
     enabled = on;
     markDirty();
   }
+}
+
+bool FilterRules::setForwardingPaused(bool on, uint32_t now_millis) {
+  if (on && !enabled) return false;
+  forward_pause_until_ms = on ? uptimeMillis(now_millis) + 3600000UL : 0;
+  clearAuthenticatedForwardingSource();
+  return true;
+}
+
+uint32_t FilterRules::forwardingPauseSeconds(uint32_t now_millis) {
+  if (forward_pause_until_ms == 0) return 0;
+  const uint64_t now = uptimeMillis(now_millis);
+  if (now >= forward_pause_until_ms) {
+    forward_pause_until_ms = 0;
+    return 0;
+  }
+  return (forward_pause_until_ms - now + 999) / 1000;
+}
+
+bool FilterRules::allowsForwardingDuringPause(const mesh::Packet* packet, uint32_t now_millis) {
+  return forwardingPauseSeconds(now_millis) == 0 ||
+         (verified_forwarding_packet && verified_forwarding_packet == packet);
+}
+
+void FilterRules::recordAuthenticatedForwardingSource(const mesh::Packet* packet, const uint8_t* public_key) {
+  if (forward_pause_until_ms && findForwardingKey(public_key) < forwarding_key_count) {
+    verified_forwarding_packet = packet;
+  }
+}
+
+uint8_t FilterRules::findForwardingKey(const uint8_t* public_key) const {
+  for (uint8_t i = 0; i < forwarding_key_count; ++i) {
+    if (memcmp(forwarding_keys[i], public_key, PUB_KEY_SIZE) == 0) return i;
+  }
+  return forwarding_key_count;
+}
+
+bool FilterRules::appendForwardingKey(const uint8_t* public_key) {
+  const uint8_t zero_key[PUB_KEY_SIZE] = {};
+  if (forwarding_key_count == FILTER_FORWARDING_KEYS ||
+      memcmp(public_key, zero_key, PUB_KEY_SIZE) == 0 ||
+      findForwardingKey(public_key) < forwarding_key_count) return false;
+  memcpy(forwarding_keys[forwarding_key_count++], public_key, PUB_KEY_SIZE);
+  return true;
+}
+
+bool FilterRules::addForwardingKey(const uint8_t* public_key) {
+  if (!appendForwardingKey(public_key)) return false;
+  markDirty();
+  return true;
+}
+
+bool FilterRules::removeForwardingKey(const uint8_t* public_key) {
+  const uint8_t index = findForwardingKey(public_key);
+  if (index == forwarding_key_count) return false;
+  --forwarding_key_count;
+  if (index < forwarding_key_count) {
+    memmove(forwarding_keys[index], forwarding_keys[index + 1],
+            (forwarding_key_count - index) * PUB_KEY_SIZE);
+  }
+  clearAuthenticatedForwardingSource();
+  markDirty();
+  return true;
 }
 
 bool FilterRules::needsRssi() const {
@@ -1078,6 +1145,9 @@ static bool forkWriteRule(ForkWriter& out, const FilterRule& r) {
          out.u16f(30, r.rssi.lo) && out.u16f(31, r.rssi.hi) && out.u8f(32, r.rssi.flags);
 }
 
+// Downstream field in the filter message (see ForkConfig.h).
+static constexpr uint16_t ForkForwardingKeyField = 0x8000;
+
 bool FilterRules::forkWrite(ForkWriter& out) {
   if (!out.boolf(1, enabled)) return false;
   if (!out.u16f(2, getAdvertRatelimit())) return false;
@@ -1090,6 +1160,9 @@ bool FilterRules::forkWrite(ForkWriter& out) {
   }
   if (!out.u8f(6, spam.getMode())) return false;
   if (!out.u8f(7, spam.getThreshold())) return false;
+  for (uint8_t i = 0; i < forwarding_key_count; ++i) {
+    if (!out.bytesf(ForkForwardingKeyField, forwarding_keys[i], PUB_KEY_SIZE)) return false;
+  }
   return true;
 }
 
@@ -1243,6 +1316,13 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
         uint8_t v = 0;
         if (!in.u8Value(len, v)) wholeInvalid = true;
         else spamThresholdLocal = (v >= 1 && v <= 100) ? v : spamThresholdDefault;
+        break;
+      }
+      case ForkForwardingKeyField: {
+        uint8_t key[PUB_KEY_SIZE];
+        bool invalid = false;
+        if (!in.bytesValue(len, key, sizeof(key), invalid)) wholeInvalid = true;
+        else if (apply && !invalid && len == sizeof(key)) appendForwardingKey(key);
         break;
       }
       default:
@@ -1630,6 +1710,53 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
   }
   strcpy(reply, cliErrNotFound);   // key is a raw command token
   return false;
+}
+
+static void cliForwardingPause(FilterRules& filter, CliCursor& args, char* reply) {
+  static const char usage[] = "Err - usage: pause [on|off|add <public-key>|del <public-key>|get <index>]";
+  const char* cmd = args.next();
+  bool on = false;
+  if (!cmd) {
+    const uint32_t seconds = filter.forwardingPauseSeconds(millis());
+    snprintf(reply, CLI_REPLY_MAX, "pause %s; %lus left; keys %u/%u",
+             seconds ? "on" : "off", (unsigned long)seconds,
+             (unsigned)filter.forwardingKeyCount(), (unsigned)FILTER_FORWARDING_KEYS);
+    return;
+  }
+  if (cliOnOff(cmd, on)) {
+    if (!args.noExtra(reply, usage)) return;
+    if (!filter.setForwardingPaused(on, millis())) strcpy(reply, "Err - enable filter first");
+    else snprintf(reply, CLI_REPLY_MAX, "OK - forwarding pause %s", on ? "on" : "off");
+    return;
+  }
+
+  const char* value = args.next();
+  if (!value || !args.noExtra(reply, usage)) {
+    strcpy(reply, usage);
+    return;
+  }
+  if (strcmp(cmd, "get") == 0) {
+    long index;
+    if (!parseIntRange(value, 0, filter.forwardingKeyCount() - 1, &index)) {
+      strcpy(reply, cliErrNotFound);
+      return;
+    }
+    mesh::Utils::toHex(reply, filter.forwardingKey(index), PUB_KEY_SIZE);
+    return;
+  }
+  const bool adding = strcmp(cmd, "add") == 0;
+  if (!adding && strcmp(cmd, "del") != 0) {
+    strcpy(reply, usage);
+    return;
+  }
+  uint8_t key[PUB_KEY_SIZE];
+  const size_t size = strlen(value);
+  if (size != 2 * sizeof(key) || !cliDecodeHex(value, size, key, sizeof(key))) {
+    strcpy(reply, "Err - expected full public key");
+    return;
+  }
+  if (adding ? filter.addForwardingKey(key) : filter.removeForwardingKey(key)) strcpy(reply, "OK");
+  else strcpy(reply, adding ? "Err - invalid, duplicate or full" : cliErrNotFound);
 }
 
 // ---------------------------------------------------------------- dead-pair CLI
@@ -2293,6 +2420,8 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
     } else {
       strcpy(reply, cliErrUsage);
     }
+  } else if (strcmp(cmd, "pause") == 0) {
+    cliForwardingPause(filter, args, reply);
   } else if (strcmp(cmd, "deadpair") == 0) {
     cliDeadPair(filter, args, reply);
   } else if (strcmp(cmd, "spam") == 0) {

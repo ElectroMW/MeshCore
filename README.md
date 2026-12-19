@@ -19,6 +19,10 @@ Rules match on packet type, route type, region, hop count, channel, and
 managed over the repeater CLI, locally via serial or **remotely over the mesh**
 by an authenticated admin. No rebuild, no physical access.
 
+For incident response, the filter can pause transit forwarding for one hour
+and exempt packets authenticated against up to five full public keys.
+See [temporary forwarding pause](FILTER.md#temporary-forwarding-pause).
+
 Independently of the rules, flood-route adverts can be rate-limited per
 originating node: each node's advert is forwarded at most once per window
 (up to 30 days), taming advert storms on busy channels while still relaying

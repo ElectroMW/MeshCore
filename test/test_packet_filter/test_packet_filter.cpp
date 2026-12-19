@@ -5829,3 +5829,69 @@ int main(int argc, char **argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
 }
+
+TEST(FilterForwardingPause, RequiresTheExactAuthenticatedKeyOnTheCurrentPacket) {
+  g_mock_millis = 0;
+  FilterRules filter;
+  auto advert = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT);
+  auto other = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  uint8_t trusted[PUB_KEY_SIZE];
+  memset(trusted, 0xA5, sizeof(trusted));
+  uint8_t prefixOnly[PUB_KEY_SIZE];
+  memcpy(prefixOnly, trusted, sizeof(prefixOnly));
+  prefixOnly[PUB_KEY_SIZE - 1] ^= 1;
+
+  EXPECT_TRUE(filter.allowsForwardingDuringPause(&other, millis()));
+  ASSERT_TRUE(filter.addForwardingKey(trusted));
+  EXPECT_NE(cli(filter, "pause on").find("OK"), std::string::npos);
+  memcpy(advert.payload, trusted, sizeof(trusted));
+  EXPECT_FALSE(filter.allowsForwardingDuringPause(&advert, millis()));
+  filter.recordAuthenticatedForwardingSource(&advert, prefixOnly);
+  EXPECT_FALSE(filter.allowsForwardingDuringPause(&advert, millis()));
+  filter.recordAuthenticatedForwardingSource(&advert, trusted);
+  EXPECT_TRUE(filter.allowsForwardingDuringPause(&advert, millis()));
+  EXPECT_FALSE(filter.allowsForwardingDuringPause(&other, millis()));
+
+  filter.clearAuthenticatedForwardingSource();
+  EXPECT_FALSE(filter.allowsForwardingDuringPause(&advert, millis()));
+  filter.recordAuthenticatedForwardingSource(&advert, trusted);
+  ASSERT_TRUE(filter.removeForwardingKey(trusted));
+  EXPECT_FALSE(filter.allowsForwardingDuringPause(&advert, millis()));
+}
+
+TEST(FilterForwardingPause, ExpiresAfterAnHourAcrossMillisWrapAndCanBeClearedLocally) {
+  g_mock_millis = UINT32_MAX - 500;
+  FilterRules filter;
+  auto pkt = makePacket(ROUTE_TYPE_DIRECT, PAYLOAD_TYPE_TXT_MSG);
+
+  EXPECT_NE(cli(filter, "pause on").find("OK"), std::string::npos);
+  EXPECT_EQ(filter.forwardingPauseSeconds(millis()), 3600u);
+  g_mock_millis += 3599999;
+  EXPECT_FALSE(filter.allowsForwardingDuringPause(&pkt, millis()));
+  g_mock_millis += 1;
+  EXPECT_TRUE(filter.allowsForwardingDuringPause(&pkt, millis()));
+
+  EXPECT_NE(cli(filter, "pause on").find("OK"), std::string::npos);
+  EXPECT_NE(cli(filter, "pause off").find("OK"), std::string::npos);
+  EXPECT_TRUE(filter.allowsForwardingDuringPause(&pkt, millis()));
+  EXPECT_NE(cli(filter, "pause on").find("OK"), std::string::npos);
+  EXPECT_NE(cli(filter, "off").find("OK"), std::string::npos);
+  EXPECT_NE(cli(filter, "pause on").find("Err"), std::string::npos);
+  EXPECT_NE(cli(filter, "on").find("OK"), std::string::npos);
+  EXPECT_TRUE(filter.allowsForwardingDuringPause(&pkt, millis()));
+}
+
+TEST(FilterForwardingPause, CLIEnforcesFiveFullKeys) {
+  FilterRules filter;
+  EXPECT_EQ(cli(filter, "pause add AABBCC"), "Err - expected full public key");
+  EXPECT_NE(cli(filter, ("pause add " + std::string(64, '0')).c_str()).find("Err"), std::string::npos);
+  for (const char digit : std::string("12345")) {
+    EXPECT_EQ(cli(filter, ("pause add " + std::string(64, digit)).c_str()), "OK");
+  }
+  EXPECT_NE(cli(filter, ("pause add " + std::string(64, '6')).c_str()).find("Err"), std::string::npos);
+  EXPECT_EQ(cli(filter, "pause get 4"), std::string(64, '5'));
+  EXPECT_EQ(cli(filter, ("pause del " + std::string(64, '3')).c_str()), "OK");
+  EXPECT_EQ(cli(filter, "pause get 2"), std::string(64, '4'));
+  EXPECT_NE(cli(filter, ("pause add " + std::string(64, '1')).c_str()).find("Err"), std::string::npos);
+  EXPECT_EQ(filter.forwardingKeyCount(), 4u);
+}
