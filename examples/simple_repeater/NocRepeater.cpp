@@ -46,9 +46,10 @@ bool NocRepeater::verify(const uint8_t* key, const uint8_t* signature, const uin
 
 bool NocRepeater::read(File& file, Config& config) {
   auto* bytes = reinterpret_cast<uint8_t*>(&config);
-  if (file.read(bytes, 1) != 1 || config.version < 1 || config.version > 3) return false;
+  if (file.read(bytes, 1) != 1 || config.version < 1 || config.version > 4) return false;
   const size_t size = config.version == 1 ? offsetof(Config, channel) :
-                      config.version == 2 ? offsetof(Config, channelHash) : sizeof(Config);
+                      config.version == 2 ? offsetof(Config, channelHash) :
+                      config.version == 3 ? offsetof(Config, revisions) : sizeof(Config);
   uint8_t stored[CheckSize], calculated[CheckSize];
   if (file.read(bytes + 1, size - 1) != size - 1 || file.read(stored, sizeof(stored)) != sizeof(stored)) return false;
   mesh::Utils::sha256(calculated, sizeof(calculated), bytes, size);
@@ -97,16 +98,47 @@ void NocRepeater::begin(FILESYSTEM* fs, const uint8_t* localKey) {
     Config config;
     if (file && read(file, config)) {
       _config = config;
-      for (size_t i = 0; i < config.publishers; ++i) _receiver.addPublisher(config.keys[i]);
+      for (size_t i = 0; i < config.publishers; ++i) {
+        uint32_t revision;
+        memcpy(&revision, config.revisions[i], sizeof(revision));
+        _receiver.addPublisher(config.keys[i], revision);
+      }
       for (size_t i = 0; i < config.groups; ++i) _receiver.addGroup(config.names[i]);
     }
   }
   updateChannel();
 }
 
+bool NocRepeater::writeConfig(Config& config) {
+  config.version = 4;
+  return saveStaged(_fs, ConfigPath, write, &config, written, &config, usable, nullptr);
+}
+
+bool NocRepeater::saveRevision(void* context, const uint8_t* key, uint32_t revision) {
+  auto& repeater = *static_cast<NocRepeater*>(context);
+  Config& config = repeater._config;
+  for (size_t i = 0; i < config.publishers; ++i) {
+    if (memcmp(config.keys[i], key, mesh::noc::PublicKeySize) != 0) continue;
+    uint32_t previous;
+    memcpy(&previous, config.revisions[i], sizeof(previous));
+    memcpy(config.revisions[i], &revision, sizeof(revision));
+    if (repeater.writeConfig(config)) return true;
+    memcpy(config.revisions[i], &previous, sizeof(previous));
+    return false;
+  }
+  return false;
+}
+
 bool NocRepeater::save(Config& config) {
-  config.version = 3;
-  if (!saveStaged(_fs, ConfigPath, write, &config, written, &config, usable, nullptr)) return false;
+  // Enrollment changes can move key indexes. Carry checkpoints by key.
+  memset(config.revisions, 0, sizeof(config.revisions));
+  for (size_t i = 0; i < config.publishers; ++i) {
+    const size_t index = findEntry(_config.keys, _config.publishers, config.keys[i]);
+    if (index < _config.publishers) {
+      memcpy(config.revisions[i], _config.revisions[index], sizeof(config.revisions[i]));
+    }
+  }
+  if (!writeConfig(config)) return false;
   for (size_t i = 0; i < _config.publishers; ++i) {
     if (findEntry(config.keys, config.publishers, _config.keys[i]) == config.publishers) {
       _receiver.removePublisher(_config.keys[i]);

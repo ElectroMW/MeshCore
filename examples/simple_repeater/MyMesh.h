@@ -145,7 +145,6 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
 #if WITH_NOC_RECEIVER
   NocRepeater _noc;
   NocFilterSchema _nocFilters{filter};
-  uint32_t _nocBuildEpoch = 0;
 #endif
   BatteryGate battGate;
   QosShadow qos;               // airtime controller: shadow (counts) or active (acts when busy)

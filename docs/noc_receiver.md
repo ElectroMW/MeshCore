@@ -14,10 +14,18 @@ by default. To configure it, use the USB serial console.
 | `noc chanhash on` / `noc chanhash off` | Allow feed rules that match a Group Data or group-text channel tag |
 | `noc reset` | Save an empty enrollment and restore the default channel |
 
-Set the repeater clock before receiving policy. The signed revision is Unix UTC
-seconds and rules expire one hour after issue. Up to 60 seconds of publisher
-clock lead are tolerated. Policy and replay cursors live in RAM. A reboot clears
-both. A part signed less than an hour ago can be accepted again after reboot.
+Publish strictly increasing, nonzero revisions per publisher. Unix UTC seconds
+work if the publisher keeps the sequence increasing. The repeater uses its
+uptime for the one-hour lease and can apply policy with an unset clock. A part
+can apply only once in the current revision. A newer refresh renews the rules
+it carries, and a clear takes effect immediately.
+
+The repeater saves each publisher's newest accepted revision before applying
+policy. After a reboot the rules are empty and the receiver waits for a newer
+revision. Existing enrollments retain their settings on upgrade and start with
+no checkpoint. With no checkpoint at enrollment, an old signed part can apply
+once for up to an hour. A newer revision can replace or clear it sooner. Expiry clears policy while
+the revision checkpoint stays in place.
 
 Schema 01 version 01 supports flooded request and advert profiles (`12` and
 `13`), extended group text filters (`E0`) and publisher-scoped clears
@@ -44,11 +52,12 @@ Rules for requests and transit direct messages use aggregate throttles.
 See the [schema reference](https://github.com/ElectroMW/meshcore-noc-protocol/blob/main/docs/filter-schemas-v1.md)
 for the exact records.
 
-During a forwarding pause, a fresh, valid NOC signature from a publisher trusted
+During a forwarding pause, a valid NOC signature from a publisher trusted
 by that repeater permits the packet to pass the pause, even if it targets another
-node. Local filters, hop limits, and routing checks still apply. The proof is
+node. Replay checks govern local application. Local filters, hop limits,
+and routing checks still apply. The proof is
 confined to that received packet. Public channel access alone grants no exception.
-Feed filters skip fresh verified NOC packets in both forwarding modes.
+Feed filters skip verified NOC packets in both forwarding modes.
 Local filter rules remain in force.
 
 Schema 02 version 01 adds `E1 02 <mode> <threshold>` for the firmware's spam engine.
