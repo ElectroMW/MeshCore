@@ -148,20 +148,15 @@ bool sameRule(const FilterRule& a, const FilterRule& b) {
 }
 }  // namespace
 
-void NocFilterSchema::begin(mesh::RTCClock& clock, uint32_t minimumEpoch) {
-  _clock = &clock;
-  _minimumEpoch = minimumEpoch;
+void NocFilterSchema::begin() {
   _filter.setRuleOverlay(*this);
 }
 
 bool NocFilterSchema::supports(uint8_t schema, uint8_t version) const { return (schema == 1 || schema == 2) && version == 1; }
 
 bool NocFilterSchema::apply(const mesh::noc::Part& part) {
-  if (!_clock) return false;
-  const uint32_t seconds = mesh::noc::leaseSeconds(part.revision, _clock->getCurrentTime(), _minimumEpoch);
-  if (!seconds) return false;
   const uint64_t now = _filter.uptimeMillis(millis());
-  const uint64_t expires = now + uint64_t(seconds) * 1000;
+  const uint64_t expires = now + mesh::noc::LeaseMillis;
 
   Update updates[MaxRules * 2];
   size_t count = 0, offset = 0;
@@ -236,6 +231,8 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
     available[slot] = false;
     entry.slot = slot;
   }
+
+  if (!part.checkpoint()) return false;
 
   for (size_t i = 0; i < count; ++i) {
     const Update& entry = updates[i];

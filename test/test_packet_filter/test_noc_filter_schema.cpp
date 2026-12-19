@@ -8,13 +8,6 @@ using mesh::noc::Result;
 namespace {
 constexpr uint32_t Epoch = 1797000000;
 
-class Clock : public mesh::RTCClock {
-public:
-  uint32_t now = Epoch;
-  uint32_t getCurrentTime() override { return now; }
-  void setCurrentTime(uint32_t t) override { now = t; }
-};
-
 struct Signer {
   uint8_t key[32];
   uint8_t secret[64];
@@ -37,14 +30,13 @@ std::vector<uint8_t> all(std::initializer_list<uint8_t> bytes) {
 class NocFilterTest : public testing::Test {
 protected:
   FilterRules filter;
-  Clock clock;
   NocFilterSchema handler{filter};
   mesh::noc::Receiver receiver{verify};
   Signer signer{1}, other{2};
 
   void SetUp() override {
     g_mock_millis = 0;
-    handler.begin(clock, Epoch - 7200);
+    handler.begin();
     ASSERT_TRUE(receiver.addHandler(handler));
     ASSERT_TRUE(receiver.addPublisher(signer.key));
     const uint8_t local[32] = {0xA1, 0xB2, 0xC3};
@@ -52,10 +44,11 @@ protected:
   }
 
   Result send(const std::vector<uint8_t>& target, uint32_t revision = Epoch,
-              uint32_t* verified = nullptr, const Signer* publisher = nullptr, uint8_t schema = 1) {
+              uint32_t* verified = nullptr, const Signer* publisher = nullptr, uint8_t schema = 1,
+              mesh::noc::Receiver* destination = nullptr, uint8_t part = 0) {
     const Signer& key = publisher ? *publisher : signer;
     std::vector<uint8_t> message{0xB7, 0xFF, uint8_t(revision), uint8_t(revision >> 8),
-                                uint8_t(revision >> 16), uint8_t(revision >> 24), 0, schema, 1};
+                                uint8_t(revision >> 16), uint8_t(revision >> 24), part, schema, 1};
     message.insert(message.end(), target.begin(), target.end());
     uint8_t signature[mesh::noc::SignatureSize];
     ed25519_sign(signature, message.data(), message.size(), key.key, key.secret);
@@ -63,7 +56,8 @@ protected:
     plain.insert(plain.end(), message.begin() + 2, message.end());
     plain.insert(plain.end(), signature, signature + sizeof(signature));
     plain.resize((plain.size() + 15u) & ~size_t(15), 0);
-    return receiver.receiveGroupData(nullptr, plain.data(), plain.size(), verified);
+    return (destination ? *destination : receiver)
+        .receiveGroupData(nullptr, plain.data(), plain.size(), verified);
   }
 
   uint8_t packet(uint8_t type, uint8_t route = ROUTE_TYPE_FLOOD) {
@@ -97,15 +91,68 @@ TEST_F(NocFilterTest, MalformedPartIsAtomicAndReceivableAgain) {
   EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_ALLOW);
 }
 
-TEST_F(NocFilterTest, LeaseIsMeasuredFromIssueTimeAndExpiresMonotonically) {
-  EXPECT_EQ(send(all({0x13}), Epoch + 61), Result::Rejected);
-  EXPECT_EQ(send(all({0x13}), Epoch - 3600), Result::Rejected);
-  ASSERT_EQ(send(all({0x13}), Epoch - 3599), Result::Applied);
-  g_mock_millis += 999;
+TEST_F(NocFilterTest, LeaseUsesOneHourOfUptimeAndReplaysDoNotRenewIt) {
+  ASSERT_EQ(send(all({0x13}), 1), Result::Applied);
+  g_mock_millis += mesh::noc::LeaseMillis - 1;
+  EXPECT_EQ(send(all({0x13}), 1), Result::Replay);
   EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_DROP);
-  clock.now -= 300;
-  g_mock_millis += 1;
+  ++g_mock_millis;
   EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_ALLOW);
+
+  ASSERT_EQ(send(all({0x13}), UINT32_MAX), Result::Applied);
+  EXPECT_EQ(send(all({0x13}), Epoch), Result::Replay);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_DROP);
+}
+
+struct Checkpoint {
+  uint32_t revision = 0;
+  unsigned writes = 0;
+  bool writable = true;
+
+  static bool save(void* context, const uint8_t*, uint32_t revision) {
+    auto& checkpoint = *static_cast<Checkpoint*>(context);
+    ++checkpoint.writes;
+    if (!checkpoint.writable) return false;
+    checkpoint.revision = revision;
+    return true;
+  }
+};
+
+TEST_F(NocFilterTest, CheckpointPrecedesApplicationAndRestoresReplayFloor) {
+  Checkpoint checkpoint;
+  mesh::noc::Receiver first{verify, Checkpoint::save, &checkpoint};
+  ASSERT_TRUE(first.addPublisher(signer.key));
+  ASSERT_TRUE(first.addHandler(handler));
+  EXPECT_EQ(send(all({0x13, 0xE0}), Epoch, nullptr, nullptr, 1, &first), Result::Rejected);
+  EXPECT_EQ(checkpoint.writes, 0u);
+
+  checkpoint.writable = false;
+  EXPECT_EQ(send(all({0x13}), Epoch, nullptr, nullptr, 1, &first, 0x12), Result::Rejected);
+  EXPECT_EQ(checkpoint.revision, 0u);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_ALLOW);
+  checkpoint.writable = true;
+  ASSERT_EQ(send(all({0x13}), Epoch, nullptr, nullptr, 1, &first, 0x12), Result::Applied);
+  EXPECT_EQ(checkpoint.revision, Epoch);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_DROP);
+
+  ASSERT_EQ(send(all({0x12}), Epoch, nullptr, nullptr, 1, &first, 0x02), Result::Applied);
+  EXPECT_EQ(send(all({0x12}), Epoch, nullptr, nullptr, 1, &first, 0x02), Result::Replay);
+  EXPECT_EQ(checkpoint.writes, 2u);
+
+  FilterRules rebootedFilter;
+  NocFilterSchema rebootedHandler{rebootedFilter};
+  rebootedHandler.begin();
+  mesh::noc::Receiver rebooted{verify, Checkpoint::save, &checkpoint};
+  ASSERT_TRUE(rebooted.addPublisher(signer.key, checkpoint.revision));
+  ASSERT_TRUE(rebooted.addPublisher(other.key));
+  ASSERT_TRUE(rebooted.addHandler(rebootedHandler));
+  EXPECT_EQ(rebootedHandler.ruleCount(millis()), 0);
+  EXPECT_EQ(send(all({0x12}), Epoch, nullptr, nullptr, 1, &rebooted, 0x22), Result::Replay);
+  EXPECT_EQ(send(all({0x12}), Epoch - 1, nullptr, nullptr, 1, &rebooted), Result::Replay);
+  EXPECT_EQ(checkpoint.writes, 2u);
+  ASSERT_EQ(send(all({0x13}), 1, nullptr, &other, 1, &rebooted), Result::Applied);
+  ASSERT_EQ(send(all({0x12}), Epoch + 1, nullptr, nullptr, 1, &rebooted), Result::Applied);
+  EXPECT_EQ(rebootedHandler.ruleCount(millis()), 2);
 }
 
 TEST_F(NocFilterTest, TrustedTransitCanPassPauseWithoutApplyingRulesLocally) {
@@ -119,7 +166,6 @@ TEST_F(NocFilterTest, TrustedTransitCanPassPauseWithoutApplyingRulesLocally) {
   EXPECT_FALSE(filter.allowsForwardingDuringPause(&control, millis()));
   EXPECT_EQ(send(anotherNode, Epoch, &verified), Result::NoTarget);
   ASSERT_EQ(verified, Epoch);
-  ASSERT_GT(mesh::noc::leaseSeconds(verified, Epoch, Epoch - 7200), 0u);
   filter.allowAuthenticatedManagementForward(&control);
   EXPECT_TRUE(filter.allowsForwardingDuringPause(&control, millis()));
   EXPECT_FALSE(filter.allowsForwardingDuringPause(&chat, millis()));
@@ -128,7 +174,6 @@ TEST_F(NocFilterTest, TrustedTransitCanPassPauseWithoutApplyingRulesLocally) {
   EXPECT_FALSE(filter.allowsForwardingDuringPause(&control, millis()));
   EXPECT_EQ(send(all({0x13}), Epoch, &verified, nullptr, 3), Result::Unsupported);
   EXPECT_EQ(verified, Epoch);
-  EXPECT_EQ(mesh::noc::leaseSeconds(verified, Epoch + 3600, Epoch - 7200), 0u);
 }
 
 TEST_F(NocFilterTest, ChannelAliasesMatchOnlyTheirConfiguredLocalKeys) {

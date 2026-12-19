@@ -34,11 +34,10 @@ bool readBlock(const uint8_t* bytes, size_t size, size_t& offset, TargetBlock& b
 
 }  // namespace
 
-uint32_t leaseSeconds(uint32_t revision, uint32_t now, uint32_t minimumEpoch) {
-  if (now < minimumEpoch || revision < minimumEpoch ||
-      (revision > now && revision - now > 60)) return 0;
-  const uint32_t age = revision < now ? now - revision : 0;
-  return age < 3600 ? 3600 - age : 0;
+bool Part::checkpoint() const {
+  const auto& enrolled = _receiver->_publishers[_receiver->publisherIndex(publisher)];
+  return revision == enrolled.revision || !_receiver->_saveRevision ||
+         _receiver->_saveRevision(_receiver->_saveContext, publisher, revision);
 }
 
 bool Part::nextTarget(size_t& offset, TargetBlock& block) const {
@@ -57,12 +56,13 @@ size_t Receiver::publisherIndex(const uint8_t* key) const {
   return _publisherCount;
 }
 
-bool Receiver::addPublisher(const uint8_t* key) {
+bool Receiver::addPublisher(const uint8_t* key, uint32_t savedRevision) {
   const uint8_t zero[PublicKeySize] = {};
   if (_publisherCount == MaxPublishers || publisherIndex(key) != _publisherCount ||
       memcmp(key, zero, PublicKeySize) == 0) return false;
   Publisher& publisher = _publishers[_publisherCount++];
   publisher = Publisher{};
+  publisher.revision = savedRevision;
   memcpy(publisher.key, key, PublicKeySize);
   return true;
 }
@@ -136,7 +136,7 @@ Result Receiver::receive(const uint8_t* key, const uint8_t* payload, size_t size
   part.total = (payload[4] & 15) + 1;
   part.schema = payload[5];
   part.version = payload[6];
-  if (part.index >= part.total || !part.schema) return Result::Invalid;
+  if (!part.revision || part.index >= part.total || !part.schema) return Result::Invalid;
 
   bool matched = false;
   size_t offset = 0;
@@ -169,8 +169,11 @@ Result Receiver::receive(const uint8_t* key, const uint8_t* payload, size_t size
   Publisher& publisher = _publishers[index];
   part.publisher = publisher.key;
   const uint16_t bit = uint16_t(1u << part.index);
-  if (publisher.parts && (part.revision < publisher.revision ||
-      (part.revision == publisher.revision && (part.total != publisher.total || (publisher.parts & bit))))) {
+  // A restored revision has no live parts. Require a newer revision to
+  // restore policy after boot, rather than giving old parts fresh leases.
+  if (part.revision < publisher.revision ||
+      (part.revision == publisher.revision &&
+       (!publisher.parts || part.total != publisher.total || (publisher.parts & bit)))) {
     return Result::Replay;
   }
   if (!handler->apply(part)) return Result::Rejected;
