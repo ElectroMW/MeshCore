@@ -237,7 +237,9 @@ public:
   virtual FilterRule* ruleAt(int index) = 0;
   virtual void applySpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const = 0;
   virtual void clearSpamPolicy() = 0;
-  virtual bool matchesChannel(uint32_t mask, const mesh::GroupChannel& channel) = 0;
+  virtual bool matchesChannel(int index, const mesh::GroupChannel& channel) = 0;
+  virtual bool matchesVerifiedOrigin(int index, const uint8_t* advertKey) const = 0;
+  virtual bool admitsAdvert(int index, const uint8_t* advertKey, uint64_t now) = 0;
 
 protected:
   ~FilterRuleOverlay() = default;
@@ -296,6 +298,10 @@ class FilterRules {
   uint8_t forwarding_key_count;
   uint64_t forward_pause_until_ms;
   const mesh::Packet* verified_forwarding_packet;
+  const mesh::Packet* verified_advert_packet;
+  const mesh::Packet* verified_management_packet;
+  bool noc_channel_hash_enabled = false;
+  bool overlayCanMatch(int index, const mesh::Packet* packet) const;
 
 public:
   FilterRules();
@@ -329,9 +335,15 @@ public:
   // Call only after authenticating the packet to this exact public key.
   void recordAuthenticatedForwardingSource(const mesh::Packet* packet, const uint8_t* public_key);
   // Call only for a separately verified, locally trusted management packet.
-  void allowAuthenticatedManagementForward(const mesh::Packet* packet) { verified_forwarding_packet = packet; }
+  void allowAuthenticatedManagementForward(const mesh::Packet* packet) { verified_management_packet = packet; }
+  bool nocChannelHashEnabled() const { return noc_channel_hash_enabled; }
+  void setNocChannelHashEnabled(bool on) { noc_channel_hash_enabled = on; }
   void setRuleOverlay(FilterRuleOverlay& overlay) { rule_overlay = &overlay; }
-  void clearAuthenticatedForwardingSource() { verified_forwarding_packet = nullptr; }
+  void clearAuthenticatedForwardingSource() {
+    verified_forwarding_packet = nullptr;
+    verified_advert_packet = nullptr;
+    verified_management_packet = nullptr;
+  }
   uint8_t forwardingKeyCount() const { return forwarding_key_count; }
   const uint8_t* forwardingKey(uint8_t index) const {
     return index < forwarding_key_count ? forwarding_keys[index] : nullptr;

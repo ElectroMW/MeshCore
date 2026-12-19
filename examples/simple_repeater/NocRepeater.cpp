@@ -46,14 +46,15 @@ bool NocRepeater::verify(const uint8_t* key, const uint8_t* signature, const uin
 
 bool NocRepeater::read(File& file, Config& config) {
   auto* bytes = reinterpret_cast<uint8_t*>(&config);
-  if (file.read(bytes, 1) != 1 || (config.version != 1 && config.version != 2)) return false;
-  const size_t size = config.version == 1 ? offsetof(Config, channel) : sizeof(Config);
+  if (file.read(bytes, 1) != 1 || config.version < 1 || config.version > 3) return false;
+  const size_t size = config.version == 1 ? offsetof(Config, channel) :
+                      config.version == 2 ? offsetof(Config, channelHash) : sizeof(Config);
   uint8_t stored[CheckSize], calculated[CheckSize];
   if (file.read(bytes + 1, size - 1) != size - 1 || file.read(stored, sizeof(stored)) != sizeof(stored)) return false;
   mesh::Utils::sha256(calculated, sizeof(calculated), bytes, size);
   if (memcmp(stored, calculated, sizeof(stored)) != 0 ||
       config.publishers > mesh::noc::MaxPublishers || config.groups > mesh::noc::MaxGroups ||
-      !validText(config.channel, sizeof(config.channel), true)) return false;
+      config.channelHash > 1 || !validText(config.channel, sizeof(config.channel), true)) return false;
   const uint8_t zero[mesh::noc::PublicKeySize] = {};
   for (size_t i = 0; i < config.publishers; ++i) {
     if (memcmp(config.keys[i], zero, sizeof(zero)) == 0 || findEntry(config.keys, i, config.keys[i]) != i) return false;
@@ -104,7 +105,7 @@ void NocRepeater::begin(FILESYSTEM* fs, const uint8_t* localKey) {
 }
 
 bool NocRepeater::save(Config& config) {
-  config.version = 2;
+  config.version = 3;
   if (!saveStaged(_fs, ConfigPath, write, &config, written, &config, usable, nullptr)) return false;
   for (size_t i = 0; i < _config.publishers; ++i) {
     if (findEntry(config.keys, config.publishers, _config.keys[i]) == config.publishers) {
@@ -129,7 +130,8 @@ bool NocRepeater::handleSerialCommand(const char* command, char* reply) {
       Serial.println();
     }
     for (size_t i = 0; i < _config.groups; ++i) Serial.println(_config.names[i]);
-    snprintf(reply, CLI_REPLY_MAX, "OK - %u schema handlers", (unsigned)_receiver.handlerCount());
+    snprintf(reply, CLI_REPLY_MAX, "OK - %u schema handlers; channel hash %s",
+             (unsigned)_receiver.handlerCount(), channelHashEnabled() ? "on" : "off");
     return true;
   }
 
@@ -138,6 +140,9 @@ bool NocRepeater::handleSerialCommand(const char* command, char* reply) {
   bool changed = false;
   if (strcmp(sub, "reset") == 0) {
     next = Config{};
+    changed = true;
+  } else if (strcmp(sub, "chanhash on") == 0 || strcmp(sub, "chanhash off") == 0) {
+    next.channelHash = strcmp(sub, "chanhash on") == 0;
     changed = true;
   } else if (strncmp(sub, "trust ", 6) == 0 || strncmp(sub, "untrust ", 8) == 0) {
     const bool add = sub[0] == 't';
@@ -177,10 +182,10 @@ int NocRepeater::appendChannels(const uint8_t* hash, mesh::GroupChannel* channel
   return count;
 }
 
-uint32_t NocRepeater::onGroupData(const mesh::GroupChannel& channel, const uint8_t* data, size_t len, bool checkTransit) {
+uint32_t NocRepeater::onGroupData(const mesh::GroupChannel& channel, const uint8_t* data, size_t len) {
   uint32_t verified = 0;
   if (memcmp(channel.secret, _channel.secret, sizeof(channel.secret)) == 0) {
-    _receiver.receiveGroupData(nullptr, data, len, checkTransit ? &verified : nullptr);
+    _receiver.receiveGroupData(nullptr, data, len, &verified);
   }
   return verified;
 }
