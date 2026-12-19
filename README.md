@@ -22,6 +22,8 @@ by an authenticated admin. No rebuild, no physical access.
 For incident response, the filter can pause transit forwarding for one hour
 and exempt packets authenticated against up to five full public keys.
 See [temporary forwarding pause](FILTER.md#temporary-forwarding-pause).
+The [NOC receiver](docs/noc_receiver.md) applies signed temporary rules and
+can relay trusted NOC updates through a forwarding pause.
 
 Independently of the rules, flood-route adverts can be rate-limited per
 originating node: each node's advert is forwarded at most once per window

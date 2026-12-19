@@ -1,0 +1,148 @@
+#include "FilterTestHelpers.h"
+#include "NocFilterSchema.h"
+#include <ed_25519.h>
+
+using mesh::noc::Result;
+
+namespace {
+constexpr uint32_t Epoch = 1797000000;
+
+class Clock : public mesh::RTCClock {
+public:
+  uint32_t now = Epoch;
+  uint32_t getCurrentTime() override { return now; }
+  void setCurrentTime(uint32_t t) override { now = t; }
+};
+
+struct Signer {
+  uint8_t key[32];
+  uint8_t secret[64];
+  explicit Signer(uint8_t number) {
+    const uint8_t seed[32] = {number};
+    ed25519_create_keypair(key, secret, seed);
+  }
+};
+
+bool verify(const uint8_t* key, const uint8_t* signature, const uint8_t* bytes, size_t length) {
+  return ed25519_verify(signature, bytes, length, key) != 0;
+}
+
+std::vector<uint8_t> all(std::initializer_list<uint8_t> bytes) {
+  std::vector<uint8_t> block{0, static_cast<uint8_t>(bytes.size())};
+  block.insert(block.end(), bytes);
+  return block;
+}
+
+class NocFilterTest : public testing::Test {
+protected:
+  FilterRules filter;
+  Clock clock;
+  NocFilterSchema handler{filter};
+  mesh::noc::Receiver receiver{verify};
+  Signer signer{1}, other{2};
+
+  void SetUp() override {
+    g_mock_millis = 0;
+    handler.begin(clock, Epoch - 7200);
+    ASSERT_TRUE(receiver.addHandler(handler));
+    ASSERT_TRUE(receiver.addPublisher(signer.key));
+    const uint8_t local[32] = {0xA1, 0xB2, 0xC3};
+    receiver.setLocalKey(local);
+  }
+
+  Result send(const std::vector<uint8_t>& target, uint32_t revision = Epoch,
+              uint32_t* verified = nullptr, const Signer* publisher = nullptr, uint8_t schema = 1) {
+    const Signer& key = publisher ? *publisher : signer;
+    std::vector<uint8_t> message{0xB7, 0xFF, uint8_t(revision), uint8_t(revision >> 8),
+                                uint8_t(revision >> 16), uint8_t(revision >> 24), 0, schema, 1};
+    message.insert(message.end(), target.begin(), target.end());
+    uint8_t signature[mesh::noc::SignatureSize];
+    ed25519_sign(signature, message.data(), message.size(), key.key, key.secret);
+    std::vector<uint8_t> plain{0xB7, 0xFF, uint8_t(message.size() - 2 + sizeof(signature))};
+    plain.insert(plain.end(), message.begin() + 2, message.end());
+    plain.insert(plain.end(), signature, signature + sizeof(signature));
+    plain.resize((plain.size() + 15u) & ~size_t(15), 0);
+    return receiver.receiveGroupData(nullptr, plain.data(), plain.size(), verified);
+  }
+
+  uint8_t packet(uint8_t type, uint8_t route = ROUTE_TYPE_FLOOD) {
+    auto pkt = makePacket(route, type);
+    return filter.checkPacket(&pkt, millis(), nullptr, 10);
+  }
+};
+
+TEST_F(NocFilterTest, FixedProfilesAndClearUseLocalFilterOrder) {
+  ASSERT_EQ(send(all({0x12, 0x13})), Result::Applied);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_DROP);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ, ROUTE_TYPE_DIRECT), FILTER_ACT_ALLOW);
+  auto* local = filter.addRule();
+  ASSERT_NE(local, nullptr);
+  local->type_mask = FILTER_TYPE_ADVERT;
+  local->action = FILTER_ACT_FORWARD;
+  EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_FORWARD);
+  filter.clearRules();
+  ASSERT_EQ(send(all({0xE2, 1, 0x13}), Epoch + 1), Result::Applied);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_ALLOW);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);
+}
+
+TEST_F(NocFilterTest, MalformedPartIsAtomicAndReceivableAgain) {
+  EXPECT_EQ(send(all({0x13, 0xE0, 4, 0x31, 1, 1, 0xFF})), Result::Rejected);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_ALLOW);
+  ASSERT_EQ(send(all({0x13})), Result::Applied);
+  EXPECT_EQ(send(all({0x13})), Result::Replay);
+  ASSERT_TRUE(receiver.removePublisher(signer.key));
+  EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_ALLOW);
+}
+
+TEST_F(NocFilterTest, LeaseIsMeasuredFromIssueTimeAndExpiresMonotonically) {
+  EXPECT_EQ(send(all({0x13}), Epoch + 61), Result::Rejected);
+  EXPECT_EQ(send(all({0x13}), Epoch - 3600), Result::Rejected);
+  ASSERT_EQ(send(all({0x13}), Epoch - 3599), Result::Applied);
+  g_mock_millis += 999;
+  EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_DROP);
+  clock.now -= 300;
+  g_mock_millis += 1;
+  EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_ALLOW);
+}
+
+TEST_F(NocFilterTest, TrustedTransitCanPassPauseWithoutApplyingRulesLocally) {
+  const std::vector<uint8_t> anotherNode{3, 1, 0xC3, 0xB2, 0xA1, 0x13};
+  auto control = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_DATA);
+  auto chat = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  ASSERT_TRUE(filter.setForwardingPaused(true, millis()));
+  uint32_t verified = 0;
+  EXPECT_EQ(send(anotherNode, Epoch, &verified, &other), Result::Untrusted);
+  EXPECT_EQ(verified, 0u);
+  EXPECT_FALSE(filter.allowsForwardingDuringPause(&control, millis()));
+  EXPECT_EQ(send(anotherNode, Epoch, &verified), Result::NoTarget);
+  ASSERT_EQ(verified, Epoch);
+  ASSERT_GT(mesh::noc::leaseSeconds(verified, Epoch, Epoch - 7200), 0u);
+  filter.allowAuthenticatedManagementForward(&control);
+  EXPECT_TRUE(filter.allowsForwardingDuringPause(&control, millis()));
+  EXPECT_FALSE(filter.allowsForwardingDuringPause(&chat, millis()));
+  EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_ALLOW);
+  filter.clearAuthenticatedForwardingSource();
+  EXPECT_FALSE(filter.allowsForwardingDuringPause(&control, millis()));
+  EXPECT_EQ(send(all({0x13}), Epoch, &verified, nullptr, 2), Result::Unsupported);
+  EXPECT_EQ(verified, Epoch);
+  EXPECT_EQ(mesh::noc::leaseSeconds(verified, Epoch + 3600, Epoch - 7200), 0u);
+}
+
+TEST_F(NocFilterTest, DocumentedChannelAndNameRuleUsesTheDecryptedChannel) {
+  auto* entry = filter.addChannel("#local", nullptr);
+  ASSERT_NE(entry, nullptr);
+  const auto channel = channelFromStore(filter, filter.indexOfChannel("#local"));
+  const std::vector<uint8_t> block{0, 16, 0xE0, 14, 0x30, 1, 1, 1, 2, 8,
+                                   '^', 'B', 'o', 't', 'N', 'a', 'm', 'e'};
+  ASSERT_EQ(send(block), Result::Applied);
+  auto packet = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  auto text = makeGroupText("BotName", "notice");
+  EXPECT_EQ(filter.checkContent(&packet, PAYLOAD_TYPE_GRP_TXT, channel, text.data, text.len, nullptr),
+            FILTER_ACT_DROP);
+  mesh::GroupChannel wrong{};
+  EXPECT_EQ(filter.checkContent(&packet, PAYLOAD_TYPE_GRP_TXT, wrong, text.data, text.len, nullptr),
+            FILTER_ACT_ALLOW);
+}
+}  // namespace

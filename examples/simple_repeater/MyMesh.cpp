@@ -1,4 +1,7 @@
 #include "MyMesh.h"
+#if WITH_NOC_RECEIVER
+#include "BuildEpoch.h"
+#endif
 #include <helpers/PowerProfile.h>
 #include <algorithm>
 #include <helpers/sensors/LPPDataHelpers.h>
@@ -642,13 +645,30 @@ int MyMesh::searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel channel
   // merge: the filter's store, the fleet channel and the bot channel. A key
   // already offered by an earlier source is skipped, so a shared PSK costs no
   // extra candidate slot; any matching key decrypts.
-  int n = filter.searchChannelsByHash(hash, channels, max_matches);
+  int n = 0;
+#if WITH_NOC_RECEIVER
+  // Check the control channel first while paused, even with other candidate keys.
+  if (filter.forwardingPauseSeconds(millis())) n = _noc.appendChannels(hash, channels, max_matches, n);
+#endif
+  n += filter.searchChannelsByHash(hash, channels + n, max_matches - n);
   if (n < max_matches) n += fleet.appendChannelByHash(hash, channels, max_matches, n);
   if (n < max_matches) n += bot.appendChannelByHash(hash, channels, max_matches, n);
+#if WITH_NOC_RECEIVER
+  n = _noc.appendChannels(hash, channels, max_matches, n);
+#endif
   return n;
 }
 
 void MyMesh::onGroupDataRecv(mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel, uint8_t* data, size_t len) {
+#if WITH_NOC_RECEIVER
+  if (type == PAYLOAD_TYPE_GRP_DATA && packet->isRouteFlood()) {
+    const bool paused = filter.forwardingPauseSeconds(millis()) != 0;
+    const uint32_t verified = _noc.onGroupData(channel, data, len, paused);
+    if (verified && mesh::noc::leaseSeconds(verified, getRTCClock()->getCurrentTime(), _nocBuildEpoch)) {
+      filter.allowAuthenticatedManagementForward(packet);
+    }
+  }
+#endif
   // The fleet hook sits ABOVE the battery gate's early return, deliberately:
   // fleet management must work when the battery is low — a node in trouble is
   // exactly the node you need to reach. Scripts enqueue and run while
@@ -1426,6 +1446,12 @@ void MyMesh::begin(FILESYSTEM *fs) {
   // Unified store: loads /fork_cfg, or imports the legacy per-feature
   // files once and writes the unified file (see ForkConfig.h).
   fork.begin(fs);
+#if WITH_NOC_RECEIVER
+  _nocBuildEpoch = meshclock::buildEpoch();
+  _nocFilters.begin(*getRTCClock(), _nocBuildEpoch);
+  _noc.addHandler(_nocFilters);
+  _noc.begin(fs, self_id.pub_key);
+#endif
   ota.begin(fs, &battGate, &board, FIRMWARE_VERSION, getRNG());
   ota.setSender(otaSend, this);
   wifiOps.begin(&ota);

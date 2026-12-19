@@ -646,9 +646,10 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
   int32_t rssi = rssi_dbm;
   const bool rssi_known = resolveRssi(pkt, rssi);
   uint8_t action = FILTER_ACT_ALLOW;
-  for (int i = 0; i < num_rules; i++) {
-    FilterRule* r = &rules[i];
-    if (!r->enabled || ruleIsDeferred(r)) continue;   // deferred rules decide on decrypted content
+  const int count = num_rules + (rule_overlay ? rule_overlay->ruleCount(now) : 0);
+  for (int i = 0; i < count; i++) {
+    FilterRule* r = i < num_rules ? &rules[i] : rule_overlay->ruleAt(i - num_rules);
+    if (!r || !r->enabled || ruleIsDeferred(r)) continue;   // deferred rules decide on decrypted content
     if (!ruleMatchesPacket(r, pkt, payload_type, region, rssi, rssi_known)) continue;
     if (decideMatch(r, pkt_hash, now, est_air_ms, action)) break;   // first match wins
   }
@@ -694,7 +695,10 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   // An empty store can match nothing, so a fresh node does no content work at
   // all unless the spam scorer is active: no parse, no stack buffers, no packet
   // hash for the stash.
-  if (num_rules == 0 && spam.getMode() == SpamScorer::MODE_OFF) return FILTER_ACT_ALLOW;
+  if (!num_rules && !rule_overlay && spam.getMode() == SpamScorer::MODE_OFF) return FILTER_ACT_ALLOW;
+  const uint64_t now = uptimeMillis(millis());
+  const int count = num_rules + (rule_overlay ? rule_overlay->ruleCount(now) : 0);
+  if (!count && spam.getMode() == SpamScorer::MODE_OFF) return FILTER_ACT_ALLOW;
 
   // single pass over the WHOLE rule list in listed order: packet-level
   // predicates and content predicates alike — every predicate is computable
@@ -708,19 +712,16 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   uint8_t verdict = FILTER_ACT_ALLOW;
   bool rule_decided = false;
   PacketHashCache pkt_hash(pkt);
-  // one clock reading for the whole scan, folded into the same 64-bit
-  // accumulator checkPacket() reads: a raw millis() reading would compare as a
-  // 32-bit wrap and hand out a fresh throttle pass milliseconds after the last
-  // one, and both phases stamp the same rule's rate state
-  const uint64_t now = uptimeMillis(millis());
   int32_t rssi = rssi_dbm;
   const bool rssi_known = resolveRssi(pkt, rssi);
-  for (int i = 0; i < num_rules; i++) {
-    FilterRule* r = &rules[i];
-    if (!r->enabled) continue;
+  for (int i = 0; i < count; i++) {
+    const bool local = i < num_rules;
+    FilterRule* r = local ? &rules[i] : rule_overlay->ruleAt(i - num_rules);
+    if (!r || !r->enabled) continue;
     if (!ruleMatchesPacket(r, pkt, type, region, rssi, rssi_known)) continue;
     uint8_t cp = contentPredicates(r);
-    if ((cp & FILTER_CONTENT_CHAN) && !channelMatchesStore(r, channel)) continue;
+    if ((cp & FILTER_CONTENT_CHAN) &&
+        !(local ? channelMatchesStore(r, channel) : rule_overlay->matchesChannel(r->chan_mask, channel))) continue;
     if ((cp & FILTER_CONTENT_SENDER) && (!parsed || !has_sender || !regexMatches(r->sender, sender))) continue;
     if ((cp & FILTER_CONTENT_TEXT) && (!parsed || !has_text || !regexMatches(r->text, text))) continue;
     if (decideMatch(r, pkt_hash, now, est_air_ms, verdict)) {   // first match wins

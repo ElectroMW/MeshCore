@@ -235,9 +235,20 @@ class ForkWriter;
 
 constexpr uint8_t FILTER_FORWARDING_KEYS = 5;
 
+class FilterRuleOverlay {
+public:
+  virtual int ruleCount(uint64_t now) = 0;
+  virtual FilterRule* ruleAt(int index) = 0;
+  virtual bool matchesChannel(uint32_t mask, const mesh::GroupChannel& channel) = 0;
+
+protected:
+  ~FilterRuleOverlay() = default;
+};
+
 class FilterRules {
   FilterRule rules[FILTER_MAX_RULES];
   int num_rules;
+  FilterRuleOverlay* rule_overlay = nullptr;
   FilterChannel channels[FILTER_MAX_CHANNELS];
   int num_channels;
   AdvertRateLimiter limiter;   // per-node advert repeat window
@@ -310,6 +321,9 @@ public:
   bool allowsForwardingDuringPause(const mesh::Packet* packet, uint32_t now_millis);
   // Call only after authenticating the packet to this exact public key.
   void recordAuthenticatedForwardingSource(const mesh::Packet* packet, const uint8_t* public_key);
+  // Call only for a separately verified, locally trusted management packet.
+  void allowAuthenticatedManagementForward(const mesh::Packet* packet) { verified_forwarding_packet = packet; }
+  void setRuleOverlay(FilterRuleOverlay& overlay) { rule_overlay = &overlay; }
   void clearAuthenticatedForwardingSource() { verified_forwarding_packet = nullptr; }
   uint8_t forwardingKeyCount() const { return forwarding_key_count; }
   const uint8_t* forwardingKey(uint8_t index) const {
