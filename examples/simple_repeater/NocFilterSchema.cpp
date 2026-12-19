@@ -8,7 +8,9 @@ constexpr uint8_t ExtendedDrop = 0xE0;
 constexpr uint8_t SpamControl = 0xE1;
 constexpr uint8_t Keep = 0xFF;
 constexpr uint8_t ClearRule = 0xE2;
-constexpr const char* ChannelAliases[] = {"#local", "#weather", "#test", "#wardriving"};
+constexpr const char* ChannelAliases[] = {
+  "Public", "#test", "#wardriving", "#ping", "#bot", "#testing", "#weather"
+};
 constexpr size_t AliasCount = sizeof(ChannelAliases) / sizeof(ChannelAliases[0]);
 
 bool fixedRule(uint8_t id) { return id == FloodRequests || id == FloodAdverts; }
