@@ -26,8 +26,9 @@ def merge_bin_action(source, target, env):
             "merge_bin",
             "-o",
             merged_bin,
-            "--flash_mode",
-            board_config.get("build.flash_mode", "dio"),
+            # Keep the bootloader mode chosen by PlatformIO. For example,
+            # an ESP32-S3 with QIO flash can boot initially in DIO mode.
+            "--flash_mode", "keep",
             "--flash_freq",
             "${__get_board_f_flash(__env__)}",
             "--flash_size",
