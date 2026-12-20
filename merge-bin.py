@@ -35,7 +35,7 @@ def merge_bin_action(source, target, env):
             *flash_images,
         ]
     )
-    env.Execute(merge_cmd)
+    return env.Execute(merge_cmd)
 
 
 env.AddCustomTarget(
