@@ -20,6 +20,9 @@ jobs:
       - name: Setup Build Environment
         uses: ./.github/actions/setup-build-environment
 
+      - name: Test build warning comparison
+        run: python -m unittest discover -s scripts/tests -p test_check_bbn_build.py
+
       - name: Run Unit Tests
         run: >-
           pio test
@@ -36,7 +39,7 @@ jobs:
       - name: Upload Test Results
         # Upload test results even if the test step failed.
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-results
           path: .pio/build/native/

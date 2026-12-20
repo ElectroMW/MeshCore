@@ -40,6 +40,9 @@ jobs:
           - {target: PicoW_repeater, artifact: uf2}
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Build Environment
         uses: ./.github/actions/setup-build-environment
@@ -61,11 +64,15 @@ jobs:
         env:
           PIO_TARGET: ${{ matrix.target }}
           ARTIFACT_TYPE: ${{ matrix.artifact }}
-        run: python scripts/check-bbn-build.py firmware-build.log ".pio/build/$PIO_TARGET" "$ARTIFACT_TYPE"
+        run: >-
+          python scripts/check-bbn-build.py firmware-build.log
+          ".pio/build/$PIO_TARGET" "$ARTIFACT_TYPE" --compare-upstream "$PIO_TARGET"
 
       - name: Upload build log
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: log-${{ matrix.target }}
-          path: firmware-build.log
+          path: |
+            firmware-build.log
+            upstream-build-logs/*.log
