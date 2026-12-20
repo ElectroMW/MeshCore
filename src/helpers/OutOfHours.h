@@ -1,8 +1,8 @@
 #pragma once
 
 #include <stdint.h>
+#include <Stream.h>
 
-class Stream;
 namespace mesh { class RNG; }
 
 struct OutOfHours {
