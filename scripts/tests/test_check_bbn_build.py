@@ -68,8 +68,13 @@ class DiagnosticComparisonTest(unittest.TestCase):
                     self.assertEqual(check.main(), 1)
                 self.assertIn("Also in vanilla", report.getvalue())
 
-    def test_known_dependency_notice_is_skipped(self):
-        self.assertEqual(self.parse(check.KNOWN_DIAGNOSTIC + "\n"), [])
+    def test_known_dependency_notices_are_skipped(self):
+        log = "\n".join(sorted(check.KNOWN_PACKAGE_NOTICES))
+        self.assertEqual(self.parse(log), [])
+
+    def test_other_directory_cleanup_warnings_are_retained(self):
+        log = "warning: unable to rmdir 'libraries/Other': Directory not empty"
+        self.assertEqual([line for _, _, line in self.parse(log)], [log])
 
 
 if __name__ == "__main__":

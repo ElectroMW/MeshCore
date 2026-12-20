@@ -16,8 +16,14 @@ DIAGNOSTIC = re.compile(r"\b(warning|error)[!:]", re.IGNORECASE)
 SOURCE_LOCATION = re.compile(r":\d+(?::\d+)?:\s*$")
 VANILLA_URL = "https://github.com/meshcore-dev/MeshCore.git"
 VANILLA_REF = "refs/heads/dev"
-# Git warns about the annotated CustomLFS tag before checking out its commit.
-KNOWN_DIAGNOSTIC = "warning: refs/tags/0.2.3 d5fd016adfefbc2572181190a5ece688d751ffe3 is not a commit!"
+KNOWN_PACKAGE_NOTICES = {
+    # Git resolves the annotated CustomLFS tag to its commit.
+    "warning: refs/tags/0.2.3 d5fd016adfefbc2572181190a5ece688d751ffe3 is not a commit!",
+    # A fresh Arduino-Pico checkout leaves these dependency directories in place.
+    "warning: unable to rmdir 'libraries/iLabs_Hearth': Directory not empty",
+    "warning: unable to rmdir 'libraries/iLabs_ESP-NOW': Directory not empty",
+    "warning: unable to rmdir 'libraries/PicoCamera': Directory not empty",
+}
 
 
 ARTIFACTS = {
@@ -46,7 +52,7 @@ def check_artifact(build_dir, artifact_type):
 def diagnostics(log, root):
     for line in log.read_text(errors="replace").splitlines():
         match = DIAGNOSTIC.search(line)
-        if not match or line.strip() == KNOWN_DIAGNOSTIC:
+        if not match or line.strip() in KNOWN_PACKAGE_NOTICES:
             continue
         source = SOURCE_LOCATION.sub("", line[:match.start()].strip())
         message = line[match.end():].strip()
