@@ -1,0 +1,71 @@
+name: BBN Brew Build Checks
+
+on:
+  push:
+    branches: [bbn-brew]
+  pull_request:
+    branches: [bbn-brew]
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    uses: ./.github/workflows/run-unit-tests.yml
+
+  firmware:
+    name: Build ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: Heltec_v3_repeater, artifact: merged}
+          - {target: Heltec_v3_room_server, artifact: merged}
+          - {target: heltec_v4_repeater, artifact: merged}
+          - {target: heltec_v4_companion_radio_ble, artifact: merged}
+          - {target: heltec_v4_r8_repeater, artifact: merged}
+          - {target: Tbeam_SX1276_repeater, artifact: merged}
+          - {target: RAK_4631_repeater, artifact: dfu}
+          - {target: RAK_4631_companion_radio_ble, artifact: dfu}
+          - {target: RAK_4631_room_server, artifact: dfu}
+          - {target: Xiao_nrf52_repeater, artifact: dfu}
+          - {target: Xiao_nrf52_companion_radio_ble, artifact: dfu}
+          - {target: SenseCap_Solar_repeater, artifact: dfu}
+          - {target: ikoka_nano_nrf_e22p_30dbm_repeater, artifact: dfu}
+          - {target: wio_wm1110_repeater, artifact: hex}
+          - {target: Xiao_rp2040_repeater, artifact: uf2}
+          - {target: PicoW_repeater, artifact: uf2}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup Build Environment
+        uses: ./.github/actions/setup-build-environment
+
+      - name: Compile and package
+        shell: bash
+        env:
+          PIO_TARGET: ${{ matrix.target }}
+          ARTIFACT_TYPE: ${{ matrix.artifact }}
+        run: |
+          args=(run -e "$PIO_TARGET" -j 2)
+          if [[ "$ARTIFACT_TYPE" == merged ]]; then
+            args+=(-t mergebin)
+          fi
+          pio "${args[@]}" 2>&1 | tee firmware-build.log
+
+      - name: Check diagnostics and artifacts
+        if: ${{ !cancelled() }}
+        env:
+          PIO_TARGET: ${{ matrix.target }}
+          ARTIFACT_TYPE: ${{ matrix.artifact }}
+        run: python scripts/check-bbn-build.py firmware-build.log ".pio/build/$PIO_TARGET" "$ARTIFACT_TYPE"
+
+      - name: Upload build log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-${{ matrix.target }}
+          path: firmware-build.log

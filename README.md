@@ -16,6 +16,18 @@ Run `ver` to see both firmware versions. For example,
 MeshCore v1.19.0. Each new feature integrated into `bbn-brew` bumps the
 minor version and resets the patch in [BbnBrewVersion.h](./src/helpers/BbnBrewVersion.h).
 
+## Pre-release checks
+
+The BBN Brew build check runs on branch updates, pull requests, and before
+the firmware release workflow builds its assets. It runs the native tests
+and builds representative repeater, companion and room-server firmware
+for ESP32, nRF52 and RP2040 boards. It checks the flash artifacts and fails
+on compiler or packaging diagnostics, with the known CustomLFS annotated-tag
+notice exempted. Each matrix job keeps its full build log.
+
+Check the **BBN Brew Build Checks** run for the exact release candidate
+before tagging. Hardware boot and flashing tests remain separate.
+
 ## What this fork adds
 
 ### 📡 Packet filter

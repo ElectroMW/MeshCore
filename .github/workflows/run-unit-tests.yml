@@ -6,6 +6,7 @@ on:
       - main
       - master
   pull_request:
+  workflow_call:
   workflow_dispatch:
 
 jobs:
@@ -25,7 +26,7 @@ jobs:
           -e native -e native_kiss_modem
           -e native_region_scope -e native_packet_filter
           -e native_spam_scorer -e native_qos_shadow -e native_request_scorer
-          -e native_mesh_clock -vv
+          -e native_mesh_clock -e native_sys_stats -vv
 
       - name: Check region scope for memory and undefined behavior errors
         env:

@@ -12,7 +12,11 @@ on:
 
 jobs:
 
+  bbn-brew-checks:
+    uses: ./.github/workflows/bbn-brew-build-checks.yml
+
   generate-build-matrix:
+    needs: bbn-brew-checks
     runs-on: ubuntu-latest
     outputs:
       targets: ${{ steps.get-build-targets.outputs.targets }}
