@@ -19,7 +19,7 @@ def create_uf2_action(source, target, env):
             '-o', uf2_file,
         ]
     )
-    env.Execute(uf2_cmd)
+    return env.Execute(uf2_cmd)
 
 env.AddCustomTarget(
     name="create_uf2",
