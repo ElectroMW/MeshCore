@@ -59,14 +59,14 @@ jobs:
           fi
           pio "${args[@]}" 2>&1 | tee firmware-build.log
 
-      - name: Check diagnostics and artifacts
+      - name: Compare with vanilla MeshCore and check artifacts
         if: ${{ !cancelled() }}
         env:
           PIO_TARGET: ${{ matrix.target }}
           ARTIFACT_TYPE: ${{ matrix.artifact }}
         run: >-
           python scripts/check-bbn-build.py firmware-build.log
-          ".pio/build/$PIO_TARGET" "$ARTIFACT_TYPE" --compare-upstream "$PIO_TARGET"
+          ".pio/build/$PIO_TARGET" "$ARTIFACT_TYPE" --compare-vanilla "$PIO_TARGET"
 
       - name: Upload build log
         if: ${{ !cancelled() }}
@@ -75,4 +75,4 @@ jobs:
           name: log-${{ matrix.target }}
           path: |
             firmware-build.log
-            upstream-build-logs/*.log
+            vanilla-build.log

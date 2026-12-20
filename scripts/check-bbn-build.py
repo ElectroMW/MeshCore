@@ -14,10 +14,8 @@ from pathlib import Path
 
 DIAGNOSTIC = re.compile(r"\b(warning|error)[!:]", re.IGNORECASE)
 SOURCE_LOCATION = re.compile(r":\d+(?::\d+)?:\s*$")
-UPSTREAMS = (
-    ("MeshCore", "https://github.com/meshcore-dev/MeshCore.git", "refs/heads/dev"),
-    ("Spam9b", "https://github.com/dale-ruane/MeshCore.git", "refs/heads/spam9b-full-build"),
-)
+VANILLA_URL = "https://github.com/meshcore-dev/MeshCore.git"
+VANILLA_REF = "refs/heads/dev"
 # Git warns about the annotated CustomLFS tag before checking out its commit.
 KNOWN_DIAGNOSTIC = "warning: refs/tags/0.2.3 d5fd016adfefbc2572181190a5ece688d751ffe3 is not a commit!"
 
@@ -60,55 +58,47 @@ def git_output(*args):
     return subprocess.check_output(["git", *args], text=True).strip()
 
 
-def upstream_builds(target, artifact, logs):
+def vanilla_build(target, artifact, log):
     command = ["pio", "run", "-e", target, "-j", "2"]
     if artifact == "merged":
         command.extend(["-t", "mergebin"])
-    logs.mkdir(exist_ok=True)
-    warnings = {}
     with tempfile.TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP")) as temp:
-        for name, url, ref in UPSTREAMS:
-            path = Path(temp) / name
-            log = logs / f"{name}.log"
-            with log.open("w") as output:
-                try:
-                    subprocess.run(["git", "fetch", "--no-tags", url, ref], check=True,
-                                   stdout=output, stderr=subprocess.STDOUT)
-                    revision = git_output("merge-base", "HEAD", "FETCH_HEAD")
-                    print(f"{name} comparison at {revision}", file=output, flush=True)
-                    subprocess.run(["git", "worktree", "add", "--detach", str(path), revision],
-                                   check=True, stdout=output, stderr=subprocess.STDOUT)
-                except (OSError, subprocess.CalledProcessError) as exc:
-                    print(f"{name} comparison unavailable: {exc}", file=output)
-                    print(f"{name} comparison unavailable. See {log}.")
-                    continue
-                try:
-                    env = os.environ.copy()
-                    for variable in ("PLATFORMIO_BUILD_DIR", "PLATFORMIO_LIBDEPS_DIR"):
-                        env.pop(variable, None)
-                    result = subprocess.run(command, cwd=path, env=env, stdout=output,
-                                            stderr=subprocess.STDOUT, check=False)
-                finally:
-                    subprocess.run(["git", "worktree", "remove", "--force", str(path)], check=True,
-                                   stdout=output, stderr=subprocess.STDOUT)
+        path = Path(temp) / "vanilla"
+        with log.open("w") as output:
+            try:
+                subprocess.run(["git", "fetch", "--no-tags", VANILLA_URL, VANILLA_REF],
+                               check=True, stdout=output, stderr=subprocess.STDOUT)
+                revision = git_output("merge-base", "HEAD", "FETCH_HEAD")
+                print(f"Vanilla MeshCore comparison at {revision}", file=output, flush=True)
+                subprocess.run(["git", "worktree", "add", "--detach", str(path), revision],
+                               check=True, stdout=output, stderr=subprocess.STDOUT)
+            except (OSError, subprocess.CalledProcessError) as exc:
+                print(f"Vanilla comparison unavailable: {exc}", file=output)
+                print(f"Vanilla comparison unavailable. See {log}.")
+                return [], False
+            try:
+                env = os.environ.copy()
+                for variable in ("PLATFORMIO_BUILD_DIR", "PLATFORMIO_LIBDEPS_DIR"):
+                    env.pop(variable, None)
+                result = subprocess.run(command, cwd=path, env=env, stdout=output,
+                                        stderr=subprocess.STDOUT, check=False)
+            finally:
+                subprocess.run(["git", "worktree", "remove", "--force", str(path)], check=True,
+                               stdout=output, stderr=subprocess.STDOUT)
 
-            if result.returncode:
-                print(f"{name} comparison at {revision[:12]} did not build. See {log}.")
-                continue
-            print(f"{name} comparison at {revision[:12]} passed. See {log}.")
-            warnings[name] = Counter(key for level, key, _ in diagnostics(log, path)
-                                     if level == "warning")
-    return warnings
+        passed = result.returncode == 0
+        status = "passed" if passed else f"failed with exit code {result.returncode}"
+        print(f"Vanilla MeshCore at {revision[:12]} {status}. See {log}.")
+        return list(diagnostics(log, path)), passed
 
 
-def classify(entries, upstreams):
-    seen = Counter()
+def classify(entries, reference):
+    remaining = Counter((level, key) for level, key, _ in reference)
     for level, key, line in entries:
-        sources = []
-        if level == "warning":
-            seen[key] += 1
-            sources = [name for name, counts in upstreams.items() if seen[key] <= counts[key]]
-        yield sources, line
+        shared = remaining[level, key] > 0
+        if shared:
+            remaining[level, key] -= 1
+        yield level, shared, line
 
 
 def report_failure(message):
@@ -123,7 +113,7 @@ def main():
     parser.add_argument("log", type=Path)
     parser.add_argument("build_dir", type=Path)
     parser.add_argument("artifact", choices=ARTIFACTS)
-    parser.add_argument("--compare-upstream", metavar="TARGET")
+    parser.add_argument("--compare-vanilla", metavar="TARGET")
     args = parser.parse_args()
 
     entries = list(diagnostics(args.log, Path.cwd()))
@@ -134,21 +124,26 @@ def main():
         report_failure(f"Artifact check failed: {exc}")
         artifact_failed = True
 
-    upstreams = {}
-    if args.compare_upstream and (entries or artifact_failed):
-        upstreams = upstream_builds(args.compare_upstream, args.artifact,
-                                    args.log.parent / "upstream-build-logs")
+    vanilla, vanilla_passed = [], False
+    if args.compare_vanilla:
+        vanilla, vanilla_passed = vanilla_build(args.compare_vanilla, args.artifact,
+                                                args.log.with_name("vanilla-build.log"))
+        print(f"Diagnostics recorded: {len(entries)} in BBN, {len(vanilla)} in vanilla.")
+        for _, shared, line in classify(vanilla, entries):
+            if not shared:
+                print(f"Vanilla only: {line}")
 
     failures = 0
-    for sources, line in classify(entries, upstreams):
-        if sources:
-            print(f"Inherited from {', '.join(sources)}: {line}")
+    for level, shared, line in classify(entries, vanilla):
+        if shared and level == "warning" and vanilla_passed:
+            print(f"Also in vanilla: {line}")
+            continue
+        failures += 1
+        label = "Also in vanilla" if shared else "BBN"
+        if failures <= 10:
+            report_failure(f"{label}: {line}")
         else:
-            failures += 1
-            if failures <= 10:
-                report_failure(line)
-            else:
-                print(line)
+            print(f"{label}: {line}")
     return int(artifact_failed or bool(failures))
 
 

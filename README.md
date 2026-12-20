@@ -21,13 +21,13 @@ minor version and resets the patch in [BbnBrewVersion.h](./src/helpers/BbnBrewVe
 The BBN Brew build check runs on branch updates, pull requests, and before
 the firmware release workflow builds its assets. It runs the native tests
 and builds representative repeater, companion and room-server firmware
-for ESP32, nRF52 and RP2040 boards. If a build reports a warning or error,
-or its flash artifact fails validation, the check tries the same target
-at the MeshCore and Dale Spam9b revisions already in the candidate's history.
-Warnings reproduced by a successful upstream build are labelled and reported.
-New warnings, build failures, and bad artifacts block the release. A target
-that upstream does not build has no warning baseline from that upstream.
-Each matrix job keeps the build logs and the comparison revisions.
+for ESP32, nRF52 and RP2040 boards. It builds each target again from the
+stock MeshCore revision in the candidate's history. The log comparison
+reports warnings and errors shared by both builds and those seen in only
+one. A warning shared with a successful stock build does not block release.
+BBN build errors, new warnings and bad flash artifacts still block release.
+A missing or failed stock build cannot clear BBN warnings. The workflow
+keeps both logs and records the stock commit used.
 
 Check the **BBN Brew Build Checks** run for the exact release candidate
 before tagging. Hardware boot and flashing tests remain separate.
