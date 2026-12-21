@@ -2,9 +2,7 @@
 #include <Mesh.h>
 
 #include "MyMesh.h"
-#if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
-#include "NrfOtaLayout.h"
-#endif
+#include "ResetGuard.h"
 
 #ifdef ETHERNET_ENABLED
   #define ETHERNET_CLI_BANNER "MeshCore Repeater CLI"
@@ -36,6 +34,10 @@ static unsigned long userBtnDownAt = 0;
 void setup() {
   Serial.begin(115200);
   delay(1000);
+
+  // Before board.begin(): the boot cause is read from a register the board's
+  // power-management init clears. Also starts the nRF52 watchdog.
+  resetGuardBoot();
 
   board.begin();
 
@@ -139,12 +141,9 @@ void setup() {
 }
 
 void loop() {
-#if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
-  // Stage0 starts the watchdog for a job or trial boot; it stays running after
-  // the jump and survives a soft reset. A cold boot with no OTA work has none,
-  // so this is a no-op there.
-  nrf_ota::wdtFeed();
-#endif
+  // Every pass feeds the watchdog (ResetGuard.h); a loop that stops coming
+  // back here is reset.
+  resetGuardFeed();
   // Handle Serial CLI
   int len = strlen(command);
   // `command` must stay NUL-terminated within its bounds. If it ever isn't,

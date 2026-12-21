@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include "CommonCLI.h"
+#include "AtomicFile.h"
 #include "PowerProfile.h"
 #include "TxtDataHelpers.h"
 #include "AdvertDataHelpers.h"
@@ -28,7 +29,29 @@ static bool isValidName(const char *n) {
   return true;
 }
 
+// prefs.json is replaced through a temporary file on the platforms the fork's
+// repeaters run on (AtomicFile.h): the plain save removes or truncates the
+// file first, so a reset or a full filesystem mid-save lost every pref,
+// the admin password included.
+#if defined(NRF52_PLATFORM) || defined(ESP32)
+  #define PREFS_ATOMIC_SAVE 1
+  #define PREFS_TMP_FILE "/prefs.tmp"
+  static File prefsOpenRead(FILESYSTEM* fs, const char* path) { return fs->open(path); }
+  static File prefsOpenWrite(FILESYSTEM* fs, const char* path) {
+  #if defined(NRF52_PLATFORM)
+    return fs->open(path, FILE_O_WRITE);
+  #else
+    return fs->open(path, "w", true);
+  #endif
+  }
+#endif
+
 void CommonCLI::loadPrefs(FILESYSTEM* fs) {
+#ifdef PREFS_ATOMIC_SAVE
+  // finish or discard a save that a reset interrupted
+  atomicJsonRecover(fs, "/prefs.json", PREFS_TMP_FILE,
+                    [fs](const char* path) { return prefsOpenRead(fs, path); });
+#endif
   if (fs->exists("/prefs.json")) {
 #if defined(RP2040_PLATFORM)
     File file = fs->open("/prefs.json", "r");
@@ -143,6 +166,12 @@ void CommonCLI::loadPrefsInt(FILESYSTEM* fs, const char* filename) {  // Legacy 
 }
 
 bool CommonCLI::savePrefs(FILESYSTEM* fs) {
+#ifdef PREFS_ATOMIC_SAVE
+  return atomicJsonSave(fs, "/prefs.json", PREFS_TMP_FILE,
+                        [fs](const char* path) { return prefsOpenRead(fs, path); },
+                        [fs](const char* path) { return prefsOpenWrite(fs, path); },
+                        [this](File& file) { return _prefs->saveSerial(file); });
+#else
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   fs->remove("/prefs.json");
   File file = fs->open("/prefs.json", FILE_O_WRITE);
@@ -157,6 +186,7 @@ bool CommonCLI::savePrefs(FILESYSTEM* fs) {
     return success;
   }
   return false;
+#endif
 }
 
 #define MIN_LOCAL_ADVERT_INTERVAL   60

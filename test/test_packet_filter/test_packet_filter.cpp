@@ -5261,6 +5261,84 @@ TEST_F(FilterTest, MoveChangesVerdicts) {
   EXPECT_EQ(contentCheck(filter, pkt, "#foo", "Alice", "hi"), FILTER_ACT_DROP);
 }
 
+// ---- storage probe (audit A-03) --------------------------------------------
+// On nRF52 a long rule list does not fit the filesystem three times over, and
+// the CLI used to answer OK for a rule that every save then failed to write.
+
+namespace {
+struct FakeStorage {
+  uint32_t limit = UINT32_MAX;   // largest config that "fits"
+  uint32_t last_bytes = 0;
+  std::string last_file;
+  static bool fits(void* ctx, const char* file, uint32_t bytes) {
+    auto* s = (FakeStorage*)ctx;
+    s->last_bytes = bytes;
+    s->last_file = file;
+    return bytes <= s->limit;
+  }
+};
+const char* const kStorageFull =
+    "Err - storage full: not added, it could not be saved. Delete rules or channels first";
+uint32_t cfgBytes(int rules, int chans) {
+  return 7 + (uint32_t)rules * FILTER_RULE_V7_BYTES + (uint32_t)chans * FILTER_CHAN_PERSIST_BYTES;
+}
+}  // namespace
+
+TEST(FilterStorageProbe, NoProbeNeverRefuses) {
+  FilterRules filter;
+  EXPECT_TRUE(filter.configFitsStorage());
+  EXPECT_EQ(cli(filter, "add type=advert"), "OK - rule 0 added");
+}
+
+TEST(FilterStorageProbe, ProbeSeesTheSizeTheSaveWrites) {
+  NativeFS fs;
+  FilterRules filter;
+  FakeStorage store;
+  filter.setStorageProbe(FakeStorage::fits, &store);
+  ASSERT_EQ(cli(filter, "chan add #a").substr(0, 3), "OK ");
+  ASSERT_EQ(cli(filter, "add type=advert"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add chan=#a"), "OK - rule 1 added");
+  EXPECT_EQ(store.last_file, "/filter_cfg");
+  filter.save(&fs);
+  ASSERT_TRUE(fs.exists("/filter_cfg"));
+  EXPECT_EQ(store.last_bytes, (uint32_t)fs.files["/filter_cfg"].size());
+  EXPECT_EQ(store.last_bytes, cfgBytes(2, 1));
+}
+
+TEST(FilterStorageProbe, RuleThatWouldNotSaveIsRefusedAndRolledBack) {
+  FilterRules filter;
+  FakeStorage store;
+  store.limit = cfgBytes(1, 0);
+  filter.setStorageProbe(FakeStorage::fits, &store);
+  ASSERT_EQ(cli(filter, "add type=advert"), "OK - rule 0 added");
+  EXPECT_EQ(cli(filter, "add type=txt"), kStorageFull);
+  EXPECT_EQ(filter.getNumRules(), 1);
+  // a rule that auto-provisions a channel takes the channel back out too
+  EXPECT_EQ(cli(filter, "add chan=#new"), kStorageFull);
+  EXPECT_EQ(filter.getNumRules(), 1);
+  EXPECT_EQ(filter.getNumChannels(), 0);
+  EXPECT_EQ(filter.findChannel("#new"), nullptr);
+  // room made: the same rule is accepted
+  ASSERT_EQ(cli(filter, "del 0").substr(0, 3), "OK ");
+  EXPECT_EQ(cli(filter, "add type=txt"), "OK - rule 0 added");
+}
+
+TEST(FilterStorageProbe, ChannelThatWouldNotSaveIsRefused) {
+  FilterRules filter;
+  FakeStorage store;
+  store.limit = cfgBytes(0, 1);
+  filter.setStorageProbe(FakeStorage::fits, &store);
+  ASSERT_EQ(cli(filter, "chan add #a").substr(0, 3), "OK ");
+  EXPECT_EQ(cli(filter, "chan add #b"), kStorageFull);
+  EXPECT_EQ(filter.getNumChannels(), 1);
+  EXPECT_EQ(filter.findChannel("#b"), nullptr);
+  EXPECT_NE(filter.findChannel("#a"), nullptr);
+}
+
+TEST(FilterStorageProbe, ReplyFitsTheCliBound) {
+  EXPECT_LT(strlen(kStorageFull), (size_t)CLI_REPLY_MAX);
+}
+
 int main(int argc, char **argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();

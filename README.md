@@ -65,6 +65,26 @@ flapping, and the admin can check voltage and tune thresholds over the mesh.
 
 → Full guide: **[BATTERY.md](./BATTERY.md)**
 
+### 🛟 Watchdog and reset counter
+
+A repeater nobody can reach has to recover by itself. Every repeater build
+starts a watchdog at boot and feeds it from the main loop: the nRF52 hardware
+watchdog (60 s, paused while the CPU sleeps, so `powersaving` and `radio.rxps`
+cannot trip it) or, on ESP32, a 120 s loop watchdog. An nRF52 HardFault resets
+the node instead of halting it. The node counts the boots that followed a
+watchdog, fault or CPU lockup reset in `/rst_log`:
+
+```text
+resets          ->  resets: boot=normal wdt=2 fault=0 lockup=0
+resets clear    ->  OK - reset counters cleared
+```
+
+`boot=` is why this boot happened. Each counter stops at 99 and a full counter
+is not rewritten, so a node stuck in a reset loop stops writing flash. Limits:
+the nRF52 watchdog cannot be stopped once started and keeps running across a
+soft reset into the bootloader, and because it pauses in sleep it does not
+catch a task that blocks forever with the CPU asleep.
+
 ### ⚡ Power profile
 
 Three runtime knobs take an idle repeater from ~54 mA to ~4 mA: ESP32 light

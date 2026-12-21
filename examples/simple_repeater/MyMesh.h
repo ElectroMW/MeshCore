@@ -40,6 +40,7 @@
 #include "PacketFilter.h"
 #include "ModelSync.h"
 #include "BatteryGate.h"
+#include "ResetGuard.h"
 #include "FleetManager.h"
 #include "ChatBot.h"
 #include "MeshClockSync.h"
@@ -130,6 +131,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   RateLimiter discover_limiter, anon_limiter;
   FilterRules filter;
   BatteryGate battGate;
+  ResetLog resetLog;   // abnormal-reset counters, `resets` CLI
   ModelSync msync;             // spam model updates over LoRa (owner-signed, from trusted repeaters)
   uint8_t model_io = 0;        // install callback: 0 save files, 1 boot restore (no save), 2 rollback
   uint8_t model_local[MS_PKG_MAX];   // `model put` staging
@@ -146,6 +148,25 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   ChatBot bot;
   MeshClockSync meshClock;
   OtaUpdate ota;
+  // One OTA frame accepted in the receive path and applied by loop(): the
+  // flash writes and whole-image hashes behind OtaUpdate::onFrame() stay out
+  // of onPeerDataRecv() and off its deep stack. A frame that arrives while the
+  // slot is taken is dropped; the client's ask/resume protocol re-sends it.
+  struct OtaPending {
+    bool busy;
+    bool flood;
+    uint8_t frame_len;
+    uint8_t path_len;
+    uint8_t path_hash_size;
+    uint32_t timestamp;
+    ClientInfo* client;
+    uint8_t secret[PUB_KEY_SIZE];
+    uint8_t path[MAX_PATH_SIZE];
+    uint8_t frame[MAX_PACKET_PAYLOAD];
+  } ota_pending = {};
+  bool otaDefer(mesh::Packet* packet, ClientInfo* client, const uint8_t* secret,
+                uint32_t timestamp, const uint8_t* payload, size_t payload_len);
+  void otaService();
   Radio2DeviceImpl radio2_device;
   Radio2 radio2;
   HamMode ham;

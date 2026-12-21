@@ -884,6 +884,14 @@ is only needed for initial flashing and emergencies.
 - An edit is written to flash about **3 seconds** after you make it (a burst of
   commands costs one write, not one each). Power the repeater off within that
   window and that edit is lost, everything before it is safe.
+- On nRF52 boards the internal filesystem is 28 KB and a staged save needs room
+  for three copies of the config, so a long rule list may not fit even though
+  the rule limit has not been reached (about 25 rules with 8 channels on an
+  otherwise typical node, fewer when the spam scorer's memory files are
+  present). `filter add` and `filter chan add` check this before accepting:
+  when the config could no longer be saved they change nothing and reply
+  `Err - storage full: not added, it could not be saved. Delete rules or
+  channels first`. Other platforms have room for the full limits.
 - Saving is staged, so a crash or power cut mid-write cannot destroy your rules.
   The repeater writes a scratch copy, reads it back to confirm it, keeps your
   previous config as a backup, and only then swaps it in. If the main config ever

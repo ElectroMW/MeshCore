@@ -1039,6 +1039,17 @@ void FilterRules::load(FILESYSTEM* fs) {
   if (src == PERSIST_LOAD_RECOVERED) markDirty();
 }
 
+// The size filterWriteFile() writes for the config as it stands: header,
+// ratelimit, rule records, channel records.
+bool FilterRules::configFitsStorage() const {
+  if (fits_fn == nullptr) return true;
+  const uint32_t bytes = 7 + (uint32_t)num_rules * FILTER_RULE_V7_BYTES +
+                         (uint32_t)num_channels * FILTER_CHAN_PERSIST_BYTES;
+  return fits_fn(fits_ctx, FILTER_CFG_FILE, bytes);
+}
+
+#define FILTER_STORAGE_FULL "Err - storage full: not added, it could not be saved. Delete rules or channels first"
+
 void FilterRules::save(FILESYSTEM* fs) {
   // Staged: write a scratch file, read it back through the same parser, keep the
   // current good file as a backup, and only then promote. Either the complete
@@ -1755,6 +1766,11 @@ static void cliChanAdd(FilterRules& filter, char* params, char* reply) {
   }
   auto ch = filter.addChannel(name, psk);
   if (ch == NULL) { strcpy(reply, "Err - bad psk or store full"); return; }
+  if (!filter.configFitsStorage()) {   // would live in RAM only: refuse, do not answer OK
+    filter.delChannel(filter.getNumChannels() - 1);   // channels are appended
+    snprintf(reply, CLI_REPLY_MAX, "%s", FILTER_STORAGE_FULL);
+    return;
+  }
   // Core tries at most four distinct keys per on-air tag (Mesh.cpp). Aliases of
   // one key are free, but a tag carrying more distinct keys than that has
   // channels that will silently never decrypt here — say so instead.
@@ -1814,6 +1830,13 @@ static void cliAdd(FilterRules& filter, RegionMap* regions, char* params, char* 
       !(type_all & (FILTER_TYPE_GRP_TXT | FILTER_TYPE_GRP_DATA))) {
     strcpy(reply, "Err - sender=/text=/chan= only match group traffic");
     rollbackAdd(filter, idx, chans_before);
+    return;
+  }
+  // A rule the filesystem cannot hold would live in RAM only and vanish at
+  // the next reboot while every save retry fails: refuse it, do not answer OK.
+  if (!filter.configFitsStorage()) {
+    rollbackAdd(filter, idx, chans_before);
+    snprintf(reply, CLI_REPLY_MAX, "%s", FILTER_STORAGE_FULL);
     return;
   }
   snprintf(reply, CLI_REPLY_MAX, "OK - rule %d added", idx);
