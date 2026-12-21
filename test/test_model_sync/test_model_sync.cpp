@@ -286,6 +286,88 @@ TEST(ModelSync, CorruptChunkIsRefused) {
   EXPECT_GT(b->ms.refused, 0u);
 }
 
+// What anyone in range can build from a beacon: chunks with the right version, id and count.
+static void forgeChunks(Net& net, Node* from, const std::vector<uint8_t>& p, uint32_t delay_ms) {
+  const uint8_t n = (uint8_t)((p.size() + MS_CHUNK_DATA - 1) / MS_CHUNK_DATA);
+  const uint32_t v = SpamScorer::packageVersion(p.data()), id = ModelSync::fnv1a32(p.data(), p.size());
+  for (uint8_t i = 0; i < n; i++) {
+    const size_t dl = i + 1 < n ? MS_CHUNK_DATA : p.size() - (size_t)i * MS_CHUNK_DATA;
+    std::vector<uint8_t> c(MS_CHUNK_HDR + dl, 0xEE);
+    c[0] = 'M'; c[1] = 'D'; c[2] = MS_MSG_CHUNK; c[3] = MS_KIND_SPAM;
+    memcpy(&c[4], &v, 4);
+    memcpy(&c[8], &id, 4);
+    c[12] = i; c[13] = n;
+    net.air.push_back({ from->idx, c, net.now_ms + delay_ms });
+  }
+}
+
+TEST(ModelSync, ForgedChunksBeforeAFetchAreIgnored) {
+  // M hears A's beacon and sends B a full set of junk chunks before B has
+  // asked for anything. B keeps none of them and fetches as usual.
+  Net net;
+  Node *a = addNode(net), *b = addNode(net), *m = addNode(net);
+  link(a, b);
+  m->nbrs.push_back(b->idx);
+  b->ms.addTrust(a->key.pub);
+  auto p = signedPkg(V0 + 1);
+  ASSERT_EQ(a->ms.offer(p.data(), p.size(), net.now_ms / 1000), MS_OK);
+  for (int i = 0; i < 600 && !b->ms.offering(); i++) run(net, 1);
+  ASSERT_TRUE(b->ms.offering());
+  ASSERT_EQ(b->ms.gets_sent, 0u);
+  forgeChunks(net, m, p, 0);
+  run(net, 5);
+  EXPECT_EQ(b->ms.refused, 0u);
+  EXPECT_TRUE(b->ms.offering());
+  run(net, 600);
+  EXPECT_EQ(b->scorer.modelVersion(), V0 + 1);
+  EXPECT_EQ(b->ms.refused, 0u);
+}
+
+TEST(ModelSync, ForgedChunksDuringAFetchOnlyDelayIt) {
+  // M answers B's first GET faster than A does. The package id does not match:
+  // B drops the chunks, keeps the offer and asks again.
+  Net net;
+  Node *a = addNode(net), *b = addNode(net), *m = addNode(net);
+  link(a, b);
+  m->nbrs.push_back(b->idx);
+  b->ms.addTrust(a->key.pub);
+  auto p = signedPkg(V0 + 1);
+  ASSERT_EQ(a->ms.offer(p.data(), p.size(), net.now_ms / 1000), MS_OK);
+  while (b->ms.gets_sent == 0) run(net, 1);
+  forgeChunks(net, m, p, 0);
+  run(net, 30);
+  EXPECT_EQ(b->ms.refused, 1u);
+  EXPECT_TRUE(b->ms.offering());
+  EXPECT_TRUE(b->scorer.modelBuiltin());
+  run(net, 600);
+  EXPECT_EQ(b->scorer.modelVersion(), V0 + 1);
+  EXPECT_EQ(b->installs, 1);
+}
+
+TEST(ModelSync, RepeatedGetsDoNotStarveAFetcher) {
+  // M asks A for one chunk every 5 s, so every burst A sends starts with M's
+  // request. B's request is answered in the same or the next burst.
+  Net net;
+  Node *a = addNode(net), *b = addNode(net), *m = addNode(net);
+  link(a, b);
+  m->nbrs.push_back(a->idx);
+  b->ms.addTrust(a->key.pub);
+  auto p = signedPkg(V0 + 1);
+  ASSERT_EQ(a->ms.offer(p.data(), p.size(), net.now_ms / 1000), MS_OK);
+  uint8_t g[MS_GET_LEN] = { 'M', 'D', MS_MSG_GET, MS_KIND_SPAM };
+  const uint32_t v = V0 + 1;
+  memcpy(g + 4, &v, 4);
+  memcpy(g + 8, a->key.pub, 4);
+  g[12] = 1;
+  for (int i = 0; i < 180; i++) {
+    net.air.push_back({ m->idx, std::vector<uint8_t>(g, g + sizeof(g)), net.now_ms });
+    run(net, 5);
+  }
+  EXPECT_EQ(b->scorer.modelVersion(), V0 + 1);
+  // and A still sent at most one burst a minute: 15 min, six chunks each
+  EXPECT_LE(a->ms.served, 16u * 6u);
+}
+
 TEST(ModelSync, RollbackBlocksTheBadVersionFromComingBack) {
   Net net;
   Node *a = addNode(net), *b = addNode(net);

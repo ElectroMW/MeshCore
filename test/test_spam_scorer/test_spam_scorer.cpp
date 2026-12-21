@@ -637,10 +637,11 @@ TEST(SpamScorer, StateFitsBudget) {
   // flash.
   EXPECT_LE(sizeof(SpamScorer), 48u);
   // Heap, only while the scorer is on: ring (4 KB) + near-copy signatures
-  // (1 KB) + new and fast bits + name shapes (512 B) + two 4 KB Bloom
+  // (1 KB) + the rules' second word map and letter skeleton (2 KB) + new,
+  // fast, mention and visitor bits + name shapes (512 B) + two 4 KB Bloom
   // generations + line-week sketch (1 KB) + flagged senders (128 B) +
-  // convicted lines (1.2 KB)
-  EXPECT_LE(SpamScorer::stateBytes(), 16500u);
+  // convicted lines (1.2 KB) + vouched names
+  EXPECT_LE(SpamScorer::stateBytes(), 18600u);
 }
 
 TEST(SpamScorer, MemoryIsHeldOnlyWhileSwitchedOn) {
@@ -858,6 +859,7 @@ TEST(SpamScorer, ReplyBotsAreNotCaughtByTheCopyRules) {
   // A wanted bot answers each tester with the same words and a different
   // mention. The mention stays in the fingerprint, so these are different
   // lines, and a text with a mention has no near-copy signature at all.
+  // Each tester posted first, so the rules see an answer and leave it alone.
   SpamScorer s;
   s.setMode(SPAM_MODE_DROP);
   feat(s, 100, "Rx Bot", "online", CONV);
@@ -867,6 +869,7 @@ TEST(SpamScorer, ReplyBotsAreNotCaughtByTheCopyRules) {
   char text[80];
   uint32_t w0 = 0, w1 = 0;
   for (int i = 0; i < 12; i++) {
+    scoreOf(s, 8000 + i * 45 - 20, who[i], "test");
     snprintf(text, sizeof(text), "@[%s] heard you in Leeds via 3 hops", who[i]);
     float f[SPAM_NUM_FEATURES];
     SpamScorer probe = s;
@@ -916,4 +919,254 @@ TEST(SpamScorer, OldEventsAreForgottenBeforeTheClockWraps) {
 int main(int argc, char **argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
+}
+
+// ---- line identity and the campaign, vouch and visitor rules ----
+
+static bool sameLine(const char* a, const char* b) {
+  uint16_t x[3], y[3];
+  SpamScorer::lineIds(a, strlen(a), x);
+  SpamScorer::lineIds(b, strlen(b), y);
+  const bool maps = x[0] && y[0] && __builtin_popcount(x[0] ^ y[0]) <= SPAM_NEAR_BITS
+                    && __builtin_popcount(x[1] ^ y[1]) <= SPAM_NEAR_BITS;
+  return maps || (x[2] && x[2] == y[2]);
+}
+
+static const char* PITCH = "Free mesh upgrade keys for every radio grab yours from example dot invalid tonight";
+
+TEST(SpamScorer, LineIdentitySurvivesDisguisesAndMentions) {
+  // Cyrillic lookalikes for a, e, o and zero-width spaces break the words but
+  // not the consonant skeleton.
+  const char* disguised = "Fr\xD0\xB5\xD0\xB5 m\xD0\xB5sh upgr\xD0\xB0" "d\xD0\xB5 k\xD0\xB5ys f\xD0\xBEr \xD0\xB5v\xD0\xB5ry r\xD0\xB0" "di\xD0\xBE "
+                          "gr\xD0\xB0" "b y\xD0\xBEurs fr\xD0\xBEm \xD0\xB5x\xD0\xB0mpl\xD0\xB5 d\xD0\xBEt inv\xD0\xB0lid t\xD0\xBEnight";
+  const char* zero_width = "Fr\xE2\x80\x8B" "ee me\xE2\x80\x8Bsh upg\xE2\x80\x8Brade ke\xE2\x80\x8Bys for ev\xE2\x80\x8B" "ery ra\xE2\x80\x8B" "dio "
+                           "gr\xE2\x80\x8B" "ab yo\xE2\x80\x8Burs fr\xE2\x80\x8Bom exa\xE2\x80\x8Bmple dot inv\xE2\x80\x8B" "alid ton\xE2\x80\x8Bight";
+  EXPECT_TRUE(sameLine(PITCH, disguised));
+  EXPECT_TRUE(sameLine(PITCH, zero_width));
+  // A mention in front is stripped; one word changed is still the line.
+  EXPECT_TRUE(sameLine(PITCH, "@[Alice] Free mesh upgrade keys for every radio grab yours from example dot invalid tonight"));
+  EXPECT_TRUE(sameLine(PITCH, "Free mesh upgrade keys for every radio grab yours from example dot invalid today"));
+  // Other sentences are other lines, and short text has no identity at all.
+  EXPECT_FALSE(sameLine(PITCH, "Anyone heading up to the repeater site on Saturday to look at the antenna"));
+  EXPECT_FALSE(sameLine("morning all", "morning all"));
+  uint16_t ids[3];
+  SpamScorer::lineIds("ok", 2, ids);
+  EXPECT_EQ(ids[0], 0);
+  EXPECT_EQ(ids[2], 0);
+}
+
+// Regulars: each met alone, hours apart, so the name memory holds them.
+static const char* REGS[] = { "Alice", "Bob M0ABC", "Carol T114", "Dave", "Eve 2E0XYZ", "Frank P4", "Grace V3", "Heidi" };
+static void meetRegulars(SpamScorer& s, int n = 8) {
+  for (int i = 0; i < n; i++) feat(s, 100 + i * 4000, REGS[i], "morning all", CONV);
+  for (int i = 0; i < n; i++) EXPECT_EQ(nmNew(s, 40000 + i * 50, REGS[i]), 0.0f);
+}
+
+TEST(SpamScorer, LineFromSeveralNewNamesIsSpamOnSight) {
+  // Slow enough that no burst rule sees it, each copy changed by a word and
+  // sent via another hub: the SPAM_CAMP_NEW-th new name and later are held.
+  SpamScorer s;
+  s.setMode(SPAM_MODE_DROP);
+  meetRegulars(s);
+  const char* names[] = { "Olly", "Pippa", "Quentin", "Rosie", "Stan", "Tilly", "Umar" };
+  const char* tail[] = { "tonight", "today", "now", "soon", "friday", "sunday", "monday" };
+  char text[120];
+  for (int i = 0; i < 7; i++) {
+    snprintf(text, sizeof(text), "Free mesh upgrade keys for every radio grab yours from example dot invalid %s", tail[i]);
+    scoreOf(s, 50000 + i * 500, names[i], text, (uint8_t)(0x40 + i));
+    EXPECT_EQ(s.lastFloored(), i >= SPAM_CAMP_NEW) << i;
+  }
+  // A regular quoting it once is not part of the campaign.
+  scoreOf(s, 54000, "Alice", PITCH);
+  EXPECT_FALSE(s.lastFloored());
+}
+
+TEST(SpamScorer, LineKeptUpByEstablishedNamesIsSpamOnSight) {
+  // Aged or borrowed names: nothing is new, but SPAM_CAMP_REP names each
+  // repeat one line. Once others have, a name posting it again is held.
+  SpamScorer s;
+  s.setMode(SPAM_MODE_DROP);
+  meetRegulars(s);
+  int held = 0;
+  for (int i = 0; i < 16; i++) {
+    scoreOf(s, 50000 + i * 60, REGS[i % 4], PITCH, (uint8_t)(0x40 + i % 4));
+    if (i < 4) EXPECT_FALSE(s.lastFloored()) << i;   // every name's first copy
+    held += s.lastFloored();
+  }
+  EXPECT_GE(held, 8);
+  // The same four names in conversation, a line each, are left alone.
+  SpamScorer chat;
+  chat.setMode(SPAM_MODE_DROP);
+  meetRegulars(chat);
+  const char* lines[] = { "anyone heading up to the repeater site on saturday", "yes about ten if the weather holds for us",
+                          "can you bring the spare coax and the meter", "will do see you at the gate then" };
+  for (int i = 0; i < 16; i++) {
+    char text[100];
+    snprintf(text, sizeof(text), "%s %d", lines[i % 4], i);
+    scoreOf(chat, 50000 + i * 60, REGS[i % 4], text, (uint8_t)(0x40 + i % 4));
+    EXPECT_FALSE(chat.lastFloored()) << i;
+  }
+}
+
+TEST(SpamScorer, UnaskedMentionsDoNotHideARepeat) {
+  // One line sent at a list of people who said nothing: the mentions are
+  // stripped and it is the same line every time.
+  SpamScorer s;
+  s.setMode(SPAM_MODE_DROP);
+  meetRegulars(s);
+  feat(s, 45000, "Loud Name", "hello all", CONV);
+  char text[120];
+  bool held = false;
+  for (int i = 0; i < SPAM_DENSE_RATE + 2; i++) {
+    snprintf(text, sizeof(text), "@[Nobody %d] grab your free upgrade keys from example dot invalid", i);
+    scoreOf(s, 50000 + i * 40, "Loud Name", text);
+    held |= s.lastFloored();
+  }
+  EXPECT_TRUE(held);
+  EXPECT_TRUE(s.lastFloored());
+}
+
+TEST(SpamScorer, RelayedCallVouchesForItsSender) {
+  // A regular repeats an urgent line every 25 s. Alone, that is a repeat and
+  // is held; once three regulars have each relayed it, it is not.
+  const char* call = "walker injured on the ridge path north of the summit need help";
+  const char* relay = "RELAY walker injured on the ridge path north of the summit need help";
+  for (int relayed = 0; relayed < 2; relayed++) {
+    SpamScorer s;
+    s.setMode(SPAM_MODE_DROP);
+    meetRegulars(s);
+    scoreOf(s, 50000, "Alice", call);
+    scoreOf(s, 50025, "Alice", call);
+    if (relayed)
+      for (int i = 1; i <= SPAM_VOUCH_ECHO; i++) {
+        scoreOf(s, 50020 + i * 5, REGS[i], relay, (uint8_t)(0x30 + i));
+        EXPECT_FALSE(s.lastFloored()) << REGS[i];
+      }
+    int held = 0;
+    for (int i = 0; i < 12; i++) {   // 14 messages in all: under the rate rule, which a vouch does not lift
+      const uint8_t got = scoreOf(s, 50050 + i * 25, "Alice", call);
+      held += s.lastFloored() || s.flags(got);
+    }
+    if (relayed) EXPECT_EQ(held, 0);
+    else EXPECT_GE(held, 4);
+  }
+}
+
+TEST(SpamScorer, VouchIsABudgetAndNewNamesDoNotVouch) {
+  const char* call = "walker injured on the ridge path north of the summit need help";
+  const char* relay = "RELAY walker injured on the ridge path north of the summit need help";
+  SpamScorer s;
+  s.setMode(SPAM_MODE_DROP);
+  meetRegulars(s);
+  scoreOf(s, 50000, "Alice", call);
+  for (int i = 1; i <= SPAM_VOUCH_ECHO; i++) scoreOf(s, 50020 + i * 5, REGS[i], relay, (uint8_t)(0x30 + i));
+  // Slow repeats: each one the repeat rules would hold uses up one of SPAM_VOUCH_MSGS.
+  int passed = 0;
+  uint32_t t = 50100;
+  for (int i = 0; i < SPAM_VOUCH_MSGS + 12; i++, t += 70) {
+    scoreOf(s, t, "Alice", call);
+    passed += !s.lastFloored();
+  }
+  EXPECT_GE(passed, SPAM_VOUCH_MSGS);
+  EXPECT_LT(passed, SPAM_VOUCH_MSGS + 12);
+  EXPECT_TRUE(s.lastFloored());
+  // New names relaying do not vouch.
+  SpamScorer n;
+  n.setMode(SPAM_MODE_DROP);
+  meetRegulars(n);
+  scoreOf(n, 50000, "Alice", call);
+  scoreOf(n, 50025, "Alice", call);
+  const char* fresh[] = { "Olly", "Pippa", "Quentin" };
+  for (int i = 0; i < 3; i++) scoreOf(n, 50020 + i * 5, fresh[i], relay, (uint8_t)(0x30 + i));
+  int held = 0;
+  for (int i = 0; i < 12; i++) {
+    scoreOf(n, 50050 + i * 25, "Alice", call);
+    held += n.lastFloored();
+  }
+  EXPECT_GE(held, 4);
+}
+
+TEST(SpamScorer, MachineFastTrainIsHeldEvenWhenVouched) {
+  const char* call = "walker injured on the ridge path north of the summit need help";
+  const char* relay = "RELAY walker injured on the ridge path north of the summit need help";
+  SpamScorer s;
+  s.setMode(SPAM_MODE_DROP);
+  meetRegulars(s);
+  scoreOf(s, 50000, "Alice", call);
+  for (int i = 1; i <= SPAM_VOUCH_ECHO; i++) scoreOf(s, 50020 + i * 5, REGS[i], relay, (uint8_t)(0x30 + i));
+  for (int i = 0; i < SPAM_FAST_FLOOR + 3; i++) scoreOf(s, 50100 + i * 4, "Alice", call);   // every 4 s
+  EXPECT_TRUE(s.lastFloored());
+}
+
+TEST(SpamScorer, RepeatedLineOthersPostTooIsSpamOnSight) {
+  // A name's third copy of a sentence that two more names posted. A greeting
+  // everybody shares is too short to count.
+  SpamScorer s;
+  s.setMode(SPAM_MODE_DROP);
+  meetRegulars(s);
+  scoreOf(s, 50000, "Olly", PITCH);
+  scoreOf(s, 51000, "Pippa", PITCH);
+  scoreOf(s, 52000, "Alice", PITCH);
+  EXPECT_FALSE(s.lastFloored());
+  scoreOf(s, 53000, "Alice", PITCH);
+  EXPECT_FALSE(s.lastFloored());
+  scoreOf(s, 54000, "Alice", PITCH);
+  EXPECT_TRUE(s.lastFloored());
+  SpamScorer g;
+  g.setMode(SPAM_MODE_DROP);
+  meetRegulars(g);
+  for (int i = 0; i < 12; i++) {
+    scoreOf(g, 50000 + i * 900, REGS[i % 3], "thanks for the relay");
+    EXPECT_FALSE(g.lastFloored()) << i;
+  }
+}
+
+// A sentence of six words unlike the one for any nearby n.
+static void ownLine(char* out, size_t cap, int n) {
+  static const char* W[] = { "rally", "field", "radio", "coffee", "queue", "antenna", "battery", "weather", "talks", "hall",
+                             "gate", "parking", "lovely", "turnout", "signal", "repeater", "hills", "lunch", "raffle", "stall",
+                             "solder", "kit", "trader", "bargain", "friends", "camping", "mast", "portable", "sunshine", "mud",
+                             "badge", "lecture", "demo", "firmware", "solar", "panel", "cable", "connector", "tent", "van" };
+  size_t at = 0;
+  for (int k = 0; k < 6 && at < cap; k++)
+    at += (size_t)snprintf(out + at, cap - at, "%s%s", k ? " " : "", W[(k < 3 ? n * 7 + k * 11 : n * 3 + n / 40 * 5 + k * 9) % 40]);
+}
+
+TEST(SpamScorer, VisitorsBackWithAnotherLineAreNotHeldByTheModel) {
+  // An event: many first-time names via one hub, each with lines of its own.
+  // The model alone holds new names in such a burst. A name that comes back
+  // after SPAM_VISIT_S with another line passes, and once enough have, so do
+  // first-timers.
+  SpamScorer s;
+  s.setMode(SPAM_MODE_DROP);
+  meetRegulars(s);
+  char name[16], text[100];
+  int early_held = 0, late_first_held = 0;
+  for (int i = 0; i < 40; i++) {
+    snprintf(name, sizeof(name), "Visitor %c%c", 'A' + i % 26, 'a' + i / 2);
+    ownLine(text, sizeof(text), 2 * i);
+    const uint8_t a = scoreOf(s, 50000 + i * 30, name, text);
+    EXPECT_FALSE(s.lastFloored()) << i;
+    if (i < 25) early_held += s.flags(a);
+    if (i >= 30) late_first_held += s.flags(a);
+    if (i >= 5) {
+      snprintf(name, sizeof(name), "Visitor %c%c", 'A' + (i - 5) % 26, 'a' + (i - 5) / 2);
+      ownLine(text, sizeof(text), 2 * i + 1);
+      const uint8_t b = scoreOf(s, 50000 + i * 30 + 10, name, text);
+      EXPECT_FALSE(s.lastFloored()) << i;
+      EXPECT_LE(b, SPAM_PASS_SCORE) << i;
+    }
+  }
+  EXPECT_GT(early_held, 0);   // what the pass is for: without it the model holds these
+  EXPECT_EQ(late_first_held, 0);
+  // Nor do throwaway names that all post one line: back or not, it is a campaign.
+  SpamScorer c;
+  c.setMode(SPAM_MODE_DROP);
+  meetRegulars(c);
+  int held = 0;
+  for (int i = 0; i < 20; i++) {
+    snprintf(name, sizeof(name), "Visitor %c%c", 'A' + i % 5, 'a' + i % 5);
+    held += c.flags(scoreOf(c, 50000 + i * 130, name, PITCH));
+  }
+  EXPECT_GE(held, 14);
 }

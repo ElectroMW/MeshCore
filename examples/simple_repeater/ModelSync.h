@@ -12,8 +12,14 @@
 //     signature is valid. It then waits for a quiet channel (busy < 15%) and
 //     sends a GET naming the holder.
 //   - The holder answers with the package in CHUNKs (zero-hop), at most once
-//     a minute. Chunks are only kept if they match the trusted beacon's
-//     version, length and id.
+//     a minute: GETs heard in between are answered together in the next
+//     burst, so nobody's request is lost to another's. Chunks are only kept
+//     if they match the trusted beacon's version, length and id and arrive
+//     within MS_FETCH_S of this repeater's own GET, and the first copy of
+//     each chunk stands. GETs and CHUNKs are not signed: forged chunks sent
+//     into that window can still spoil a download. The package id then does
+//     not match, the chunks are dropped and asked for again (with the usual
+//     backoff) while the offer stands.
 //   - The complete package must carry the owner's signature, be built for the
 //     feature set this firmware computes, and be newer than the model in use
 //     (and newer than any version rolled back). Only then is it installed,
@@ -52,6 +58,7 @@
 #define MS_QUIET_BUSY     0.15f
 #define MS_SERVE_GAP_S    60
 #define MS_GET_BACKOFF_S  120
+#define MS_FETCH_S        120                         // chunks are kept this long after our GET
 #define MS_GET_BACKOFF_MAX_S 3600
 #define MS_CFG_VERSION    1
 #define MS_CFG_BYTES      (8 + MS_KEY + MS_TRUST_MAX * MS_KEY)
@@ -92,16 +99,19 @@ class ModelSync {
   uint8_t stage[MS_PKG_MAX];
   uint8_t have_mask;
   bool stage_ready;   // all chunks in: checked and installed by loop(), off the receive path
-  uint32_t next_get, get_backoff;
+  uint32_t next_get, get_backoff, last_get;
+  bool get_set;       // a GET went out for this offer: chunks are expected until last_get + MS_FETCH_S
 
   uint32_t next_beacon, last_serve;
   bool beacon_set, serve_set;
+  uint8_t serve_want;   // chunks asked for since the last burst
 
   bool trusted(const uint8_t pub[MS_KEY]) const;
   void onBeacon(uint32_t now_s, const uint8_t* p, size_t len);
   void onGet(uint32_t now_s, const uint8_t* p, size_t len);
   void onChunk(uint32_t now_s, const uint8_t* p, size_t len);
   void sendBeacon(uint32_t now_s);
+  void serve(uint32_t now_s);
   static uint8_t chunksFor(uint16_t len) { return (uint8_t)((len + MS_CHUNK_DATA - 1) / MS_CHUNK_DATA); }
 
 public:

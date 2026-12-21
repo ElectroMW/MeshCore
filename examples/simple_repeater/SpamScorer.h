@@ -62,6 +62,26 @@
 #define SPAM_RAND_MIN      8         // length of a random-looking name
 #define SPAM_RAND_MAX      12
 #define SPAM_HUB_RAND_FLOOR 2        // new random-looking names via one hub in the hour: this one is spam on sight
+// One line, for the rules below: a near copy of a sentence (mentions of people who
+// have not just posted are stripped first), or the same letter skeleton.
+#define SPAM_SKEL_MIN      8         // skeleton letters before the skeleton identifies a line
+#define SPAM_LINE_POSTERS  8         // most recent other names posting a line that are told apart
+#define SPAM_CAMP_NEW      4         // new names posting one line within the hour, and more of them than
+                                     // established names: the next new name with it is spam on sight
+#define SPAM_CAMP_REP      3         // other names that each posted a line twice or more...
+#define SPAM_CAMP_RATE     6         // ...with this many copies from other names in SPAM_W_HUB_S: a name
+                                     // posting it again is spam on sight (borrowed or aged names)
+#define SPAM_PUSH_REP      2         // a name's own earlier copies of a line...
+#define SPAM_PUSH_NAMES    2         // ...that this many other names posted too: the next copy is spam on sight
+#define SPAM_VOUCH_BITS    6         // word-map bits of a line long enough to tell a relay of it from chance
+#define SPAM_VOUCH_ECHO    3         // established names each relaying a line once vouch for its first poster...
+#define SPAM_VOUCH_S       7200      // ...for this long...
+#define SPAM_VOUCH_MSGS    24        // ...and this many messages the model or a repeat rule would hold
+#define SPAM_VOUCH_MAX     4         // first posters vouched for at once
+#define SPAM_VISIT_S       120       // a new name back after this long with another line of its own is a visitor
+#define SPAM_CROWD_MIN     5         // visitors' messages via a hub in the hour before a first-time name there passes...
+#define SPAM_CROWD_SHARE   5         // ...when they are one in this many of the new names' messages there
+#define SPAM_PASS_SCORE    25        // the most a message scores that the model alone may not hold
 #define SPAM_WEEK_W        1024      // line-week sketch: 2 rows of 4-bit counters (1 KB)
 #define SPAM_WEEK_HALF_S   302400UL  // every counter is halved every 3.5 days, so a line fades over about a week
 #define SPAM_CONV_VERSION  2         // 2: copies seen since conviction ride in the top byte of "seconds left"
@@ -116,10 +136,24 @@ class SpamScorer {
     uint16_t body;   // bodyHash(text): word-set or character fingerprint
   };
   struct Flagged { uint32_t name; uint32_t until_s; };
+  struct Vouch { uint32_t until_s; uint16_t name; uint8_t left; };
+  // What the rules need beyond the model's inputs, from the last observe().
+  struct Rules {
+    uint8_t camp_names, camp_new, camp_est, camp_rep, camp_rate;   // other names posting this line: see SPAM_CAMP_*
+    uint8_t self_line;    // this name's earlier copies of this line in the hour
+    bool self_any;        // ...or any in the window
+    bool fast;            // this message is itself a fast resend
+    bool visitor;         // a new name in conversation: only a rule can hold it
+    int8_t vouch;         // this name's slot in vouch[], -1 = none
+  };
   // Everything learned from traffic. On the heap, allocated on first use.
   struct State {
     Event ring[SPAM_RING];
-    uint16_t sigs[SPAM_RING];                  // near-duplicate signature of a sentence without a mention, 0 = none
+    uint16_t sigs[SPAM_RING];                  // near-duplicate signature of a sentence, 0 = none
+    uint16_t sigs2[SPAM_RING];                 // a second word map from other hash bits, for the rules
+    uint16_t skels[SPAM_RING];                 // letter skeleton of the text, 0 = none
+    uint8_t ment_bits[(SPAM_RING + 7) / 8];   // the text had a mention: its signature is for the rules, not the model
+    uint8_t ret_bits[(SPAM_RING + 7) / 8];    // a new name back with another line of its own (a visitor in conversation)
     uint8_t new_bits[(SPAM_RING + 7) / 8];
     uint8_t fast_bits[(SPAM_RING + 7) / 8];   // the event was a fast resend of a sentence (fast_rep)
     uint8_t shapes[SPAM_RING];                 // shapeByte(sender) per event
@@ -135,12 +169,16 @@ class SpamScorer {
     // Senders flagged in the last SPAM_FLAGGED_S: replies that mention them
     // (@[name], e.g. bots answering a flood) are held too. RAM only.
     Flagged recent[SPAM_FLAGGED_MAX];
+    // First posters of a line that established names relayed: an emergency call
+    // repeated by its sender is not a flood. RAM only.
+    Vouch vouch[SPAM_VOUCH_MAX];
+    Rules rules;
     uint32_t week_at;    // next halving of the line-week sketch
     uint32_t rotate_at;
     uint32_t last_s;     // time of the last message: a long gap clears the ring
     uint32_t warm_until;
     uint16_t head, used;
-    uint8_t cur, recent_next;
+    uint8_t cur, recent_next, vouch_next;
     bool week_set, rotate_set, last_set;
     bool names_loaded;   // memory restored from flash since the last reset
     bool warm_set;
@@ -249,6 +287,13 @@ public:
   // per word (0 for text that is no sentence). A sentence with a word or two
   // changed differs in at most SPAM_NEAR_BITS bits; unrelated ones rarely do.
   static bool words32(const char* text, size_t len, uint32_t* out, uint16_t* sig = NULL);
+  // What the rules compare lines by, every @[name] mention left out: the
+  // signature, a second word map from other hash bits, and the letter
+  // skeleton: a hash of the letters that have no common look-alike in another
+  // script (b d f g h k l m n q r t u v w z), 0 under SPAM_SKEL_MIN of them.
+  // Look-alike letters, zero-width characters, digits, case and spacing do not
+  // change the skeleton.
+  static void lineIds(const char* text, size_t len, uint16_t ids[3]);
   // A random-looking name: one token of SPAM_RAND_MIN..SPAM_RAND_MAX printable
   // ASCII bytes, not all hex digits (default names are key prefixes), and either
   // no lowercase and only letters, digits and odd symbols, or letters and 2+

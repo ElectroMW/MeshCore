@@ -104,6 +104,10 @@ any length:
   scores 100 on a line it has already sent 4 times in 6 hours, or on a sentence
   it has sent 4 near copies of in the last hour.
 
+And one looks at who else sends the line: a name's third copy of a sentence in
+6 hours scores 100 when two or more other names posted that sentence too. A
+greeting everybody shares is too short to count.
+
 A radio test every few minutes reaches neither. A bot or sensor that sends more
 than one message a minute for ten minutes will be held while it keeps that up;
 use an explicit `forward` rule for a channel where that is wanted.
@@ -113,9 +117,67 @@ use an explicit `forward` rule for a channel where that is wanted.
 Changing one word per message gives every message a different fingerprint. So
 each sentence also gets a 16-bit signature with one bit per word, and two
 sentences whose signatures differ in at most two bits count as near copies.
-Text with a `@[name]` mention has no signature, so a bot's replies to different
-people are never near copies of each other, and nor has short text. Only the
+Text with a `@[name]` mention has no signature for the model, so a bot's replies
+to different people are never near copies of each other, and nor has short text. Only the
 signature is kept, for as long as the message is in the event ring.
+
+### One line, however it is dressed
+
+The rules on this page that count copies of a line (dense repeats, the shared
+sentence above, campaigns and relays below) use a wider idea of "the same
+line" than the model does:
+
+- two sentences are the same line when two separate 16-bit word signatures
+  both differ in at most two bits, so one changed word does not make a new
+  line and unrelated sentences do not collide by chance;
+- or when their letter skeletons match: the consonants `b d f g h k l m n q r
+  t u v w z` in order, everything else ignored (eight or more of them). Vowels
+  swapped for lookalike letters from another alphabet and invisible characters
+  inside words leave the skeleton unchanged;
+- `@[name]` mentions are left out first, so one line sent at a list of people
+  is one line. The exception is an answer: when the first name mentioned
+  posted on that channel in the last hour, the message is a reply and these
+  rules leave it alone. That is what keeps a bot answering testers out.
+
+### Campaigns
+
+- **New names:** when four or more names the repeater did not know posted one
+  line within the hour, and they outnumber the familiar names that posted it,
+  the next unknown name posting it scores 100. It does not matter how slowly
+  they come or through which repeaters.
+- **Kept up by familiar names:** when three or more other names each posted a
+  line at least twice, with six copies from other names in the last 10
+  minutes, a name posting it again scores 100. This is for old accounts and
+  borrowed names taking turns. Everyone's first copy is left alone.
+
+A roll call or a relayed emergency is neither: its names are mostly familiar
+and each posts the line once.
+
+### Relays vouch for a sender
+
+Someone repeating an urgent line every half minute looks like the repeats
+above. When three familiar names have each relayed a long line once (word for
+word, or with a word such as `RELAY` added), its first poster is vouched for:
+for 2 hours, up to 24 of their messages that a repeat rule or the model would
+have held pass instead (at a score of 25 or under). Four names can be vouched
+for at once. New names relaying do not count, and a vouch does not lift the
+convicted-line, campaign, random-name or rate rules, nor a train of resends
+within 20 seconds of each other.
+
+### Visitors
+
+At an event many first-time names arrive through one repeater, and the model
+on its own holds names in such a burst. A new name with no odd symbols in it,
+sending fewer than six messages an hour, whose line nobody else has posted, is
+not held by the model alone (its score is capped at 25) when:
+
+- it is back after two minutes or more with another line of its own, or
+- it is its first message and such returning visitors have sent at least five
+  messages through that repeater in the hour, and at least one in five of the
+  new names' messages there.
+
+Throwaway names post one shared line or do not come back, so they gain
+nothing, and every rule above still applies to a visitor.
 
 ### Random-looking names
 
@@ -168,6 +230,9 @@ The repeater counts each time a name resends one of its own sentences within
 raise the score, and a name with five fast resends that repeats the same line
 again scores 100. The count is only applied to a repeat of a line: someone
 resending under a regular's name cannot mark the regular's own new messages.
+When that repeat itself comes within 20 seconds it is held whoever sends it;
+when it comes more slowly, a sender that others vouched for (see "Relays vouch
+for a sender") is let through.
 
 Short text (fewer than four words of three letters or more, such as `test`,
 `ping` or bot commands) never counts, so radio tests are not affected. Replies
@@ -290,8 +355,15 @@ It moves one hop at a time and is never flooded:
    hours, and within a few minutes of installing a new one.
 2. A neighbour with an older model, which trusts the sender, asks for it.
 3. The signed package (764 bytes) comes over in six zero-hop chunks of up to
-   136 bytes, at most one a minute, and is only kept if it matches the
-   announcement.
+   136 bytes, at most one burst a minute. Requests heard between bursts are
+   answered together in the next one, so one station asking over and over
+   cannot keep another from the model. A chunk is only kept if it matches the
+   announcement and arrives within two minutes of this repeater's own request,
+   and the first copy of each chunk stands. Requests and chunks are not
+   signed, so someone in range can still send junk chunks into that window:
+   the finished download then fails its check, the chunks are dropped and
+   asked for again (after 2 minutes, then 4, up to an hour) while the
+   announcement stays valid. `refused` counts each such failure.
 4. The complete package must carry the owner's signature, be in the current
    package format, be built for the inputs this firmware computes (its feature
    set), hold only usable numbers, and be newer than the model in use. Only
@@ -363,10 +435,11 @@ safe over remote admin.
   flood enters may see only part of a burst and score it lower than one next to
   the source.
 - **Memory:** about 2 KB of RAM for the `filter spam last` log. The scorer
-  itself holds 32 bytes while it is `off`. Switched on, it takes about 16 KB
-  from the heap (a 512-entry event ring with a name-shape byte and a near-copy
-  signature per entry, the two 4 KB Bloom generations, 1.2 KB of convicted
-  lines, the 1 KB line-week sketch and the flagged-sender list) and gives it
+  itself holds 32 bytes while it is `off`. Switched on, it takes about 18 KB
+  from the heap (a 512-entry event ring with a name-shape byte, a near-copy
+  signature, a second word signature and a letter skeleton per entry, the two
+  4 KB Bloom generations, 1.2 KB of convicted lines, the 1 KB line-week sketch
+  and the flagged-sender list) and gives it
   back when switched off. If that memory cannot be had, nothing is scored and
   everything is forwarded. The built-in weights are read from flash; a model
   received as a package takes another 0.7 KB of heap. On flash: an 8 KB names

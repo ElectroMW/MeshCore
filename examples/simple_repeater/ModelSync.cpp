@@ -13,8 +13,8 @@ uint32_t ModelSync::fnv1a32(const uint8_t* d, size_t n) {
 }
 
 ModelSync::ModelSync() : io_set(false), pkg_len(0), pkg_id(0), offer_set(false), have_mask(0), stage_ready(false), next_get(0),
-                         get_backoff(MS_GET_BACKOFF_S), next_beacon(0), last_serve(0), beacon_set(false),
-                         serve_set(false), enabled(true), owner_set(false), n_trust(0), blocked_upto(0),
+                         get_backoff(MS_GET_BACKOFF_S), last_get(0), get_set(false), next_beacon(0), last_serve(0),
+                         beacon_set(false), serve_set(false), serve_want(0), enabled(true), owner_set(false), n_trust(0), blocked_upto(0),
                          active_version(0), beacons_sent(0), beacons_heard(0), untrusted(0), installs(0),
                          refused(0), served(0), gets_sent(0), last_result(MS_OK) {
   memset(&io, 0, sizeof(io));
@@ -155,6 +155,7 @@ void ModelSync::onBeacon(uint32_t now_s, const uint8_t* p, size_t len) {
     offer_id = id;
     offer_len = plen;
     have_mask = 0;
+    get_set = false;
     get_backoff = MS_GET_BACKOFF_S;
     next_get = now_s + io.rand(io.ctx, 5, 60);   // neighbours hearing one beacon do not all ask at once
   }
@@ -166,11 +167,21 @@ void ModelSync::onGet(uint32_t now_s, const uint8_t* p, size_t len) {
   if (len != MS_GET_LEN || pkg_len == 0) return;
   if (memcmp(p + 8, io.self_pub, 4) != 0) return;                 // asking someone else
   if (get32(p + 4) != active_version) return;
-  if (serve_set && now_s - last_serve < MS_SERVE_GAP_S) return;   // chunks just went out: one burst a minute
+  serve_want |= p[12] ? p[12] : 0xFF;
+  serve(now_s);
+}
+
+// One burst a minute, with every chunk asked for since the last one: a GET
+// that arrives just after someone else's is answered in the next burst, not
+// dropped, so repeated GETs from one sender cannot keep another from the model.
+void ModelSync::serve(uint32_t now_s) {
+  if (!serve_want || pkg_len == 0) return;
+  if (serve_set && now_s - last_serve < MS_SERVE_GAP_S) return;
   last_serve = now_s;
   serve_set = true;
   const uint8_t n = chunksFor(pkg_len);
-  const uint8_t want = p[12] ? p[12] : (uint8_t)((1u << n) - 1);
+  const uint8_t want = serve_want;
+  serve_want = 0;
   uint8_t buf[MS_CHUNK_HDR + MS_CHUNK_DATA];
   uint32_t delay = 0;
   for (uint8_t i = 0; i < n; i++) {
@@ -190,16 +201,16 @@ void ModelSync::onGet(uint32_t now_s, const uint8_t* p, size_t len) {
 
 void ModelSync::onChunk(uint32_t now_s, const uint8_t* p, size_t len) {
   if (!offer_set || stage_ready || len < MS_CHUNK_HDR) return;
+  if (!get_set || now_s - last_get > MS_FETCH_S) return;   // not asked for: nothing sent earlier can sit in the stage
   if (get32(p + 4) != offer_version || get32(p + 8) != offer_id) return;
   const uint8_t n = chunksFor(offer_len), i = p[12];
-  if (p[13] != n || i >= n) return;
+  if (p[13] != n || i >= n || (have_mask >> i & 1)) return;   // the first copy stands
   const uint16_t off = (uint16_t)i * MS_CHUNK_DATA;
   const uint16_t dl = (uint16_t)((offer_len - off) < MS_CHUNK_DATA ? (offer_len - off) : MS_CHUNK_DATA);
   if (len != (size_t)(MS_CHUNK_HDR + dl)) return;
   memcpy(stage + off, p + MS_CHUNK_HDR, dl);
   have_mask |= (uint8_t)(1u << i);
   if (have_mask != (uint8_t)((1u << n) - 1)) return;
-  (void)now_s;
   stage_ready = true;   // loop() checks the signature and installs
 }
 
@@ -220,10 +231,16 @@ void ModelSync::loop(uint32_t now_s) {
   if (stage_ready) {
     stage_ready = false;
     const bool same = fnv1a32(stage, offer_len) == offer_id;   // chunks from one package, intact
-    offer_set = false;
-    if (same) offer(stage, offer_len, now_s);
-    else { refused++; last_result = MS_ERR_SIGNATURE; }
+    have_mask = 0;
+    if (same) {
+      offer_set = false;
+      offer(stage, offer_len, now_s);
+    } else {   // a damaged or forged chunk: keep the offer and ask again at next_get
+      refused++;
+      last_result = MS_ERR_SIGNATURE;
+    }
   }
+  serve(now_s);
   if (offer_set) {
     if (now_s - offer_t > MS_OFFER_TTL_S) {
       offer_set = false;   // the holder went quiet: wait for the next beacon
@@ -235,6 +252,8 @@ void ModelSync::loop(uint32_t now_s) {
       const uint8_t all = (uint8_t)((1u << chunksFor(offer_len)) - 1);
       g[12] = (uint8_t)(all & ~have_mask);
       if (io.send(io.ctx, g, MS_GET_LEN, 0)) gets_sent++;
+      last_get = now_s;
+      get_set = true;
       next_get = now_s + get_backoff;
       get_backoff = get_backoff * 2 > MS_GET_BACKOFF_MAX_S ? MS_GET_BACKOFF_MAX_S : get_backoff * 2;
     }
