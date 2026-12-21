@@ -2558,6 +2558,19 @@ TEST_F(FleetHooksTest, FleetOffFromInsideRunningScriptIsSafe) {
   EXPECT_EQ(fleet.getScripts().getPendingCount(), 0);
 }
 
+// The filter asks this before scoring: fleet traffic is never the spam
+// scorer's or the flow guard's to hold, enabled here or not.
+TEST_F(FleetHooksTest, FleetChannelIsRecognisedByItsKeyOnly) {
+  EXPECT_TRUE(fleet.isFleetChannel(chan));
+  mesh::GroupChannel other = chan;
+  other.secret[5] ^= 0x01;   // same on-air hash byte, another key
+  EXPECT_FALSE(fleet.isFleetChannel(other));
+  fleet.setEnabled(false);
+  EXPECT_TRUE(fleet.isFleetChannel(chan));   // `fleet off` here: still the operator's channel to relay
+  FleetManager none;
+  EXPECT_FALSE(none.isFleetChannel(chan));   // no channel configured
+}
+
 TEST_F(FleetHooksTest, ReSendOfCancelledJobStaysConsumed) {
   deliver("!id cx\nset a");
   fleet.setEnabled(false);

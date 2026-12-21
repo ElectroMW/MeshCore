@@ -199,6 +199,12 @@ public:
   bool setChannel(const char* psk_hex);
   void clearChannel();
   bool hasChannel() const { return psk_len > 0; }
+  // A group channel the core just MAC-verified under this node's fleet key,
+  // whether or not fleet management is enabled here: operator commands and
+  // node replies, which the filter never scores or holds.
+  bool isFleetChannel(const mesh::GroupChannel& channel) const {
+    return psk_len > 0 && memcmp(psk, channel.secret, sizeof(psk)) == 0;
+  }
   uint8_t getChanHash() const { return chan_hash; }
   uint8_t getChanSecretLen() const { return psk_len; }
   // zero-padded stored secret, for secret-equality comparison against a

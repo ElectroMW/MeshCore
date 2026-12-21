@@ -385,6 +385,7 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
   uint8_t post_flags[SPAM_LINE_POSTERS];
   int n_post = 0;
   uint16_t first_poster = 0;               // who posted it first in the window
+  uint8_t first_shape = 0;
   // Other names that posted it, one bit per name: established ones in the
   // window, new ones in the hour. Counted over every copy, not only the
   // posters told apart above, so a line regulars posted first stays theirs.
@@ -439,7 +440,7 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
         if (!was_new) est_names |= 1u << (ring[idx].name & 31);
         else if (age <= SPAM_W_HOUR_S) new_names |= 1u << (ring[idx].name & 31);
         const bool relay = long_line && d1 <= 1 && d2 <= 1;   // word for word, or a word more or less
-        if (relay) first_poster = ring[idx].name;
+        if (relay) { first_poster = ring[idx].name; first_shape = st->shapes[idx]; }
         if (q < n_post)
           post_flags[q] |= (was_new ? POST_NEW : 0) | ((post_flags[q] & POST_ONCE) ? POST_TWICE : POST_ONCE) | (relay ? POST_RELAY : 0);
       }
@@ -555,17 +556,24 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
   // Vouching: this established name is the SPAM_VOUCH_ECHO-th to relay the line.
   rl.vouch = -1;
   bool vouched = !(!is_new && !rl.self_any && echo >= SPAM_VOUCH_ECHO - 1);   // true: nothing to add
+  // A vouch is for a name: its 16-bit hash and its shape (length and
+  // character classes), so a throwaway name sharing the hash rarely shares it.
+  // It is not tied to the relayed line: the caller's updates must pass too.
+  int slot = 0;   // for a new vouch: an expired one, else the one with the least left to give
   for (int k = 0; k < SPAM_VOUCH_MAX; k++) {
-    if (st->vouch[k].until_s <= now_s) continue;
-    if (st->vouch[k].name == nh) rl.vouch = (int8_t)k;
-    vouched |= st->vouch[k].name == first_poster;
+    const Vouch& v = st->vouch[k];
+    const bool live = v.until_s > now_s;
+    if ((live ? v.left : 0) < (st->vouch[slot].until_s > now_s ? st->vouch[slot].left : 0)) slot = k;
+    if (!live) continue;
+    if (v.name == nh && v.shape == shape) rl.vouch = (int8_t)k;
+    vouched |= v.name == first_poster && v.shape == first_shape;
   }
   if (!vouched) {
-    Vouch& v = st->vouch[st->vouch_next];
+    Vouch& v = st->vouch[slot];
     v.until_s = now_s + SPAM_VOUCH_S;
     v.name = first_poster;
+    v.shape = first_shape;
     v.left = SPAM_VOUCH_MSGS;
-    st->vouch_next = (uint8_t)((st->vouch_next + 1) % SPAM_VOUCH_MAX);
   }
   // A visitor in conversation: a new name whose line nobody posted before, at
   // a human rate, and either back after SPAM_VISIT_S with another line of its

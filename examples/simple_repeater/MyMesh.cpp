@@ -647,6 +647,9 @@ void MyMesh::onGroupDataRecv(mesh::Packet* packet, uint8_t type, const mesh::Gro
   if (fleet.isEnabled() && fleet.hasChannel()) {
     fleet.onGroupData(packet, type, channel, data, len, replyScopeForRecv());
   }
+  // Operator traffic is never the spam scorer's or the flow guard's to judge;
+  // the mark lasts until this receive ends (filter.endReceive()).
+  filter.setAdminPacket(fleet.isFleetChannel(channel));
 
   // The battery gate outranks the filter. Without this, decryptable group traffic
   // runs the content rules and banks hits/airtime while a suspended repeater is

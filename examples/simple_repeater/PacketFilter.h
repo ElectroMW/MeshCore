@@ -257,6 +257,7 @@ class FilterRules {
   FlowGuard flow;              // outcome-based mesh degradation tier
   const mesh::Packet* flow_read_pkt = NULL;   // the packet checkContent() last saw decrypted: not opaque to the flow guard
   bool flow_no_hold = false;   // the packet about to be checked is never held by the flow guard
+  bool admin_pkt = false;      // this receive is fleet-channel traffic: not scored, not held by either tier
   LazySave flow_save;          // flow config dirty flag, written back by loop()
   uint32_t spam_names_saved_s; // uptime of the last name-memory save attempt
   uint32_t spam_names_wait_s;  // ...and how long after it the next one is due
@@ -312,7 +313,13 @@ public:
   // full, direct route, a policy drop) would otherwise leave the mark for the
   // next packet handed the same pool slot, and an unreadable group packet
   // would be judged at the ordinary hold thresholds.
-  void endReceive() { clearContentVerdict(); flow_read_pkt = NULL; }
+  void endReceive() { clearContentVerdict(); flow_read_pkt = NULL; admin_pkt = false; }
+  // The packet being received verified under the operator's fleet channel key.
+  // Fleet commands and node replies are short, repetitive and bursty by
+  // nature (the scorer's repeat and rate rules held them): until endReceive()
+  // the scorer does not see this packet and the flow guard does not hold it.
+  // The operator's own filter rules still apply.
+  void setAdminPacket(bool on) { admin_pkt = on; }
 
   // Fold the 32-bit millis() into the 64-bit accumulator and return it. Safe to
   // call as often as the loop runs — each call adds the time since the previous

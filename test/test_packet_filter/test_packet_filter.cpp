@@ -5474,6 +5474,24 @@ TEST_F(FilterTest, SpamDropModeDropsRotatingBurst) {
   EXPECT_EQ(filter.getSpamDrops(), 0u);
 }
 
+// Fleet-channel traffic (operator commands, node replies) is short, repeated
+// and bursty: the scorer's rate and repeat rules held it on a live mesh. A
+// receive the mesh marks as fleet traffic is not scored, not learned from and
+// not held by the flow guard; the mark ends with the receive.
+TEST_F(FilterTest, AdminPacketIsNeverScoredOrHeld) {
+  warmSpam(filter, fs);
+  cli(filter, "spam drop");
+  filter.setAdminPacket(true);
+  EXPECT_EQ(spamBurst(filter, FILTER_ACT_ALLOW), 0);
+  for (int i = 0; i < 20; i++)   // one name, one line, 20 times in under two minutes: the rate and repeat rules
+    EXPECT_EQ(spamMsg(filter, "Operator", "!id job1 !ack filter add type=txt chanhash=71 action=drop", 1500000 + i * 5000, 100 + i), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.getSpamScored(), 0u);
+  EXPECT_EQ(filter.getSpamDrops(), 0u);
+  filter.endReceive();   // the mark does not outlive its receive
+  EXPECT_GT(spamBurst(filter, FILTER_ACT_DROP, 2000000), 0);
+  EXPECT_GT(filter.getSpamScored(), 0u);
+}
+
 // The burst's last sender, as spamBurst() names it.
 static std::string burstName(int i, int salt = 0) {
   std::string n;
@@ -5818,6 +5836,17 @@ TEST_F(FilterTest, FlowHoldModeDropsTheFarFloodAndBillsTheAirtime) {
   EXPECT_EQ(flowPkt(filter, g_mock_millis + 1000, 0xF1, 0x22, 6, 3, true), FILTER_ACT_DROP);
   // the decrypted mark belongs to one packet: the next one that was not decrypted is opaque again
   EXPECT_EQ(flowPkt(filter, g_mock_millis + 1000, 0xF1, 0x22, 6, 4), FILTER_ACT_ALLOW);
+}
+
+TEST_F(FilterTest, FlowNeverHoldsAnAdminPacket) {
+  cli(filter, "flow hold");
+  ASSERT_GT(flowFlood(filter, 27u * 3600u * 1000u), 200);
+  const uint32_t held = filter.flowGuard().heldPackets();
+  filter.setAdminPacket(true);
+  EXPECT_EQ(flowPkt(filter, g_mock_millis + 1000, 0xF1, 0x22, 6, 3, true), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.flowGuard().heldPackets(), held);
+  filter.endReceive();
+  EXPECT_EQ(flowPkt(filter, g_mock_millis + 1000, 0xF1, 0x22, 6, 4, true), FILTER_ACT_DROP);
 }
 
 // R2-C06: a decrypted packet that never reaches checkPacket() (path full, a

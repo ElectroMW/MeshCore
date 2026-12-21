@@ -623,7 +623,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   flow_read_pkt = pkt;   // decrypted here: the flow guard may hold it at the ordinary thresholds
   // An empty store can match nothing, so a fresh node does no content work at
   // all: no parse, no stack buffers, no packet hash for the stash.
-  if (num_rules == 0 && spam.getMode() == SPAM_MODE_OFF) return FILTER_ACT_ALLOW;
+  if (num_rules == 0 && (spam.getMode() == SPAM_MODE_OFF || admin_pkt)) return FILTER_ACT_ALLOW;
 
   // single pass over the WHOLE rule list in listed order: packet-level
   // predicates and content predicates alike — every predicate is computable
@@ -660,7 +660,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   // Spam scorer: every decrypted group text feeds its history, but it decides
   // only when no rule did. Inputs match ml/spamref.py: the first repeater on a
   // flood path, the on-air channel hash and payload length, the hop count.
-  if (parsed && spam.getMode() != SPAM_MODE_OFF) {
+  if (parsed && spam.getMode() != SPAM_MODE_OFF && !admin_pkt) {   // fleet traffic is never scored, nor learned from
     const uint8_t hops = pkt->getPathHashCount();
     const uint8_t first_hop = (pkt->isRouteFlood() && hops > 0) ? pkt->path[0] : 0;
     const uint8_t score = spam.score((uint32_t)(now / 1000), first_hop, pkt->payload[0], hops,
@@ -1439,7 +1439,7 @@ bool FilterRules::flowHolds(const mesh::Packet* pkt, uint64_t now_millis, uint32
   // A group packet nobody decrypted for this node is opaque: held only when
   // its flow is extreme. The mark is used once, so it cannot outlive its packet
   // by more than one call.
-  uint8_t flags = may_hold && !flow_no_hold ? FLOW_MAY_HOLD : 0;
+  uint8_t flags = may_hold && !flow_no_hold && !admin_pkt ? FLOW_MAY_HOLD : 0;
   if (group && flow_read_pkt != pkt) flags |= FLOW_OPAQUE;
   if (type == PAYLOAD_TYPE_GRP_DATA) flags |= FLOW_DATA;
   flow_read_pkt = NULL;

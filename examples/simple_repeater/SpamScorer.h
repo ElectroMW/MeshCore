@@ -137,7 +137,7 @@ class SpamScorer {
     uint16_t body;   // bodyHash(text): word-set or character fingerprint
   };
   struct Flagged { uint32_t name; uint32_t until_s; };
-  struct Vouch { uint32_t until_s; uint16_t name; uint8_t left; };
+  struct Vouch { uint32_t until_s; uint16_t name; uint8_t shape, left; };   // the first poster: name hash and shapeByte()
   // What the rules need beyond the model's inputs, from the last observe().
   struct Rules {
     uint8_t camp_new, camp_est, camp_rep, camp_rate;   // other names posting this line: see SPAM_CAMP_*
@@ -181,7 +181,7 @@ class SpamScorer {
     uint32_t warm_until;
     uint32_t learn_at;   // start of the hour learn_n counts
     uint16_t head, used;
-    uint8_t cur, recent_next, vouch_next;
+    uint8_t cur, recent_next;
     uint8_t learn_n;     // new names learned since learn_at
     uint8_t warm_owed;   // minutes of warm-up the restored memory still needed when it was saved
     bool week_set, rotate_set, last_set;
