@@ -7,8 +7,12 @@
 // and vector address. A fresh image gets 3 trial boots without a confirm
 // before the loader restores the backup or swaps back. Bench validation is
 // pending; keep the copy in 4 KB page steps so power loss resumes from the
-// journal. Any copy or swap error halts here instead of jumping to a known
-// partial image, which needs a USB DFU to recover.
+// journal. Before the first erase in the app area the loader hashes the image
+// it is about to install against the digest in the job record; a job that
+// fails that check, or whose backup cannot be written, is cancelled and the
+// installed app boots. Once the app area is being rewritten, a copy or swap
+// error halts here instead of jumping to a known partial image; the watchdog
+// then resets and the job resumes from the journal.
 //
 // Build: see Makefile in this directory. Two link addresses (0x26000 and
 // 0x27000) cover S140 6.1.1 and 7.3.0. QSPI pin defines come from the
@@ -190,6 +194,8 @@ inline bool pinIn(uint32_t pin) {
   return (gpioReg(kGpioIn, pin) >> (pin % 32)) & 1u;
 }
 
+static void spiCmd(uint8_t cmd);
+
 static void spiInit() {
   // Connect the input buffer as well as clearing DIR; reset leaves it disconnected.
   gpioReg(kGpioPinCnf + (PIN_QSPI_IO1 % 32) * 4, PIN_QSPI_IO1) = 0;
@@ -208,6 +214,10 @@ static void spiInit() {
   pinOut(PIN_QSPI_IO3, true);
   gpioReg(kGpioDirSet, PIN_QSPI_IO3) = 1u << (PIN_QSPI_IO3 % 32);
 #endif
+  // The app may have left the flash in deep power-down, where it ignores every
+  // other command. Release it and wait out the wake time.
+  spiCmd(0xAB);
+  for (volatile uint32_t spin = 0; spin < 20000; spin = spin + 1) { }
 }
 
 static uint8_t spiTransfer(uint8_t b) {
@@ -316,6 +326,27 @@ static bool copyInternalToQspi(uint32_t internal_addr, uint32_t qspi_off, uint32
 
 #endif  // STAGE0_QSPI
 
+// True when the SHA-256 of `size` bytes at `addr` equals `want`. `external`
+// reads the QSPI flash, otherwise internal flash.
+static bool imageHashIs(bool external, uint32_t addr, uint32_t size, const uint8_t* want) {
+  nrf_ota::Sha256Lite sha;
+  uint8_t buf[256];
+  for (uint32_t done = 0; done < size; done += sizeof(buf)) {
+    const size_t n = size - done < sizeof(buf) ? size - done : sizeof(buf);
+    nrf_ota::wdtFeed();
+#if defined(STAGE0_QSPI)
+    if (external) qspiRead(addr + done, buf, n);
+    else
+#endif
+    memcpy(buf, (const void*)(addr + done), n);
+    sha.update(buf, n);
+  }
+  (void)external;
+  uint8_t got[32];
+  sha.finish(got);
+  return memcmp(got, want, 32) == 0;
+}
+
 #if !defined(STAGE0_QSPI)
 // Dual slot needs one 4 KB RAM buffer for page copies. It lives in .bss so
 // the linker keeps it out of the way of .data and the stack.
@@ -345,6 +376,16 @@ extern "C" [[noreturn]] void Stage0Jump(uint32_t app_base) {
   if (result != 0) Stage0Halt();
   __asm__ volatile("msr msp, %0\n\tbx %1" :: "r"(sp), "r"(pc) : "memory");
   __builtin_unreachable();
+}
+
+// Give up on a job that has not touched the app area and boot the app that is
+// installed. If the cancel record cannot be written the job stays pending and
+// is tried again at the next reset, after which the app still boots.
+template <typename J>
+[[noreturn]] static void cancelJobAndBoot(J& journal, const nrf_ota::JournalTail& tail,
+                                         uint32_t app_base) {
+  nrf_ota::cancelJob(journal, tail);
+  Stage0Jump(app_base);
 }
 
 extern "C" void Reset_Handler() {
@@ -390,36 +431,34 @@ extern "C" void Reset_Handler() {
     nrf_ota::wdtStart();
 #if defined(STAGE0_QSPI)
     spiInit();
-    if (tail.dir == 0) {
-      // Forward: backup stays untouched once its progress is recorded.
-      // Re-backing up a partial internal image would destroy the good copy.
-      if (tail.size_new == 0 || tail.size_new > internalSize || tail.size_old == 0 ||
-          tail.size_old > internalSize) Stage0Halt();
-      if (tail.progress < 1) {
-        if (!copyInternalToQspi(kAppBase, nrf_ota::kQspiBackupOff, tail.size_old))
-          Stage0Halt();
-        if (!journal.appendProgress(1)) Stage0Halt();
-      }
-      if (tail.progress < 2) {
-        if (!copyQspiToInternal(nrf_ota::kQspiStagedOff, kAppBase, tail.size_new))
-          Stage0Halt();
-        if (!journal.appendProgress(2)) Stage0Halt();
-      }
-      if (!journal.appendFull(nrf_ota::kRecSwapped, 2, 0, 0, tail.size_new,
-                      tail.size_old, tail.sha_new, tail.sha_old))
-        Stage0Halt();
-    } else {
-      // Revert: backup holds the previous image.
-      if (tail.size_new == 0 || tail.size_new > internalSize) Stage0Halt();
-      if (tail.progress < 1) {
-        if (!copyQspiToInternal(nrf_ota::kQspiBackupOff, kAppBase, tail.size_new))
-          Stage0Halt();
-        if (!journal.appendProgress(1)) Stage0Halt();
-      }
-      if (!journal.appendFull(nrf_ota::kRecConfirm, 1, 0, 0, tail.size_new,
-                      tail.size_old, tail.sha_new, tail.sha_old))
-        Stage0Halt();
+    // Forward installs the staged image, revert the backup of the previous
+    // one. Progress 0 means the app area is untouched: the source is hashed
+    // against the job record there, and a forward job also takes its backup,
+    // before progress 1 opens the destructive copy. The backup is never
+    // rewritten after that, so a resumed copy cannot destroy the good image.
+    const bool forward = tail.dir == 0;
+    const bool fresh = tail.progress < 1;
+    const uint32_t source = forward ? nrf_ota::kQspiStagedOff : nrf_ota::kQspiBackupOff;
+    if (!nrf_ota::jobSizesValid(tail, internalSize, forward)) {
+      if (fresh) cancelJobAndBoot(journal, tail, kAppBase);
+      Stage0Halt();
     }
+    if (fresh) {
+      if (!imageHashIs(true, source, tail.size_new, tail.sha_new) ||
+          (forward && !copyInternalToQspi(kAppBase, nrf_ota::kQspiBackupOff, tail.size_old)) ||
+          !journal.appendProgress(1))
+        cancelJobAndBoot(journal, tail, kAppBase);
+    }
+    if (!forward || tail.progress < 2) {
+      if (!copyQspiToInternal(source, kAppBase, tail.size_new)) Stage0Halt();
+      // what landed must be the image the job named, not just what was read
+      if (!imageHashIs(false, kAppBase, tail.size_new, tail.sha_new)) Stage0Halt();
+      if (forward && !journal.appendProgress(2)) Stage0Halt();
+    }
+    if (!journal.appendFull(forward ? nrf_ota::kRecSwapped : nrf_ota::kRecConfirm,
+                            forward ? 2 : 1, 0, 0, tail.size_new, tail.size_old, tail.sha_new,
+                            tail.sha_old))
+      Stage0Halt();
     Stage0Jump(kAppBase);
     return;
 #else
@@ -431,15 +470,19 @@ extern "C" void Reset_Handler() {
     // backup and never a done page. Progress is 3*i+1 for backup done,
     // 3*i+2 for B to A done and 3*i+3 for page done, so job start at 0 is
     // distinct from page 0 backup done.
-    if (tail.size_new == 0 || tail.size_new > nrf_ota::kAppCapSize ||
-        tail.size_old == 0 || tail.size_old > nrf_ota::kAppCapSize)
+    // Progress 0 means no page has moved: a job with bad sizes, or whose Slot B
+    // image does not hash to the job record, is cancelled and Slot A boots.
+    const uint16_t resume = tail.progress;
+    if (!nrf_ota::jobSizesValid(tail, nrf_ota::kAppCapSize, true)) {
+      if (resume == 0) cancelJobAndBoot(journal, tail, kAppBase);
       Stage0Halt();
+    }
+    if (resume == 0 && !imageHashIs(false, nrf_ota::kSlotB, tail.size_new, tail.sha_new))
+      cancelJobAndBoot(journal, tail, kAppBase);
     const uint32_t maxSize =
         tail.size_new > tail.size_old ? tail.size_new : tail.size_old;
     const uint16_t numPages =
         (uint16_t)((maxSize + nrf_ota::kPageSize - 1) / nrf_ota::kPageSize);
-    if (numPages == 0 || numPages > nrf_ota::kAppCapPages) Stage0Halt();
-    const uint16_t resume = tail.progress;
     for (uint16_t i = 0; i < numPages; i++) {
       const uint16_t backupProg = (uint16_t)(3 * i + 1);
       const uint16_t bToAProg = (uint16_t)(3 * i + 2);

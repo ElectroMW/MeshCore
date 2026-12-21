@@ -1931,6 +1931,119 @@ TEST(NrfOtaLayout, ProgressRecordSealVerifyRoundTrips) {
   EXPECT_FALSE(nrf_ota::verifyProgress(rec));
 }
 
+// ---- Stage0 job gates (audit A-06) -----------------------------------------
+
+TEST(NrfOtaStage0, Sha256LiteMatchesKnownDigestsAtEveryBlockBoundary) {
+  // digests from Python hashlib over data[i] = (i * 31 + 7) & 0xFF; the mock
+  // SHA256 in test/mocks is not a real hash, so there is no in-tree reference
+  static const struct { size_t len; const char* hex; } kVectors[] = {
+      {0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+      {1, "ca358758f6d27e6cf45272937977a748fd88391db679ceda7dc7bf1f005ee879"},
+      {3, "647674a296197442f518bcca323ec605dd8d098b2d4f22ee1fdcdd2bb753a189"},
+      {55, "8aa994584139d128848eeebc4e815639ba5ab6e6e39574195a63ac4f14f7c43b"},
+      {56, "ad574708f75c044c9b85de64cb568ee7711ff4f36448c6242f053ba8f6cc2b63"},
+      {57, "5b46e502092be01b1100193e089fdda95638c12e19a1d24f308eb2c3d3ae849d"},
+      {58, "b077ebeb8236a3aadb7f9f3fac9bf78df7e2ae0e8ca49d19f36914c66c2421ea"},
+      {59, "52c10381fbaf5149f1c9a1df701baea05f74df32b80fa073943df58b61942ca2"},
+      {60, "0cd53cd7093df4c301a67b8072a805e69508d9336a4a237f760dd989994fe7a2"},
+      {61, "e8e5a95dd7d96e970954472cc2ed73edca2c48c710048b858c31996ce769a382"},
+      {63, "280ed3e8ff1df845b2e7dfe6ac6cee817bef20e783cc65abc41b818b4d2fe076"},
+      {64, "c6ab9724ade5b6a7a1edfffb12f3aa9181351355af8fd08c919952ad211339dd"},
+      {65, "788367c73c7ddf4c53f65e68cc0d943e6227ab55b0e78ba63ace822b1c6301c0"},
+      {119, "3d610547d68216dedf7435a4fb6260353911f6b3fd3f18805ddb8be285d726fe"},
+      {120, "1f80156a804cb7862ad113e8200e9d74499723e7c7854d5f48776d3148e09656"},
+      {128, "cc548ca2dec1f6fe4f58b2e27aa9c7521607df1130d140b55a4dad0665302356"},
+      {1000, "5097e7d587352f5097062ae679f37bda5802d9f875aba14c8cb4d1a188ada179"},
+      {1500, "3ffd37ae1bcdf218092296bff827e109fa2df95c4c8225811f7c54eae44b9196"},
+  };
+  std::vector<uint8_t> data(1500);
+  for (size_t i = 0; i < data.size(); i++) data[i] = (uint8_t)(i * 31 + 7);
+  for (const auto& v : kVectors) {
+    nrf_ota::Sha256Lite sha;
+    // uneven chunks, as the loader feeds it
+    size_t off = 0;
+    while (off < v.len) {
+      size_t n = v.len - off < 37 ? v.len - off : 37;
+      sha.update(data.data() + off, n);
+      off += n;
+    }
+    uint8_t got[32];
+    sha.finish(got);
+    char hex[65];
+    for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", got[i]);
+    EXPECT_STREQ(hex, v.hex) << v.len;
+  }
+  // the standard "abc" vector
+  uint8_t got[32];
+  nrf_ota::Sha256Lite sha;
+  sha.update((const uint8_t*)"abc", 3);
+  sha.finish(got);
+  char hex[65];
+  for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", got[i]);
+  EXPECT_STREQ(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+}
+
+TEST(NrfOtaStage0, JobSizeGate) {
+  using namespace nrf_ota;
+  JournalTail tail;
+  tail.size_new = 4096;
+  tail.size_old = 0;
+  EXPECT_TRUE(jobSizesValid(tail, kAppCapSize, false));    // revert: old size unused
+  EXPECT_FALSE(jobSizesValid(tail, kAppCapSize, true));    // forward needs a backup size
+  tail.size_old = kAppCapSize;
+  EXPECT_TRUE(jobSizesValid(tail, kAppCapSize, true));
+  tail.size_old = kAppCapSize + 1;
+  EXPECT_FALSE(jobSizesValid(tail, kAppCapSize, true));
+  tail.size_old = 4096;
+  tail.size_new = 0;
+  EXPECT_FALSE(jobSizesValid(tail, kAppCapSize, false));
+  tail.size_new = kAppCapSize + 1;
+  EXPECT_FALSE(jobSizesValid(tail, kAppCapSize, false));
+}
+
+TEST(NrfOtaStage0, CancelledJobLeavesTheInstalledImageConfirmed) {
+  using namespace nrf_ota;
+  uint8_t pages[2][kPageSize];
+  memset(pages, 0xFF, sizeof(pages));
+  Journal<JournalTestFlash> journal(JournalTestFlash{pages});
+  const uint8_t new_sha[32] = {0x43};
+  const uint8_t old_sha[32] = {0x57};
+  ASSERT_TRUE(journal.appendFull(kRecJob, 0, 0, 0, 5000, 3000, new_sha, old_sha, true));
+  JournalTail tail;
+  journal.scan(tail);
+  ASSERT_EQ(tail.last_type, kRecJob);
+
+  ASSERT_TRUE(cancelJob(journal, tail));
+  journal.scan(tail);
+  // no job any more: the loader jumps straight to the app at the next reset,
+  // and the app sees no update in flight
+  EXPECT_EQ(tail.last_type, kRecConfirm);
+  EXPECT_EQ(tail.progress, 0);
+  EXPECT_EQ(tail.trial, 0);
+  // the record describes what is installed: the image the job called old
+  EXPECT_EQ(tail.size_new, 3000u);
+  EXPECT_EQ(tail.size_old, 5000u);
+  EXPECT_EQ(memcmp(tail.sha_new, old_sha, 32), 0);
+  EXPECT_EQ(memcmp(tail.sha_old, new_sha, 32), 0);
+}
+
+TEST(NrfOtaStage0, CancelThatCannotBeWrittenLeavesTheJobForARetry) {
+  using namespace nrf_ota;
+  uint8_t pages[2][kPageSize];
+  memset(pages, 0xFF, sizeof(pages));
+  Journal<JournalTestFlash> setup(JournalTestFlash{pages});
+  const uint8_t new_sha[32] = {0x43};
+  const uint8_t old_sha[32] = {0x57};
+  ASSERT_TRUE(setup.appendFull(kRecJob, 0, 0, 0, 5000, 3000, new_sha, old_sha, true));
+  JournalTail tail;
+  setup.scan(tail);
+  Journal<JournalTestFlash> failing(JournalTestFlash{pages, kPageSize, 10});   // torn write
+  EXPECT_FALSE(cancelJob(failing, tail));
+  failing.scan(tail);
+  EXPECT_EQ(tail.last_type, kRecJob);   // still a valid, resumable job
+  EXPECT_EQ(tail.size_new, 5000u);
+}
+
 int main(int argc, char **argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

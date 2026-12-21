@@ -11,6 +11,17 @@ copy job from the status journal in `NrfOtaLayout.h`.
   is minimal SPI mode bit bang, slow but small, with no nrfx dependency.
 * A fresh image gets 3 trial boots without a confirm record before Stage0
   restores the backup or swaps back.
+* Before the first erase in the app area Stage0 hashes the image it is about
+  to install (the staged image, the QSPI backup for a revert, or Slot B)
+  against the SHA-256 in the job record. A job that fails this check, has
+  impossible sizes, or (QSPI) cannot write its backup is cancelled with a
+  confirm record for the installed image, and the installed app boots. A
+  dead or unreadable external flash therefore costs the update, not the node.
+  QSPI builds also hash the app area after the copy, and wake the flash from
+  deep power-down (`0xAB`) first.
+* Once the app area is being rewritten there is nothing else to boot: a copy
+  or verify error halts, the watchdog resets after 60 s, and the job resumes
+  from the journal. That retry is not bounded.
 * A 60 s hardware watchdog guards a copy job and the trial boots that follow
   it: it starts before the copy, is fed through the page loop, and stays
   running across the jump, so a hung copy or a hung new image resets the node
@@ -56,4 +67,7 @@ adafruit-nrfutil dfu serial -p /dev/ttyACM0 -b 115200 --singlebank -pkg <Board>_
 
 Bench status: the dual-slot path is validated on the T1000-E for a full LoRa
 image apply and rollback. The QSPI path is not hardware-tested. Power-loss
-injection is covered by native tests only.
+injection is covered by native tests only. The hash gates and the job cancel
+were added after that bench run: their SHA-256 and journal logic are covered
+by native tests, the loader paths are not yet run on hardware. A node gets
+them only through a new seed; LoRa OTA does not replace Stage0.
