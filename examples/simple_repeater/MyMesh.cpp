@@ -1457,7 +1457,7 @@ void MyMesh::begin(FILESYSTEM *fs) {
   acl.load(_fs, self_id);
   filter.begin(fs);
   filter.setStorageProbe([](void* ctx, const char* file, uint32_t bytes) {
-    return fsStagedSaveFits((FILESYSTEM*)ctx, file, bytes);
+    return fsStagedSaveFits((FILESYSTEM*)ctx, file, bytes, strcmp(file, SPAM_NAMES_FILE) == 0);
   }, fs);
   modelBegin(fs);
   ham.load(_fs);

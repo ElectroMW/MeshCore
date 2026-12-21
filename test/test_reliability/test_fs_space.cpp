@@ -44,3 +44,12 @@ TEST(FsSpace, OtherPlatformsReportFits) {
   NativeFS fs;
   EXPECT_TRUE(fsStagedSaveFits(&fs, "/filter_cfg", 1u << 20));
 }
+
+// A single-copy file (the spam name memory) needs its size once: 8200 B is 70 blocks.
+TEST(FsSpace, SingleCopyNeedsItsSizeOncePlusTheMargin) {
+  EXPECT_EQ(fsSpaceBlocksFor(8200), (uint32_t)70);
+  EXPECT_TRUE(fsSingleFits(73, 0, 8200));
+  EXPECT_FALSE(fsSingleFits(72, 0, 8200));
+  EXPECT_TRUE(fsSingleFits(3, 70, 8200));    // its own blocks are freed first
+  EXPECT_FALSE(fsSingleFits(2, 70, 8200));
+}

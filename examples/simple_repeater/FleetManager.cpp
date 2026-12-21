@@ -680,7 +680,7 @@ bool FleetManager::saveFloor(FILESYSTEM* fs) {
   uint16_t crc = crc16_ccitt(rec, 7);
   rec[7] = (uint8_t)(crc & 0xFF);
   rec[8] = (uint8_t)(crc >> 8);
-  File f = fsOpenWrite(fs, FLEET_SEEN_FILE);
+  File f = fsOpenRewrite(fs, FLEET_SEEN_FILE, sizeof(rec));
   if (!f) return false;
   size_t n = f.write(rec, sizeof(rec));
   f.flush();

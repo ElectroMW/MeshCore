@@ -32,6 +32,12 @@ inline bool fsStagedSetFits(uint32_t free_blocks, uint32_t own_blocks, uint32_t 
   return free_blocks + own_blocks >= 3 * fsSpaceBlocksFor(new_bytes) + FS_SPACE_MARGIN_BLOCKS;
 }
 
+// A single-copy file (PacketFilter.cpp saveSingle: the old copy is removed
+// before the new one is written) needs its own size once, plus the margin.
+inline bool fsSingleFits(uint32_t free_blocks, uint32_t own_blocks, uint32_t new_bytes) {
+  return free_blocks + own_blocks >= fsSpaceBlocksFor(new_bytes) + FS_SPACE_MARGIN_BLOCKS;
+}
+
 #if defined(NRF52_PLATFORM)
 #include <Adafruit_LittleFS.h>
 #include "PersistUtil.h"
@@ -52,8 +58,8 @@ inline uint32_t fsSpaceFileBlocks(FILESYSTEM* fs, const char* name, const char* 
   return n;
 }
 
-// Reads filesystem metadata only; nothing is written.
-inline bool fsStagedSaveFits(FILESYSTEM* fs, const char* name, uint32_t new_bytes) {
+// Reads filesystem metadata only; nothing is written. `single`: a single-copy file.
+inline bool fsStagedSaveFits(FILESYSTEM* fs, const char* name, uint32_t new_bytes, bool single = false) {
   uint32_t used = 0;
   fs->_lockFS();
   lfs_t* lfs = fs->_getFS();
@@ -64,9 +70,9 @@ inline bool fsStagedSaveFits(FILESYSTEM* fs, const char* name, uint32_t new_byte
   const uint32_t own = fsSpaceFileBlocks(fs, name, "") +
                        fsSpaceFileBlocks(fs, name, PERSIST_BAK_SUFFIX) +
                        fsSpaceFileBlocks(fs, name, PERSIST_TMP_SUFFIX);
-  return fsStagedSetFits(total - used, own, new_bytes);
+  return single ? fsSingleFits(total - used, own, new_bytes) : fsStagedSetFits(total - used, own, new_bytes);
 }
 #else
 template <typename FS>
-inline bool fsStagedSaveFits(FS*, const char*, uint32_t) { return true; }
+inline bool fsStagedSaveFits(FS*, const char*, uint32_t, bool = false) { return true; }
 #endif

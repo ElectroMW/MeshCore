@@ -274,9 +274,9 @@ range 1 to 100). Lower catches more floods and risks more false drops. Check
 "Never seen this sender name" is one of the strongest signals, so the
 repeater keeps a compact memory of the names it has seen (an 8 KB Bloom filter
 that ages names out over one to two weeks). That memory is saved to flash
-(`/spam_names`) an hour after the scorer starts and then once a day if
+(`/spam_names`) an hour after the scorer starts and then every two days if
 anything was scored (each save erases flash pages, and a remote node's flash
-has to last years), and restored at boot, so a reboot does not make every
+has to last years; on nRF52 the save is skipped while the filesystem has no room for it), and restored at boot, so a reboot does not make every
 regular look new. It is kept as a single copy (no backup or scratch file): the
 filesystem on nRF52 boards is 28 KB and has no room for three. If power fails
 during that write, the file is rejected at the next boot and the scorer warms
@@ -310,7 +310,7 @@ rate, while a day without drops let a whole flood through.) `filter spam` shows 
 A repeater needs to have been up for an hour for the first save to happen.
 Reboot it sooner and it warms up again. A memory saved part of the way through
 its warm-up (the first message came some time after boot) records the minutes
-still owed, and the repeater that restores it finishes them before it drops. Names first seen in the day before
+still owed, and the repeater that restores it finishes them before it drops. Names first seen in the two days before
 a reboot may look new again afterwards. A firmware update that changes the
 memory's format also starts a fresh warm-up.
 

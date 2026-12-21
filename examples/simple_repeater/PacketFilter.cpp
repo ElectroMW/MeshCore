@@ -1510,7 +1510,7 @@ bool FilterRules::saveFlowState(FILESYSTEM* fs) {
   const size_t n = flow.stateEncode(buf, FLOW_STATE_MAX);
   const uint16_t crc = crc16_ccitt(buf, n);
   buf[n] = (uint8_t)crc; buf[n + 1] = (uint8_t)(crc >> 8);
-  File file = fsOpenWrite(fs, FLOW_STATE_FILE);
+  File file = fsOpenRewrite(fs, FLOW_STATE_FILE, n + 2);
   if (!file) return false;
   const bool ok = file.write(buf, n + 2) == n + 2;
   file.close();
@@ -1601,14 +1601,17 @@ void FilterRules::loadSpamNames(FILESYSTEM* fs) {
 // does anything else. The price is a power cut during the write: the file fails
 // its CRC at the next boot and the scorer warms up again (flags, no drops).
 // Scratch and backup copies left by older firmware are removed first.
-static bool saveSingle(FILESYSTEM* fs, const char* name, PersistWriteFn writeFn, void* ctx, PersistValidateFn validateFn) {
+// in_place: the file's fixed size when it is small enough to be rewritten over
+// itself (fsOpenRewrite), 0 to remove it first.
+static bool saveSingle(FILESYSTEM* fs, const char* name, PersistWriteFn writeFn, void* ctx, PersistValidateFn validateFn,
+                       size_t in_place = 0) {
   char other[64];
   persistPath(other, sizeof(other), name, PERSIST_TMP_SUFFIX);
   if (fs->exists(other)) fs->remove(other);
   persistPath(other, sizeof(other), name, PERSIST_BAK_SUFFIX);
   if (fs->exists(other)) fs->remove(other);
-  if (fs->exists(name)) fs->remove(name);   // free its blocks before the new copy needs them
-  File f = fsOpenWrite(fs, name);
+  if (!in_place && fs->exists(name)) fs->remove(name);   // free its blocks before the new copy needs them
+  File f = in_place ? fsOpenRewrite(fs, name, in_place) : fsOpenWrite(fs, name);
   if (!f) return false;
   bool ok = writeFn(f, ctx);
   f.flush();
@@ -1624,6 +1627,9 @@ static bool saveSingle(FILESYSTEM* fs, const char* name, PersistWriteFn writeFn,
 
 bool FilterRules::saveSpamNames(FILESYSTEM* fs) {
   if (!spam.hasState()) return false;   // switched off: the saved copy stays as it is
+  // A write that runs out of space part way costs erases for nothing and can
+  // leave LittleFS refusing new files until the next boot: ask first.
+  if (fits_fn && !fits_fn(fits_ctx, SPAM_NAMES_FILE, SPAM_NAMES_HDR + SPAM_NAMES_BYTES + 2)) return false;
   return saveSingle(fs, SPAM_NAMES_FILE, spamNamesWrite, this, spamNamesValidate);
 }
 
@@ -1684,7 +1690,7 @@ void FilterRules::loadSpamLines(FILESYSTEM* fs) {
 
 bool FilterRules::saveSpamLines(FILESYSTEM* fs) {
   if (!spam.hasState()) return false;
-  return saveSingle(fs, SPAM_LINES_FILE, spamLinesWrite, this, spamLinesValidate);
+  return saveSingle(fs, SPAM_LINES_FILE, spamLinesWrite, this, spamLinesValidate, SPAM_CONV_BYTES + 2);
 }
 
 // ---------------------------------------------------------------- CLI commands

@@ -41,10 +41,13 @@
 #define SPAM_CFG_FILE          "/spam_cfg"
 #define SPAM_NAMES_FILE        "/spam_names"   // scorer name memory, so a reboot does not make regulars look new
 // The scorer's memory is 8 KB on a 28 KB filesystem (nRF52), so it is written
-// rarely and as a single copy: an hour after the scorer starts, then once a
-// day if anything was scored. A failed save doubles its wait, 1 h up to 24 h.
+// rarely and as a single copy: an hour after the scorer starts, then every two
+// days if anything was scored. A failed save doubles its wait, 1 h up to 24 h.
+// Every save rewrites the flash page that holds the root directory about five
+// times (compare/round5/lfs): at one save a day, with the flow baselines, that
+// page would reach its rated 10,000 erases in under five years.
 #define SPAM_NAMES_FIRST_S     3600
-#define SPAM_NAMES_SAVE_S      (24UL * 3600UL)
+#define SPAM_NAMES_SAVE_S      (48UL * 3600UL)
 #define SPAM_NAMES_RETRY_MAX_S (24UL * 3600UL)
 #define SPAM_LINES_FILE        "/spam_lines"   // convicted-line memory (days), saved with the names
 #define SPAM_LAST_N            64     // about a day of drops on a busy repeater (~2.3 KB)

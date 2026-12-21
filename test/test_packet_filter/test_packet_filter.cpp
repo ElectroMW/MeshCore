@@ -5335,6 +5335,24 @@ TEST(FilterStorageProbe, ChannelThatWouldNotSaveIsRefused) {
   EXPECT_NE(filter.findChannel("#a"), nullptr);
 }
 
+// The 8 KB name memory is not written when the filesystem has no room for it:
+// a write that runs out part way wears flash for nothing.
+TEST(FilterStorageProbe, NameMemoryIsNotWrittenWhenItCannotFit) {
+  NativeFS fs;
+  FilterRules filter;
+  FakeStorage store;
+  filter.setStorageProbe(FakeStorage::fits, &store);
+  filter.setSpamMode(SPAM_MODE_SHADOW);
+  store.limit = 4000;
+  EXPECT_FALSE(filter.saveSpamNames(&fs));
+  EXPECT_EQ(store.last_file, std::string(SPAM_NAMES_FILE));
+  EXPECT_EQ(store.last_bytes, (uint32_t)(SPAM_NAMES_HDR + SPAM_NAMES_BYTES + 2));
+  EXPECT_FALSE(fs.exists(SPAM_NAMES_FILE));
+  EXPECT_TRUE(filter.saveSpamLines(&fs));   // the small file is still saved
+  store.limit = UINT32_MAX;
+  EXPECT_TRUE(filter.saveSpamNames(&fs));
+}
+
 TEST(FilterStorageProbe, ReplyFitsTheCliBound) {
   EXPECT_LT(strlen(kStorageFull), (size_t)CLI_REPLY_MAX);
 }

@@ -98,6 +98,22 @@ inline File fsOpenWrite(FILESYSTEM* fs, const char* name) {
 #endif
 }
 
+// Open a small single-copy file to write `bytes` over it from the start. On the
+// nRF52's LittleFS the new blocks are written first and the directory entry
+// changes once, on close: one write to the directory's flash page instead of
+// three (remove, create, close), and a power cut leaves the old copy whole.
+// A file that would shrink, and every other platform, is recreated as before.
+inline File fsOpenRewrite(FILESYSTEM* fs, const char* name, size_t bytes) {
+#if defined(NRF52_PLATFORM)
+  File f = fs->open(name, FILE_O_WRITE);   // existing or new, positioned at its end
+  if (f && f.size() <= bytes && f.seek(0)) return f;
+  if (f) f.close();
+#else
+  (void)bytes;
+#endif
+  return fsOpenWrite(fs, name);
+}
+
 // ---------------------------------------------------------------- staged save
 //
 // Truncating the live config in place destroys the only good copy the moment a

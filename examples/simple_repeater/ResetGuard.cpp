@@ -68,7 +68,7 @@ bool ResetLog::save(FILESYSTEM* fs) {
   rec[6] = (uint8_t)(crc & 0xFF);
   rec[7] = (uint8_t)(crc >> 8);
 
-  File f = fsOpenWrite(fs, RESET_LOG_FILE);
+  File f = fsOpenRewrite(fs, RESET_LOG_FILE, sizeof(rec));
   if (!f) return false;
   size_t n = f.write(rec, sizeof(rec));
   f.flush();
