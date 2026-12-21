@@ -297,18 +297,8 @@ int MyMesh::handleRequest(ClientInfo *sender, uint32_t sender_timestamp, uint8_t
   // memcpy(reply_data, &now, 4);   // response packets always prefixed with timestamp
   memcpy(reply_data, &sender_timestamp, 4); // reflect sender_timestamp back in response packet (kind of like a 'tag')
 
-  if (payload_len >= 2 && payload[0] == REQ_TYPE_OTA && sender->isAdmin()) {  // OTA ops
-    // The companion zero-pads the reply plaintext to a 16-byte block, so the
-    // frame carries its own length: [REQ_TYPE_OTA][frame_len][frame…]. Anything
-    // after frame_len bytes of frame is padding.
-    const uint8_t flen = payload[1];
-    if (payload_len < (size_t)2 + flen) return 0;   // truncated: no reply
-    uint8_t report[OTA_REPORT_MAX];
-    size_t rlen = ota.onFrame(payload + 2, flen, report, sizeof(report));
-    if (rlen == 0) return 0;   // non-ask op (or nothing accepted): no response, like any unknown REQ
-    memcpy(&reply_data[4], report, rlen);
-    return 4 + (int)rlen;
-  }
+  // REQ_TYPE_OTA from an admin never reaches here: onPeerDataRecv() hands it
+  // to otaDefer() and loop() applies it.
 
   if (payload[0] == REQ_TYPE_GET_STATUS) {  // guests can also access this now
     RepeaterStats stats;
@@ -969,6 +959,65 @@ void MyMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32
   }
 }
 
+// OTA ops from an admin client. The companion zero-pads the request plaintext
+// to a 16-byte block, so the frame carries its own length:
+// [REQ_TYPE_OTA][frame_len][frame...]; anything after frame_len bytes is
+// padding. Nothing is applied here: the frame and what the reply needs are
+// parked for otaService(). Returns true when the request was an OTA op
+// (parked, truncated or dropped), false when it is not one.
+bool MyMesh::otaDefer(mesh::Packet* packet, ClientInfo* client, const uint8_t* secret,
+                      uint32_t timestamp, const uint8_t* payload, size_t payload_len) {
+  if (payload_len < 2 || payload[0] != REQ_TYPE_OTA || !client->isAdmin()) return false;
+  const uint8_t flen = payload[1];
+  if (payload_len < (size_t)2 + flen || flen > sizeof(ota_pending.frame)) return true;   // truncated: no reply
+  if (ota_pending.busy) return true;   // one frame per loop pass: drop, the client re-sends
+  OtaPending& p = ota_pending;
+  p.busy = true;
+  p.client = client;
+  p.timestamp = timestamp;
+  p.frame_len = flen;
+  memcpy(p.frame, payload + 2, flen);
+  memcpy(p.secret, secret, sizeof(p.secret));
+  p.flood = packet->isRouteFlood();
+  p.path_len = packet->path_len;
+  memcpy(p.path, packet->path, sizeof(p.path));
+  p.path_hash_size = packet->getPathHashSize();
+  return true;
+}
+
+// Apply the parked OTA frame and send its report, routed exactly as
+// onPeerDataRecv() routes a REQ's response. Called from loop() right after the
+// mesh loop, so the frame is handled in the pass it arrived in.
+void MyMesh::otaService() {
+  if (!ota_pending.busy) return;
+  OtaPending& p = ota_pending;
+  p.busy = false;
+  uint8_t report[OTA_REPORT_MAX];
+  size_t rlen = ota.onFrame(p.frame, p.frame_len, report, sizeof(report));
+  if (rlen == 0) return;   // non-ask op (or nothing accepted): no response, like any unknown REQ
+  ClientInfo* client = p.client;
+  memcpy(reply_data, &p.timestamp, 4);   // reflect the sender timestamp, as handleRequest() does
+  memcpy(&reply_data[4], report, rlen);
+  const int reply_len = 4 + (int)rlen;
+  client->last_req_timestamp = p.timestamp;
+  client->last_activity = getRTCClock()->getCurrentTime();
+  if (p.flood) {
+    mesh::Packet* path = createPathReturn(client->id, p.secret, p.path, p.path_len,
+                                          PAYLOAD_TYPE_RESPONSE, reply_data, reply_len);
+    if (path) sendFloodReply(path, SERVER_RESPONSE_DELAY, p.path_hash_size);
+  } else {
+    mesh::Packet* reply =
+        createDatagram(PAYLOAD_TYPE_RESPONSE, client->id, p.secret, reply_data, reply_len);
+    if (reply) {
+      if (client->out_path_len != OUT_PATH_UNKNOWN) {
+        sendDirect(reply, client->out_path, client->out_path_len, SERVER_RESPONSE_DELAY);
+      } else {
+        sendFloodReply(reply, SERVER_RESPONSE_DELAY, p.path_hash_size);
+      }
+    }
+  }
+}
+
 void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, const uint8_t *secret,
                             uint8_t *data, size_t len) {
   int i = matching_peer_indexes[sender_idx];
@@ -983,6 +1032,7 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
     memcpy(&timestamp, data, 4);
 
     if (timestamp > client->last_req_timestamp) { // prevent replay attacks
+      if (otaDefer(packet, client, secret, timestamp, &data[4], len - 4)) return;
       int reply_len = handleRequest(client, timestamp, &data[4], len - 4);
       if (reply_len == 0) return; // invalid command
 
@@ -2155,6 +2205,7 @@ void MyMesh::loop() {
 #endif
 
   mesh::Mesh::loop();
+  otaService();   // the OTA frame this pass received, applied outside the receive path
   msync.loop(millis() / 1000);
   modelService();
 
