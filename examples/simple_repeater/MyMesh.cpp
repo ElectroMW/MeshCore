@@ -598,7 +598,9 @@ bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
   // fleet packet is never counted as a battery drop and relays even while
   // suspended); every other packet is the gate's to count and gate exactly
   // as before.
-  if (fleet.checkForward(packet) && !battGate.checkForward()) return false;   // battery gate: repeating suspended (low battery)
+  const bool fleet_pkt = !fleet.checkForward(packet);
+  if (!fleet_pkt && !battGate.checkForward()) return false;   // battery gate: repeating suspended (low battery)
+  filter.setFlowNoHold(fleet_pkt);   // nor does the flow guard hold a verified fleet packet
   // est_air_ms only feeds the filter's airtime telemetry, so it is computed
   // only when the filter is enabled; with `filter off` nothing about the
   // receive path is spent on it (the value would never be read).

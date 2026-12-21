@@ -34,6 +34,7 @@
 #include "PersistUtil.h"
 #include "AdvertRateLimiter.h"
 #include "SpamScorer.h"
+#include "FlowGuard.h"
 
 // Spam scorer config: its own small file, so the frozen v7 rule records are
 // untouched. Record: version, mode (SPAM_MODE_*), threshold (1..100).
@@ -49,6 +50,13 @@
 #define SPAM_LAST_N            64     // about a day of drops on a busy repeater (~2.3 KB)
 #define SPAM_CFG_VERSION       1
 #define SPAM_CFG_RECORD_BYTES  3
+
+// Flow guard config (FlowGuard.h): its append-only fields, then a CRC-16.
+#define FLOW_CFG_FILE          "/flow_cfg"
+// Flow guard baselines (FlowGuard::stateEncode), then a CRC-16: at most 123
+// bytes, written in place every few hours. No .tmp and no .bak: a torn write
+// fails the CRC and the guard starts cold.
+#define FLOW_STATE_FILE        "/flow_base"
 
 // actions
 #define FILTER_ACT_ALLOW     0
@@ -244,6 +252,10 @@ class FilterRules {
   uint32_t spam_drops;         // packets dropped by the scorer (RAM-only)
   uint32_t spam_reply_held;    // replies to a just-flagged sender: dropped (drop mode) or counted (RAM-only)
   LazySave spam_save;          // spam config dirty flag, written back by loop()
+  FlowGuard flow;              // outcome-based mesh degradation tier
+  const mesh::Packet* flow_read_pkt = NULL;   // the packet checkContent() last saw decrypted: not opaque to the flow guard
+  bool flow_no_hold = false;   // the packet about to be checked is never held by the flow guard
+  LazySave flow_save;          // flow config dirty flag, written back by loop()
   uint32_t spam_names_saved_s; // uptime of the last name-memory save attempt
   uint32_t spam_names_wait_s;  // ...and how long after it the next one is due
   uint32_t spam_names_mark;    // messages scored at the last good save: nothing new, nothing to write
@@ -403,6 +415,16 @@ public:
   bool spamNamesLoaded() const { return spam.namesLoaded(); }
   uint32_t spamWarmRemaining() { return spam.warmRemaining(uptimeSeconds()); }
   void saveSpam(FILESYSTEM* fs);
+  // Flow guard: sees every packet the filter sees; in hold mode it decides a
+  // packet only when no rule did. The CLI changes RAM only; loop() saves.
+  FlowGuard& flowGuard() { return flow; }
+  void loadFlow(FILESYSTEM* fs);
+  void saveFlow(FILESYSTEM* fs);
+  void loadFlowState(FILESYSTEM* fs);
+  bool saveFlowState(FILESYSTEM* fs);
+  // Set before checkPacket() for a packet the flow guard must not hold (a
+  // verified fleet-channel packet); it stays set until the next call.
+  void setFlowNoHold(bool on) { flow_no_hold = on; }
   uint32_t getBudgetAborts() const { return budget_aborts; }
   uint64_t getAirSavedMs() const { return air_saved_ms; }   // airtime not relayed (drops)
   uint64_t getAirEvaluatedMs() const { return air_evaluated_ms; }
@@ -425,6 +447,8 @@ private:
   void billEvaluated(uint32_t est_air_ms) { air_evaluated_ms += est_air_ms; }
   void billSaved(uint32_t est_air_ms) { air_saved_ms += est_air_ms; }
   bool regexMatches(const char* pattern, const char* subject);
+  // Feed the flow guard one heard packet; true when it holds the packet (airtime billed).
+  bool flowHolds(const mesh::Packet* pkt, uint64_t now_millis, uint32_t est_air_ms, bool may_hold);
   bool channelMatchesStore(const FilterRule* r, const mesh::GroupChannel& channel) const;
   // match gates + commit, shared by checkPacket()/checkContent(): run the prob
   // roll and the throttle gate; when the rule decides, record the hit, bill

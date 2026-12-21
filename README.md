@@ -43,6 +43,19 @@ the operator's own key.
 
 → Full guide: **[SPAM.md](./SPAM.md)**
 
+### 🚦 Flow guard
+
+Where the spam scorer judges one message, the flow guard judges the effect on
+the mesh. It counts airtime by where traffic enters (first hop and channel),
+needs no channel keys, and flags a source that takes a quarter of everything
+the repeater hears while running at several times its own usual week. It only
+reports by default; in `hold` mode it stops repeating that source's far
+traffic while the mesh is busy. Local traffic is never held, a hub that is
+always busy is judged against itself, and an operator allowlist exempts the
+hubs and channels you depend on.
+
+→ Full guide: **[FLOW.md](./FLOW.md)**
+
 ### 🔋 Battery gate
 
 A configurable low-battery cut-off: below a set voltage the repeater stops

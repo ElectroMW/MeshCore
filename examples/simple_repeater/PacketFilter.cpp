@@ -71,6 +71,8 @@ void FilterRules::begin(FILESYSTEM* fs) {
   load(fs);
   loadSpam(fs);
   loadSpamState(fs);
+  loadFlow(fs);
+  loadFlowState(fs);
 
   // pre-provision the well-known Public channel on a fresh node
   if (fresh && findChannel("Public") == NULL) {
@@ -85,6 +87,10 @@ void FilterRules::loop(FILESYSTEM* fs) {
   uptimeMillis(millis());
   if (save_flag.due()) save(fs);
   if (spam_save.due()) saveSpam(fs);
+  if (enabled) flow.tick(uptimeSeconds());
+  if (flow.takeDirty()) flow_save.markDirty();   // a `filter flow` edit: saved here, never in the handler
+  if (flow_save.due()) saveFlow(fs);
+  if (enabled && flow.stateDue(uptimeSeconds())) flow.stateSaved(uptimeSeconds(), saveFlowState(fs));
   loadSpamState(fs);   // the scorer was just switched on: its memory is allocated only then
   // After the config saves above, so a names save that cannot fit never keeps
   // an operator's edit from being written.
@@ -491,6 +497,7 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
   clearContentVerdict();
   if (stash_matched && memcmp(pkt_hash.get(), stash_hash, MAX_HASH_SIZE) == 0) {
     if (stash_verdict != FILTER_ACT_DROP) billEvaluated(est_air_ms);
+    if (stash_verdict != FILTER_ACT_DROP && flowHolds(pkt, now, est_air_ms, stash_verdict == FILTER_ACT_ALLOW)) return FILTER_ACT_DROP;
     return stash_verdict;
   }
 
@@ -503,6 +510,7 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
     if (!ruleMatchesPacket(r, pkt, payload_type, region)) continue;
     if (decideMatch(r, pkt_hash, now, est_air_ms, action)) break;   // first match wins
   }
+  if (flowHolds(pkt, now, est_air_ms, action == FILTER_ACT_ALLOW)) return FILTER_ACT_DROP;
   if (action == FILTER_ACT_DROP) return FILTER_ACT_DROP;
 
   // limiter runs unless the rule list already dropped; forward adverts too
@@ -611,6 +619,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   clearContentVerdict();
   if (!enabled) return FILTER_ACT_ALLOW;
   if (type != PAYLOAD_TYPE_GRP_TXT && type != PAYLOAD_TYPE_GRP_DATA) return FILTER_ACT_ALLOW;
+  flow_read_pkt = pkt;   // decrypted here: the flow guard may hold it at the ordinary thresholds
   // An empty store can match nothing, so a fresh node does no content work at
   // all: no parse, no stack buffers, no packet hash for the stash.
   if (num_rules == 0 && spam.getMode() == SPAM_MODE_OFF) return FILTER_ACT_ALLOW;
@@ -681,7 +690,10 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   }
 
   // Content drops never reach the forwarding hook; passes are counted in checkPacket().
-  if (verdict == FILTER_ACT_DROP) billEvaluated(est_air_ms);
+  if (verdict == FILTER_ACT_DROP) {
+    billEvaluated(est_air_ms);
+    flowHolds(pkt, now, 0, false);   // heard all the same: it counts towards its flow
+  }
 
   // Stash the verdict for checkPacket() within this receive. Content drops skip
   // that hook, so MyMesh::onRecvPacket() clears any unconsumed verdict on return.
@@ -1398,6 +1410,95 @@ void FilterRules::saveSpam(FILESYSTEM* fs) {
   else spam_save.retryLater();
 }
 
+// ---------------------------------------------------------------- flow guard config
+// FlowGuard::configEncode() bytes, then a CRC-16 over them.
+
+bool FilterRules::flowHolds(const mesh::Packet* pkt, uint64_t now_millis, uint32_t est_air_ms, bool may_hold) {
+  if (flow.getMode() == FLOW_MODE_OFF) return false;
+  const uint8_t type = pkt->getPayloadType();
+  const bool group = type == PAYLOAD_TYPE_GRP_TXT || type == PAYLOAD_TYPE_GRP_DATA;
+  const uint8_t hops = pkt->getPathHashCount();
+  // A group packet nobody decrypted for this node is opaque: held only when
+  // its flow is extreme. The mark is used once, so it cannot outlive its packet
+  // by more than one call.
+  uint8_t flags = may_hold && !flow_no_hold ? FLOW_MAY_HOLD : 0;
+  if (group && flow_read_pkt != pkt) flags |= FLOW_OPAQUE;
+  if (type == PAYLOAD_TYPE_GRP_DATA) flags |= FLOW_DATA;
+  flow_read_pkt = NULL;
+  if (flow.observe((uint32_t)(now_millis / 1000), pkt->isRouteFlood(), group, group ? pkt->payload[0] : type, hops,
+                   hops > 0 ? pkt->path[0] : 0, (uint16_t)pkt->getRawLength(), flags) != FLOW_TIER_HOLD) return false;
+  billSaved(est_air_ms);
+  return true;
+}
+
+static bool flowWriteFile(File& f, void* ctx) {
+  uint8_t buf[FLOW_CFG_MAX + 2];
+  const size_t n = ((FilterRules*)ctx)->flowGuard().configEncode(buf, FLOW_CFG_MAX);
+  if (n == 0) return false;
+  const uint16_t crc = crc16_ccitt(buf, n);
+  buf[n] = (uint8_t)crc; buf[n + 1] = (uint8_t)(crc >> 8);
+  return f.write(buf, n + 2) == n + 2;
+}
+
+// Reads a flow config or saved state into `buf` (`cap` bytes); returns its length without the CRC, 0 if bad.
+static size_t flowReadFile(File& f, uint8_t* buf, size_t cap = FLOW_CFG_MAX + 2) {
+  const int got = f.read(buf, cap);
+  if (got < 4) return 0;
+  const size_t n = (size_t)got - 2;
+  if (crc16_ccitt(buf, n) != (uint16_t)(buf[n] | buf[n + 1] << 8)) return 0;
+  return FlowGuard::configValid(buf, n) ? n : 0;
+}
+
+static bool flowValidateFile(File& f, void* ctx) {
+  (void)ctx;
+  uint8_t buf[FLOW_CFG_MAX + 2];
+  return flowReadFile(f, buf) != 0;
+}
+
+void FilterRules::loadFlow(FILESYSTEM* fs) {
+  flow_save.reset();
+  char path[64];
+  PersistLoadSource src = chooseConfigToLoad(fs, FLOW_CFG_FILE, flowValidateFile, NULL, path, sizeof(path));
+  if (src == PERSIST_LOAD_NONE) return;
+  File file = fsOpenRead(fs, path);
+  if (!file) return;
+  uint8_t buf[FLOW_CFG_MAX + 2];
+  const size_t n = flowReadFile(file, buf);
+  file.close();
+  if (n == 0) return;
+  flow.configDecode(buf, n);
+  if (src == PERSIST_LOAD_RECOVERED) flow_save.markDirty();
+}
+
+void FilterRules::saveFlow(FILESYSTEM* fs) {
+  bool ok = saveStaged(fs, FLOW_CFG_FILE, flowWriteFile, this,
+                       flowValidateFile, NULL, flowValidateFile, NULL);
+  if (ok) flow_save.clear();
+  else flow_save.retryLater();
+}
+
+void FilterRules::loadFlowState(FILESYSTEM* fs) {
+  File file = fsOpenRead(fs, FLOW_STATE_FILE);
+  if (!file) return;
+  uint8_t buf[FLOW_STATE_MAX + 2];
+  const size_t n = flowReadFile(file, buf, sizeof(buf));
+  file.close();
+  if (n != 0) flow.stateDecode(buf, n);
+}
+
+// Called by loop() when FlowGuard::stateDue(), which also spaces out retries.
+bool FilterRules::saveFlowState(FILESYSTEM* fs) {
+  uint8_t buf[FLOW_STATE_MAX + 2];
+  const size_t n = flow.stateEncode(buf, FLOW_STATE_MAX);
+  const uint16_t crc = crc16_ccitt(buf, n);
+  buf[n] = (uint8_t)crc; buf[n + 1] = (uint8_t)(crc >> 8);
+  File file = fsOpenWrite(fs, FLOW_STATE_FILE);
+  if (!file) return false;
+  const bool ok = file.write(buf, n + 2) == n + 2;
+  file.close();
+  return ok;
+}
+
 // ---------------------------------------------------------------- spam name memory
 // Header (SPAM_NAMES_HDR), the two Bloom generations, CRC-16 over header and
 // generations, so a damaged header cannot pass on its range checks alone.
@@ -1959,7 +2060,7 @@ static bool cliRuleIdx(FilterRules& filter, char* arg, int& idx, char* reply) {
   return true;
 }
 
-#define FILTER_USAGE "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|spam|stats"
+#define FILTER_USAGE "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|spam|flow|stats"
 #define SPAM_USAGE "Err - usage: spam [off|shadow|drop|threshold <1-100>|last [model] [<skip>]|reset]"
 
 void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap* regions) {
@@ -2129,6 +2230,8 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
         snprintf(reply, CLI_REPLY_MAX, "OK - spam %s", mode_names[m]);
       }
     }
+  } else if (strcmp(cmd, "flow") == 0) {
+    filter.flowGuard().cli(p, reply, filter.uptimeSeconds());
   } else if (strcmp(cmd, "stats") == 0) {
     char* sub = nextToken(&p);
     if (sub == NULL) {

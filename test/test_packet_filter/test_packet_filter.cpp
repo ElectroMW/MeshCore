@@ -3950,7 +3950,7 @@ TEST_F(FilterTest, OnOffTogglesAndKeepsConfig) {
 
 TEST_F(FilterTest, UnknownSubcommandPrintsUsage) {
   EXPECT_EQ(cli(filter, "bogus"),
-            "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|spam|stats");
+            "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|spam|flow|stats");
 }
 
 // ---------------------------------------------------------------- filter add: valid parsing
@@ -5658,4 +5658,197 @@ TEST_F(FilterTest, SpamFilterOffSkipsScoring) {
   filter.setEnabled(false);
   spamBurst(filter, FILTER_ACT_ALLOW);
   EXPECT_EQ(filter.getSpamScored(), 0u);
+}
+
+// ---------------------------------------------------------------- flow guard
+// FlowGuard itself is covered in test_flow_guard; these are the filter's hooks:
+// the CLI route, the deferred save and the hold on the forwarding path.
+
+// One group packet through checkPacket(): `hops` out via `hub`. `readable` is
+// a packet this node decrypted (checkContent() saw it first), otherwise the
+// filter cannot read its channel.
+static uint8_t flowPkt(FilterRules& filter, uint32_t now_ms, uint8_t hub, uint8_t chash, uint8_t hops, uint32_t salt,
+                       bool readable = false, uint8_t type = PAYLOAD_TYPE_GRP_TXT) {
+  mesh::Packet pkt = makePacket(ROUTE_TYPE_FLOOD, type, 67, 1, hops);
+  pkt.payload[0] = chash;
+  memcpy(&pkt.payload[3], &salt, 4);
+  if (hops > 0) pkt.path[0] = hub;
+  g_mock_millis = now_ms;
+  if (readable) {
+    mesh::GroupChannel chan;
+    memset(&chan, 0, sizeof(chan));
+    chan.hash[0] = chash;
+    filter.checkContent(&pkt, type, chan, pkt.payload, pkt.payload_len, nullptr);
+  }
+  return filter.checkPacket(&pkt, now_ms, nullptr, 100);
+}
+
+// 25 hours of ordinary traffic (20 first hops on one channel), then a flood via
+// hub f1 on channel 22 until `until_ms`. Returns how many flood packets were dropped.
+// The flood is readable unless `readable` is false, and group text unless `type` says otherwise.
+static int flowFlood(FilterRules& filter, uint32_t until_ms, uint8_t hops = 6, bool readable = true,
+                     uint8_t type = PAYLOAD_TYPE_GRP_TXT, uint32_t every_ms = 20000) {
+  const uint32_t start = 25u * 3600u * 1000u;
+  int dropped = 0;
+  for (uint32_t ms = g_mock_millis / 12000 * 12000 + 12000; ms < until_ms; ms += 4000) {
+    if (ms % 12000 == 0) EXPECT_EQ(flowPkt(filter, ms, (uint8_t)(0x10 + (ms / 12000) % 20), 0x11, 5, ms), FILTER_ACT_ALLOW);
+    if (ms >= start && ms % every_ms == 0 && flowPkt(filter, ms, 0xF1, 0x22, hops, ms, readable, type) == FILTER_ACT_DROP) dropped++;
+  }
+  return dropped;
+}
+
+TEST_F(FilterTest, FlowStatusOverTheFilterCli) {
+  EXPECT_EQ(cli(filter, "flow"), "flow flag; flags 0 (0 pkts); holds 0 (0 pkts); heard 0KB/h; flows 0/16; allow 0; warming up 24h (no holds)");
+  EXPECT_EQ(cli(filter, "flow thr"), "flag 25% 5x 30/h; hold 25% 10x 60/h; busy 16KB/h");
+  EXPECT_EQ(cli(filter, "flow top"), "flow top: none");
+}
+
+TEST_F(FilterTest, FlowDefaultModeNeverDrops) {
+  EXPECT_EQ(flowFlood(filter, 27u * 3600u * 1000u), 0);
+  EXPECT_NE(cli(filter, "flow").find("flow flag; flags 2 ("), std::string::npos);   // seen and reported
+  EXPECT_NE(cli(filter, "flow").find("holds 2 (0 pkts)"), std::string::npos);   // the hub flow and its channel
+}
+
+TEST_F(FilterTest, FlowHoldModeDropsTheFarFloodAndBillsTheAirtime) {
+  cli(filter, "flow hold");
+  const int dropped = flowFlood(filter, 27u * 3600u * 1000u);
+  EXPECT_GT(dropped, 200);
+  EXPECT_EQ(filter.flowGuard().heldPackets(), (uint32_t)dropped);
+  EXPECT_EQ(filter.getAirSavedMs(), (uint64_t)dropped * 100);
+  // local traffic on the flooded channel still passes
+  EXPECT_EQ(flowPkt(filter, g_mock_millis + 1000, 0, 0x22, 0, 1), FILTER_ACT_ALLOW);
+  EXPECT_EQ(flowPkt(filter, g_mock_millis + 1000, 0xF1, 0x22, 1, 2), FILTER_ACT_ALLOW);
+  EXPECT_EQ(flowPkt(filter, g_mock_millis + 1000, 0xF1, 0x22, 6, 3, true), FILTER_ACT_DROP);
+  // the decrypted mark belongs to one packet: the next one that was not decrypted is opaque again
+  EXPECT_EQ(flowPkt(filter, g_mock_millis + 1000, 0xF1, 0x22, 6, 4), FILTER_ACT_ALLOW);
+}
+
+// A verified fleet packet is marked by the mesh before the check (red team
+// CR-04): a flood on the fleet channel's hash must not cut remote admin.
+TEST_F(FilterTest, FlowNeverHoldsAPacketMarkedNoHold) {
+  cli(filter, "flow hold");
+  ASSERT_GT(flowFlood(filter, 27u * 3600u * 1000u), 200);
+  const uint32_t held = filter.flowGuard().heldPackets();
+  filter.setFlowNoHold(true);
+  EXPECT_EQ(flowPkt(filter, g_mock_millis + 1000, 0xF1, 0x22, 6, 3, true), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.flowGuard().heldPackets(), held);
+  filter.setFlowNoHold(false);
+  EXPECT_EQ(flowPkt(filter, g_mock_millis + 1000, 0xF1, 0x22, 6, 4, true), FILTER_ACT_DROP);
+}
+
+// A channel this node cannot read may be telemetry it knows nothing about:
+// flagged at the usual thresholds, held only when extreme. Group data never.
+TEST_F(FilterTest, FlowHoldsAnUnreadableChannelOnlyWhenExtremeAndNeverGroupData) {
+  cli(filter, "flow hold");
+  EXPECT_EQ(flowFlood(filter, 27u * 3600u * 1000u, 6, false), 0);           // 180 an hour, 37% of the airtime
+  EXPECT_NE(cli(filter, "flow").find("holds 2 (0 pkts)"), std::string::npos);
+  EXPECT_GT(flowFlood(filter, 29u * 3600u * 1000u, 6, false, PAYLOAD_TYPE_GRP_TXT, 4000), 1000);   // 900 an hour
+  const uint32_t held = filter.flowGuard().heldPackets();
+  EXPECT_EQ(flowFlood(filter, 30u * 3600u * 1000u, 6, false, PAYLOAD_TYPE_GRP_DATA, 4000), 0);
+  EXPECT_EQ(flowFlood(filter, 31u * 3600u * 1000u, 6, true, PAYLOAD_TYPE_GRP_DATA, 4000), 0);
+  EXPECT_EQ(filter.flowGuard().heldPackets(), held);
+}
+
+// Baselines are saved by the loop every FLOW_SAVE_S into one small file with
+// no .tmp and no .bak (the nRF52 filesystem is 28 KB), and a restart reads them.
+TEST_F(FilterTest, FlowBaselinesAreSavedByTheLoopAndSurviveARestart) {
+  cli(filter, "flow hold");
+  flowFlood(filter, 5u * 3600u * 1000u);
+  filter.loop(&fs);
+  g_mock_millis += LAZY_SAVE_DELAY_MS;
+  filter.loop(&fs);                                 // the mode, through the config's own save
+  ASSERT_TRUE(fs.exists(FLOW_CFG_FILE));
+  EXPECT_FALSE(fs.exists(FLOW_STATE_FILE));         // no baselines before six hours
+  flowFlood(filter, 6u * 3600u * 1000u + 60000);
+  const size_t writes = fs.write_open_attempts;
+  filter.loop(&fs);
+  ASSERT_TRUE(fs.exists(FLOW_STATE_FILE));
+  EXPECT_EQ(fs.write_open_attempts, writes + 1);    // one file, written in place
+  EXPECT_FALSE(fs.exists(FLOW_STATE_FILE ".tmp"));
+  EXPECT_FALSE(fs.exists(FLOW_STATE_FILE ".bak"));
+  EXPECT_LE(fs.files[FLOW_STATE_FILE].size(), (size_t)FLOW_STATE_MAX + 2);
+  filter.loop(&fs);
+  EXPECT_EQ(fs.write_open_attempts, writes + 1);    // and not again until the next one is due
+
+  // a failed save is not retried at loop speed: 12 hours, not 6
+  flowFlood(filter, 12u * 3600u * 1000u + 120000);
+  fs.fail_open = true;
+  filter.loop(&fs);
+  filter.loop(&fs);
+  EXPECT_EQ(fs.write_open_attempts, writes + 2);
+  flowFlood(filter, 18u * 3600u * 1000u + 180000);
+  filter.loop(&fs);
+  EXPECT_EQ(fs.write_open_attempts, writes + 2);
+  fs.fail_open = false;
+  flowFlood(filter, 26u * 3600u * 1000u);
+  filter.loop(&fs);
+  EXPECT_EQ(fs.write_open_attempts, writes + 3);
+
+  const std::string live = cli(filter, "flow top");
+  FilterRules rebooted;
+  rebooted.begin(&fs);
+  EXPECT_NE(cli(rebooted, "flow").find("flows 16/16; allow 0; warming up 1h (no holds)"), std::string::npos) << cli(rebooted, "flow");
+  // an hour for the sliding window, then a flood is held: 24 hours were learned before the restart
+  const uint32_t boot = g_mock_millis;
+  int dropped = 0;
+  for (uint32_t ms = boot / 12000 * 12000 + 12000; ms < boot + 3u * 3600u * 1000u; ms += 4000) {
+    if (ms % 12000 == 0) flowPkt(rebooted, ms, (uint8_t)(0x10 + (ms / 12000) % 20), 0x11, 5, ms);
+    if (ms >= boot + 3600u * 1000u && ms % 20000 == 0 && flowPkt(rebooted, ms, 0xE2, 0x33, 6, ms, true) == FILTER_ACT_DROP) dropped++;
+  }
+  EXPECT_GT(dropped, 200) << live;
+
+  fs.files[FLOW_STATE_FILE][6] ^= 0x01;             // bit rot or a torn write: the CRC no longer matches
+  FilterRules damaged;
+  damaged.begin(&fs);
+  EXPECT_NE(cli(damaged, "flow").find("flows 0/16; allow 0; warming up 24h (no holds)"), std::string::npos);
+  EXPECT_EQ(cli(damaged, "flow").substr(0, 10), "flow hold;");   // the configuration is another file
+}
+
+TEST_F(FilterTest, FlowExplicitForwardRuleAndAllowlistWin) {
+  cli(filter, "flow hold");
+  expectOk(filter, "add chanhash=22 action=forward");
+  EXPECT_EQ(flowFlood(filter, 26u * 3600u * 1000u), 0);
+  expectOk(filter, "del 0");
+  EXPECT_GT(flowFlood(filter, 26u * 3600u * 1000u + 600000), 0);
+  EXPECT_EQ(cli(filter, "flow allow add hop=f1"), "OK - flow allow 0 added");
+  EXPECT_EQ(flowFlood(filter, 26u * 3600u * 1000u + 1200000), 0);
+}
+
+TEST_F(FilterTest, FlowFilterOffObservesNothing) {
+  cli(filter, "flow hold");
+  filter.setEnabled(false);
+  EXPECT_EQ(flowFlood(filter, 27u * 3600u * 1000u), 0);
+  EXPECT_EQ(filter.flowGuard().flowCount(), 0);
+}
+
+TEST_F(FilterTest, FlowConfigIsSavedByTheLoopNotTheCommand) {
+  EXPECT_EQ(cli(filter, "flow hold"), "OK - flow hold");
+  EXPECT_EQ(cli(filter, "flow thr hold 40 12 90"), "OK - flow hold at 40% 12x 90/h");
+  EXPECT_EQ(cli(filter, "flow busy 20"), "OK - flow busy 20KB/h");
+  EXPECT_EQ(cli(filter, "flow allow add hop=a7 chanhash=11"), "OK - flow allow 0 added");
+  const size_t writes = fs.write_open_attempts;
+  EXPECT_FALSE(fs.exists(FLOW_CFG_FILE));           // the handler touched no file
+  filter.loop(&fs);
+  EXPECT_EQ(fs.write_open_attempts, writes);        // nor does the loop, until the delay has passed
+  g_mock_millis += LAZY_SAVE_DELAY_MS;
+  filter.loop(&fs);
+  ASSERT_TRUE(fs.exists(FLOW_CFG_FILE));
+  const size_t after = fs.write_open_attempts;
+  cli(filter, "flow");                              // reading status is not an edit
+  cli(filter, "flow top");
+  g_mock_millis += LAZY_SAVE_DELAY_MS;
+  filter.loop(&fs);
+  EXPECT_EQ(fs.write_open_attempts, after);
+
+  FilterRules rebooted;
+  rebooted.begin(&fs);
+  EXPECT_EQ(cli(rebooted, "flow").substr(0, 10), "flow hold;");
+  EXPECT_EQ(cli(rebooted, "flow thr"), "flag 25% 5x 30/h; hold 40% 12x 90/h; busy 20KB/h");
+  EXPECT_EQ(cli(rebooted, "flow allow"), "allow 1/8: 0:hop=a7,chanhash=11");
+
+  fs.files[FLOW_CFG_FILE][4] ^= 0x01;               // bit rot: the CRC no longer matches
+  FilterRules damaged;
+  damaged.begin(&fs);
+  EXPECT_EQ(cli(damaged, "flow").substr(0, 10), "flow flag;");   // defaults: never hold by default
+  EXPECT_EQ(cli(damaged, "flow allow"), "allow 0/8:");
 }
