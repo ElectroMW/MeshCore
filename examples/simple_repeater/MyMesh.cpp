@@ -1,4 +1,5 @@
 #include "MyMesh.h"
+#include "FsSpace.h"
 #include <helpers/PowerProfile.h>
 #include <algorithm>
 #include <helpers/sensors/LPPDataHelpers.h>
@@ -1450,6 +1451,9 @@ void MyMesh::begin(FILESYSTEM *fs) {
 #endif
   acl.load(_fs, self_id);
   filter.begin(fs);
+  filter.setStorageProbe([](void* ctx, const char* file, uint32_t bytes) {
+    return fsStagedSaveFits((FILESYSTEM*)ctx, file, bytes);
+  }, fs);
   modelBegin(fs);
   ham.load(_fs);
   battGate.begin(fs);

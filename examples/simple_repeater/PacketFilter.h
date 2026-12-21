@@ -272,6 +272,8 @@ class FilterRules {
   } content_verdict;
   bool enabled;
   LazySave save_flag;         // needs save, written back by loop()
+  bool (*fits_fn)(void* ctx, const char* file, uint32_t bytes) = nullptr;
+  void* fits_ctx = nullptr;
 
 public:
   FilterRules();
@@ -359,6 +361,14 @@ public:
   // under the old rules must not be honoured afterwards. markDirty() is the one
   // place every mutation already passes through.
   void markDirty() { clearContentVerdict(); save_flag.markDirty(); }
+
+  // Storage probe (FsSpace.h), set by the firmware. `filter add` and `filter
+  // chan add` ask it whether the config as it now stands can still be saved,
+  // and refuse the change when it cannot: without it the CLI answered OK for
+  // a rule that every save then failed to write. Unset means "fits".
+  typedef bool (*StorageFitsFn)(void* ctx, const char* file, uint32_t bytes);
+  void setStorageProbe(StorageFitsFn fn, void* ctx) { fits_fn = fn; fits_ctx = ctx; }
+  bool configFitsStorage() const;
   uint32_t getLimiterDrops() const { return limiter.getDrops(); }
 
   // Spam scorer. Scores every decrypted group text while mode != off (and the
