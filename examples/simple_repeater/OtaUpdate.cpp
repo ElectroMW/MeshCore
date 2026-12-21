@@ -632,7 +632,9 @@ public:
 // OP_END verification (staged) and hashRunningImage() (running).
 static bool hashSlot(OtaSlotIo* io, bool staged, uint32_t start, uint32_t size, uint8_t out[32]) {
   SHA256 sha;
-  uint8_t buf[1024];
+  // static: 1 KB on the 4 KB loop stack left too little under the callers.
+  // Single-threaded, and nothing here re-enters hashSlot().
+  static uint8_t buf[1024];
   uint32_t off = start;
   const uint32_t end = start + size;
   while (off < end) {
