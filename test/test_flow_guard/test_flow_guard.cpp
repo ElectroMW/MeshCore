@@ -870,29 +870,88 @@ TEST(FlowGuardState, AYoungSavedStateKeepsWarmingUp) {
   EXPECT_GT(r.held, 0);                          // 24 hours learned over two boots
 }
 
-TEST(FlowGuardState, SavesEverySixHoursAndBacksOffWhenTheSaveFails) {
+// Flash wear: while the first day is learned the state is saved every
+// FLOW_SAVE_WARM_S, so a restart resumes the warm-up; after that at most once
+// in FLOW_SAVE_S, and only when what a restart needs has changed.
+TEST(FlowGuardState, SavesSixHourlyWhileWarmingUpThenDailyAndOnlyOnChange) {
+  FlowGuard none;
+  EXPECT_FALSE(none.stateDue(0));                // nothing heard, nothing to save
+  EXPECT_FALSE(none.stateDue(100 * kHour));
+  Sim s;
+  int saves = 0, day1 = 0;
+  uint32_t last = 0;
+  uint8_t buf[FLOW_STATE_MAX];
+  auto step = [&](uint32_t until) {
+    while (s.t < until) {
+      s.run(s.t + 60);
+      if (!s.fg.stateDue(s.t)) continue;
+      if (saves && s.t >= kDay + kHour) EXPECT_GE(s.t - last, FLOW_SAVE_S);
+      else if (saves) EXPECT_GE(s.t - last, FLOW_SAVE_WARM_S);
+      saveState(s.fg, buf, s.t);
+      last = s.t;
+      saves++;
+      if (s.t <= kDay + kHour) day1++;
+    }
+  };
+  step(kDay + kHour);
+  EXPECT_GE(day1, 3);                            // the warm-up is not lost to a restart
+  EXPECT_LE(day1, 5);
+  step(15 * kDay);                               // a steady mesh: nothing a restart needs changes
+  EXPECT_LE(saves - day1, 4) << saves;           // the first learned baselines settle, then the weekly refresh
+  // a new busy hub is established: a change worth a save, but still one a day at most
+  const int before = saves;
+  auto hub = [&](uint32_t now) { if (now % 30 == 0) s.fg.observe(now, true, true, kPublic, 5, 0xE7, 70, true); };
+  while (s.t < 24 * kDay) {
+    s.run(s.t + 60, hub);
+    if (!s.fg.stateDue(s.t)) continue;
+    EXPECT_GE(s.t - last, FLOW_SAVE_S);
+    saveState(s.fg, buf, s.t);
+    last = s.t;
+    saves++;
+  }
+  EXPECT_GT(saves, before);
+  EXPECT_LE(saves - before, 9);
+}
+
+TEST(FlowGuardState, AFailingSaveBacksOff) {
   FlowGuard fg;
-  EXPECT_FALSE(fg.stateDue(0));                  // nothing heard, nothing to save
-  EXPECT_FALSE(fg.stateDue(100 * kHour));
   fg.observe(100, true, true, kPublic, 5, 0x10, 70, true);
-  EXPECT_FALSE(fg.stateDue(100 + FLOW_SAVE_S - 1));
-  EXPECT_TRUE(fg.stateDue(100 + FLOW_SAVE_S));
-  uint32_t t = 100 + FLOW_SAVE_S;
-  fg.stateSaved(t, true);
-  EXPECT_FALSE(fg.stateDue(t + FLOW_SAVE_S - 1));
-  EXPECT_TRUE(fg.stateDue(t + FLOW_SAVE_S));
+  uint32_t t = 100 + FLOW_SAVE_WARM_S;
   // a full or failing disk is asked again after 12, 24, then every 48 hours
   const uint32_t waits[] = { 2, 4, 8, 8, 8 };
   for (uint32_t w : waits) {
-    t += w == 2 ? FLOW_SAVE_S : 0;
     fg.stateSaved(t, false);
-    EXPECT_FALSE(fg.stateDue(t + w * FLOW_SAVE_S - 1)) << w;
-    EXPECT_TRUE(fg.stateDue(t + w * FLOW_SAVE_S)) << w;
-    t += w * FLOW_SAVE_S;
+    EXPECT_FALSE(fg.stateDue(t + w * FLOW_SAVE_WARM_S - 1)) << w;
+    EXPECT_TRUE(fg.stateDue(t + w * FLOW_SAVE_WARM_S)) << w;
+    t += w * FLOW_SAVE_WARM_S;
   }
   fg.stateSaved(t, true);
-  EXPECT_FALSE(fg.stateDue(t + FLOW_SAVE_S - 1));
-  EXPECT_TRUE(fg.stateDue(t + FLOW_SAVE_S));
+  EXPECT_FALSE(fg.stateDue(t + FLOW_SAVE_WARM_S - 1));
+}
+
+// `flow reset` asks for a save at once. When that save fails it must wait
+// like any other: retried every loop pass it wore the root pages out in
+// minutes on a full disk.
+TEST(FlowGuardState, AResetWhoseSaveFailsIsNotRetriedEveryLoopPass) {
+  Sim s;
+  s.run(2 * kDay);
+  uint8_t buf[FLOW_STATE_MAX];
+  saveState(s.fg, buf, s.t);
+  cli(s.fg, "reset", s.t);
+  ASSERT_TRUE(s.fg.stateDue(s.t));
+  int attempts = 0;
+  const uint32_t t0 = s.t;
+  for (uint32_t t = t0; t < t0 + 2 * kDay; t++) {      // the loop, once a second, the disk failing throughout
+    if (!s.fg.stateDue(t)) continue;
+    s.fg.stateSaved(t, false);
+    attempts++;
+  }
+  EXPECT_EQ(attempts, 3);                        // at once, then 12 h and 24 h later
+  EXPECT_FALSE(s.fg.stateDue(t0 + 2 * kDay));
+  // the reset is not forgotten: the next attempt that works writes it
+  ASSERT_TRUE(s.fg.stateDue(t0 + 5 * kDay));
+  s.fg.stateSaved(t0 + 5 * kDay, true);
+  EXPECT_FALSE(s.fg.stateDue(t0 + 5 * kDay + 60));
 }
 
 TEST(FlowGuardState, AResetIsSavedSoARestartDoesNotBringTheOldBaselinesBack) {

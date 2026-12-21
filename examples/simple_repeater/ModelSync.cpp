@@ -2,9 +2,21 @@
 #include "ModelSync.h"
 #include <stdio.h>
 #include <string.h>
+extern "C" {
+#include <sha512.h>   // lib/ed25519: already linked for the signatures
+}
 
 static void put32(uint8_t* p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 static uint32_t get32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+
+static_assert(MS_BEACON_LEN <= 184, "a beacon must fit one packet payload (MAX_PACKET_PAYLOAD)");
+
+// What the beacon carries for one chunk, and what an arriving chunk must match.
+static void chunkHash(const uint8_t* d, size_t n, uint8_t out[MS_HASH]) {
+  uint8_t h[64];
+  sha512(d, n, h);
+  memcpy(out, h, MS_HASH);
+}
 
 uint32_t ModelSync::fnv1a32(const uint8_t* d, size_t n) {
   uint32_t h = 0x811C9DC5u;
@@ -154,6 +166,7 @@ void ModelSync::onBeacon(uint32_t now_s, const uint8_t* p, size_t len) {
     offer_version = v;
     offer_id = id;
     offer_len = plen;
+    memcpy(offer_hash, p + MS_BEACON_HASHES, sizeof(offer_hash));
     have_mask = 0;
     get_set = false;
     get_backoff = MS_GET_BACKOFF_S;
@@ -204,10 +217,13 @@ void ModelSync::onChunk(uint32_t now_s, const uint8_t* p, size_t len) {
   if (!get_set || now_s - last_get > MS_FETCH_S) return;   // not asked for: nothing sent earlier can sit in the stage
   if (get32(p + 4) != offer_version || get32(p + 8) != offer_id) return;
   const uint8_t n = chunksFor(offer_len), i = p[12];
-  if (p[13] != n || i >= n || (have_mask >> i & 1)) return;   // the first copy stands
+  if (p[13] != n || i >= n || (have_mask >> i & 1)) return;
   const uint16_t off = (uint16_t)i * MS_CHUNK_DATA;
   const uint16_t dl = (uint16_t)((offer_len - off) < MS_CHUNK_DATA ? (offer_len - off) : MS_CHUNK_DATA);
   if (len != (size_t)(MS_CHUNK_HDR + dl)) return;
+  uint8_t h[MS_HASH];
+  chunkHash(p + MS_CHUNK_HDR, dl, h);
+  if (memcmp(h, offer_hash + i * MS_HASH, MS_HASH) != 0) return;   // not the holder's chunk: the real one is still wanted
   memcpy(stage + off, p + MS_CHUNK_HDR, dl);
   have_mask |= (uint8_t)(1u << i);
   if (have_mask != (uint8_t)((1u << n) - 1)) return;
@@ -222,6 +238,9 @@ void ModelSync::sendBeacon(uint32_t now_s) {
   put32(b + 11, pkg_id);
   memcpy(b + 15, io.self_pub, MS_KEY);
   put32(b + 47, now_s);   // makes each beacon distinct, so the mesh's seen table never swallows it
+  for (uint16_t off = 0; off < pkg_len; off += MS_CHUNK_DATA) {
+    chunkHash(pkg + off, (size_t)(pkg_len - off) < MS_CHUNK_DATA ? (size_t)(pkg_len - off) : MS_CHUNK_DATA, b + MS_BEACON_HASHES + off / MS_CHUNK_DATA * MS_HASH);
+  }
   io.sign(io.ctx, b + MS_BEACON_SIGNED, b, MS_BEACON_SIGNED);
   if (io.send(io.ctx, b, MS_BEACON_LEN, 0)) beacons_sent++;
 }
@@ -235,7 +254,7 @@ void ModelSync::loop(uint32_t now_s) {
     if (same) {
       offer_set = false;
       offer(stage, offer_len, now_s);
-    } else {   // a damaged or forged chunk: keep the offer and ask again at next_get
+    } else {   // cannot happen with hashed chunks short of a holder's own fault: keep the offer and ask again
       refused++;
       last_result = MS_ERR_SIGNATURE;
     }

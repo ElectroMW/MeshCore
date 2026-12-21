@@ -58,7 +58,7 @@
 // one that keeps a hub quietly busy for FLOW_EST_DAYS days first buys the same.
 //
 // Time is uptime seconds (32 bit). The configuration is saved on change
-// (configEncode/configDecode) and the baselines every FLOW_SAVE_S
+// (configEncode/configDecode) and the baselines when they changed, at most every FLOW_SAVE_S
 // (stateEncode/stateDecode); the filter does the file I/O. No filesystem,
 // crypto or Arduino dependency here.
 #ifndef _FLOW_GUARD_H
@@ -94,7 +94,8 @@
 #define FLOW_OPAQUE_MSGS    2        // and twice the hold messages
 #define FLOW_EST_DAYS       3        // days with a normal busy hour before a flow is established (at most 3)
 #define FLOW_EST_SHARE_DIV  8        // a normal hour is under 1/8 of the heard airtime, half the default flag share
-#define FLOW_SAVE_S         (6UL * 3600UL)   // baselines are saved this often, less often after a failed save
+#define FLOW_SAVE_S         (24UL * 3600UL)  // learned state is saved at most this often, and only when it changed
+#define FLOW_SAVE_WARM_S    (6UL * 3600UL)   // ...but this often while still warming up, so restarts do not start it again
 #define FLOW_STATE_MAX      (2 + 5 + 2 + 7 * FLOW_MAX)   // stateEncode() never needs more
 
 // observe() flags
@@ -201,17 +202,18 @@ public:
 
   // Learned state, same field format: the hours learned and each flow's key,
   // kind, established days and baselines, FLOW_STATE_MAX bytes at most. The
-  // caller saves it when stateDue() and reports the result; a failed save
-  // doubles the wait, up to 8 times FLOW_SAVE_S. stateDecode() replaces all
-  // learned state and is for a fresh start, before the first packet.
+  // caller saves it when stateDue() and reports the result. Flash wears: it
+  // is due at most once in FLOW_SAVE_S (FLOW_SAVE_WARM_S while warming up),
+  // and only when a restart would miss something (stateMark() moved). After a
+  // failed save, whatever asked for it, the next try waits 2, 4, then 8 times
+  // FLOW_SAVE_WARM_S. stateDecode() replaces all learned state and is for a
+  // fresh start, before the first packet.
   size_t stateEncode(uint8_t* out, size_t cap) const;
   bool stateDecode(const uint8_t* in, size_t len);    // false: not a saved state (nothing changed)
-  bool stateDue(uint32_t now_s) const {
-    return save_now || (started && now_s - saved_s >= (FLOW_SAVE_S << save_fails));
-  }
+  bool stateDue(uint32_t now_s) const;
   void stateSaved(uint32_t now_s, bool ok) {
     saved_s = now_s;
-    if (ok) { save_fails = 0; save_now = false; } else if (save_fails < 3) save_fails++;
+    if (ok) { save_fails = 0; save_now = false; saved_mark = stateMark(); } else if (save_fails < 3) save_fails++;
   }
 
 private:
@@ -237,6 +239,7 @@ private:
   uint32_t saved_s;               // uptime of the last attempt to save the learned state
   uint16_t age_h;                 // hours learned, restarts included (saturating)
   uint8_t day_h;                  // hours into the current learning day
+  uint16_t saved_mark;            // stateMark() of what is on flash
   uint8_t save_fails;             // failed saves in a row, at most 3
   bool save_now;                  // a reset: the saved state is stale
   uint32_t flag_events, hold_events, flagged_pkts, held_pkts;
@@ -253,6 +256,7 @@ private:
   static void setTier(Flow& f, uint8_t t) { f.state = (uint8_t)((f.state & ~0x0C) | (t << 2)); }
   static bool est(const Flow& f) { return (f.state & 0x60) == (FLOW_EST_DAYS << 5); }
   uint32_t warmLeftH(uint32_t now_s) const;
+  uint16_t stateMark() const;
   void clearFlows();
   void defaults();
   void advance(uint32_t now_s);

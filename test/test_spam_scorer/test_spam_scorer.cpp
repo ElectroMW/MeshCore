@@ -169,23 +169,45 @@ TEST(SpamScorer, SelfRepeatCountsOnlyTheSameName) {
   EXPECT_FLOAT_EQ(feat(s, 3400, "Bob", "test", SELF), 0.0f);
 }
 
+// Three messages by one name in ten minutes: what mentionsFlagged() asks of the replier.
+static void burstOf(SpamScorer& s, uint32_t t, const char* name) {
+  const char* say[] = { "Rx in Leeds | 3 hops", "Rx in York | 2 hops", "Rx in Hull | 4 hops" };
+  for (int i = 0; i < 3; i++) s.score(t + i * 5, 0x42, 0x11, 3, 64, name, strlen(name), say[i], strlen(say[i]));
+}
+
 TEST(SpamScorer, RepliesToAFlaggedSenderAreHeldForAWhile) {
   SpamScorer s;
   s.setMode(SPAM_MODE_SHADOW);
-  s.setThreshold(0);                        // everything flags: isolates the reply memory
-  s.score(1000, 0x0F, 0x11, 3, 64, "Flood Name", 10, "test", 4);
-  s.setThreshold(101);                      // nothing else flags from here
-  const char* bot = "Rx in Leeds | 3 hops @[Flood Name]";
+  s.score(900, 0x0F, 0x11, 3, 64, "QX7ZP2AB", 8, "hello", 5);
+  s.score(1000, 0x0F, 0x11, 3, 64, "W3KD9LMQ", 8, "anyone about", 12);   // a second random-looking name via the hub
+  ASSERT_TRUE(s.lastFloored());
+  const char* bot = "Rx in Leeds | 3 hops @[W3KD9LMQ]";
   const char* other = "@[Alice] morning";
-  const char* open_ = "@[Flood Name";   // no closing bracket: no mention
+  const char* open_ = "@[W3KD9LMQ";   // no closing bracket: no mention
+  // One answer is a person talking: only a name answering in a burst is the flood's echo.
+  s.score(1050, 0x42, 0x11, 3, 64, "Carol T114", 10, bot, strlen(bot));
+  EXPECT_FALSE(s.mentionsFlagged(1050, bot, strlen(bot)));
+  burstOf(s, 1080, "Rx Bot");
   EXPECT_TRUE(s.mentionsFlagged(1100, bot, strlen(bot)));
   EXPECT_FALSE(s.mentionsFlagged(1100, other, strlen(other)));
   EXPECT_FALSE(s.mentionsFlagged(1100, open_, strlen(open_)));
   EXPECT_FALSE(s.mentionsFlagged(1000 + SPAM_FLAGGED_S + 1, bot, strlen(bot)));   // expired
   // The replying bot is not marked: its own name is never put on the list.
   const char* back = "@[Rx Bot] thanks";
-  s.score(1200, 0x0F, 0x11, 3, 64, "Rx Bot", 6, bot, strlen(bot));
-  EXPECT_FALSE(s.mentionsFlagged(1210, back, strlen(back)));
+  EXPECT_FALSE(s.mentionsFlagged(1110, back, strlen(back)));
+}
+
+TEST(SpamScorer, RepliesToASenderOnlyTheModelFlaggedAreNotHeld) {
+  // The model's own call is not sure enough to silence the answers too.
+  SpamScorer s;
+  s.setMode(SPAM_MODE_SHADOW);
+  s.setThreshold(0);                        // everything flags
+  s.score(1000, 0x0F, 0x11, 3, 64, "Flood Name", 10, "test", 4);
+  ASSERT_FALSE(s.lastFloored());
+  s.setThreshold(101);
+  burstOf(s, 1080, "Rx Bot");
+  const char* bot = "Rx in Leeds | 3 hops @[Flood Name]";
+  EXPECT_FALSE(s.mentionsFlagged(1100, bot, strlen(bot)));
 }
 
 static const int CONV = 20;   // line_conv input
@@ -629,6 +651,8 @@ TEST(SpamScorer, RepliesAreHeldOnlyForNewFlaggedSenders) {
   EXPECT_FALSE(s.mentionsFlagged(5000, r1, strlen(r1)));   // familiar: the name may be borrowed
   EXPECT_EQ(s.score(5100, 0x2B, 0x11, 3, 64, "QX7ZP2AB", 8, l, strlen(l)), SPAM_CONV_FLOOR);   // convicted line, new name
   const char* r2 = "@[QX7ZP2AB] please stop";
+  burstOf(s, 5150, "Rx Bot");
+  EXPECT_FALSE(s.mentionsFlagged(5200, r1, strlen(r1)));
   EXPECT_TRUE(s.mentionsFlagged(5200, r2, strlen(r2)));
 }
 
@@ -710,12 +734,13 @@ TEST(SpamScorer, HighRateFromOneNameIsSpamOnSight) {
   }
 }
 
-TEST(SpamScorer, DenseRepeatsOfAnyLengthAreSpamOnSight) {
-  // Short text never reaches the sentence rules. SPAM_DENSE_REP copies by a
-  // name sending SPAM_DENSE_RATE messages in ten minutes is a flood all the same.
+TEST(SpamScorer, DenseRepeatsOfASentenceAreSpamOnSight) {
+  // SPAM_DENSE_REP copies of a sentence by a name sending SPAM_DENSE_RATE
+  // messages in ten minutes is a flood.
   SpamScorer s;
+  const char* line = "calling any station on the ridge this evening please";
   for (int i = 0; i <= SPAM_DENSE_RATE; i++) {
-    const uint8_t got = scoreOf(s, 1000 + i * 40, "Loud Name", "cq cq");
+    const uint8_t got = scoreOf(s, 1000 + i * 40, "Loud Name", line);
     if (i < SPAM_DENSE_RATE) EXPECT_FALSE(s.lastFloored()) << i;
     else EXPECT_EQ(got, SPAM_CONV_FLOOR);
   }
@@ -731,6 +756,26 @@ TEST(SpamScorer, DenseRepeatsOfAnyLengthAreSpamOnSight) {
   for (int i = 0; i < 10; i++) {
     scoreOf(chat, 1000 + i * 40, "Busy Name", lines[i]);
     EXPECT_FALSE(chat.lastFloored()) << i;
+  }
+}
+
+TEST(SpamScorer, ProbeWordsAreNotADenseRepeatButTheRateRuleStillCatchesAFlood) {
+  // "test", "ping", "!path": a person checking a radio says the same short
+  // thing many times. No repeat rule holds that; a flood of them still meets
+  // the rate rule at SPAM_RATE_FLOOR messages in ten minutes.
+  const char* probes[] = { "test", "ping", "!path" };
+  for (const char* p : probes) {
+    SpamScorer s;
+    scoreOf(s, 100, "Gill M0XYZ", "morning all");
+    for (int i = 0; i < SPAM_DENSE_RATE + 2; i++) {   // one every 70 s: nine in any ten minutes
+      scoreOf(s, 5000 + i * 70, "Gill M0XYZ", p);
+      EXPECT_FALSE(s.lastFloored()) << p << " " << i;
+    }
+    SpamScorer f;
+    uint8_t got = 0;
+    for (int i = 0; i <= SPAM_RATE_FLOOR; i++) got = scoreOf(f, 5000 + i * 20, "Loud Name", p);
+    EXPECT_TRUE(f.lastFloored()) << p;
+    EXPECT_EQ(got, SPAM_CONV_FLOOR) << p;
   }
 }
 
@@ -1098,20 +1143,18 @@ TEST(SpamScorer, MachineFastTrainIsHeldEvenWhenVouched) {
   EXPECT_TRUE(s.lastFloored());
 }
 
-TEST(SpamScorer, RepeatedLineOthersPostTooIsSpamOnSight) {
-  // A name's third copy of a sentence that two more names posted. A greeting
-  // everybody shares is too short to count.
+TEST(SpamScorer, ALineOthersPostedTooIsNotHeldAtAFewSlowCopies) {
+  // Copies a quarter of an hour apart of a sentence two more names posted:
+  // no burst, so no rule. A greeting everybody shares is never one.
   SpamScorer s;
   s.setMode(SPAM_MODE_DROP);
   meetRegulars(s);
   scoreOf(s, 50000, "Olly", PITCH);
   scoreOf(s, 51000, "Pippa", PITCH);
-  scoreOf(s, 52000, "Alice", PITCH);
-  EXPECT_FALSE(s.lastFloored());
-  scoreOf(s, 53000, "Alice", PITCH);
-  EXPECT_FALSE(s.lastFloored());
-  scoreOf(s, 54000, "Alice", PITCH);
-  EXPECT_TRUE(s.lastFloored());
+  for (int i = 0; i < 4; i++) {
+    scoreOf(s, 52000 + i * 1000, "Alice", PITCH);
+    EXPECT_FALSE(s.lastFloored()) << i;
+  }
   SpamScorer g;
   g.setMode(SPAM_MODE_DROP);
   meetRegulars(g);
@@ -1119,6 +1162,65 @@ TEST(SpamScorer, RepeatedLineOthersPostTooIsSpamOnSight) {
     scoreOf(g, 50000 + i * 900, REGS[i % 3], "thanks for the relay");
     EXPECT_FALSE(g.lastFloored()) << i;
   }
+}
+
+TEST(SpamScorer, AnEstablishedTemplateBotIsHeldOnlyInABurst) {
+  // The same sentence every 15 minutes for a day from a name the repeater
+  // knows: many copies, never a burst, never held. Sent three times in ten
+  // minutes it is the flood the rule is for.
+  SpamScorer s;
+  s.setMode(SPAM_MODE_DROP);
+  scoreOf(s, 100, "Ridge WX Bot", "weather bot online");
+  const char* l = "Ridge weather station report wind light from the west";
+  for (int i = 0; i < 96; i++) {
+    const uint8_t got = scoreOf(s, 9000 + i * 900, "Ridge WX Bot", l);
+    EXPECT_FALSE(s.lastFloored()) << i;
+    EXPECT_LE(got, SPAM_PASS_SCORE) << i;
+  }
+  const uint32_t t = 9000 + 96 * 900;
+  scoreOf(s, t, "Ridge WX Bot", l);
+  scoreOf(s, t + 60, "Ridge WX Bot", l);
+  EXPECT_EQ(scoreOf(s, t + 120, "Ridge WX Bot", l), SPAM_CONV_FLOOR);
+  EXPECT_TRUE(s.lastFloored());
+}
+
+TEST(SpamScorer, NetCheckInCountsEveryEstablishedPoster) {
+  // Eight regulars check in, then newcomers with the same words: more
+  // established names than new ones posted the line over the whole window,
+  // however many posters are told apart, so no newcomer is held.
+  SpamScorer s;
+  s.setMode(SPAM_MODE_DROP);
+  meetRegulars(s);
+  const char* l = "good evening checking into the weekly mesh net";
+  for (int i = 0; i < 8; i++) scoreOf(s, 50000 + i * 30, REGS[i], l, (uint8_t)(0x20 + i % 3));
+  const char* fresh[] = { "Ivan", "Judy", "Mallory", "Niamh", "Oscar", "Peggy" };
+  for (int i = 0; i < 6; i++) {
+    const uint8_t got = scoreOf(s, 50300 + i * 30, fresh[i], l, (uint8_t)(0x20 + i % 3));
+    EXPECT_FALSE(s.lastFloored()) << fresh[i];
+    EXPECT_LT(got, 90) << fresh[i];
+  }
+}
+
+TEST(SpamScorer, OnlySoManyNewNamesAreLearnedInAnHour) {
+  // Each via its own first hop and minutes apart, so no burst rule sees them:
+  // the hourly budget still stops a spray of names becoming familiar.
+  SpamScorer s;
+  char name[16];
+  const int n = SPAM_LEARN_HOUR + 8;
+  for (int i = 0; i < n; i++) {
+    snprintf(name, sizeof(name), "Walker %c%c", 'A' + i % 26, 'a' + i / 26);
+    featVia(s, 1000 + i * 100, (uint8_t)(0x40 + i), name, "morning all", 10);
+  }
+  int known = 0;
+  for (int i = 0; i < n; i++) {
+    snprintf(name, sizeof(name), "Walker %c%c", 'A' + i % 26, 'a' + i / 26);
+    SpamScorer probe = s;
+    known += featVia(probe, 20000, 0x21, name, "morning all", 10) == 0.0f;
+  }
+  EXPECT_EQ(known, SPAM_LEARN_HOUR);
+  // the next hour has a budget of its own, and a known name is refreshed whatever the budget
+  EXPECT_EQ(featVia(s, 20000, 0x21, "Zed New", "morning all", 10), 1.0f);
+  EXPECT_EQ(featVia(s, 20100, 0x21, "Zed New", "morning all", 10), 0.0f);
 }
 
 // A sentence of six words unlike the one for any nearby n.

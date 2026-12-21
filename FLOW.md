@@ -99,12 +99,22 @@ would have stopped by hand.
   already decided; the guard only holds what the rules allowed by default.
 - **A new node.** No flags until 6 hours of traffic have been learned and no
   holds before 24 hours.
+- **Text the scorer read.** A group text the [spam scorer](./SPAM.md) scored
+  and did not flag is never held by the guard, whatever the volume: a crowd of
+  visitors talking through one new hub looks like a flood by volume alone. It
+  still counts towards the flow and its flag. Text the scorer flags, packets
+  nobody here can read, and everything while the scorer is off are the guard's
+  to hold as before.
 - **After a restart.** The averages, the established hubs and the hours
-  learned are saved every 6 hours (`/flow_base`, about 120 bytes, one file
-  with no backup copy). A restart reads them back and only waits one hour for
+  learned are saved (`/flow_base`, about 120 bytes, one file with no backup
+  copy): every 6 hours during the first day, so a restart does not lose the
+  warm-up, then at most once a day and only when an established hub or a
+  busy channel's average has changed, with a refresh once a week. That is
+  about one write every two days on a real mesh; every write erases flash
+  pages, and a remote node's flash has to last years. A restart reads them back and only waits one hour for
   the last-hour counters to fill. If the file is missing or damaged the node
   starts as new. A save that fails is tried again after 12, 24, then every 48
-  hours. The node cannot tell how long it was switched off: after months in a
+  hours, and that includes the save `filter flow reset` asks for. The node cannot tell how long it was switched off: after months in a
   drawer, send `filter flow reset`.
 
 ## Reading the status

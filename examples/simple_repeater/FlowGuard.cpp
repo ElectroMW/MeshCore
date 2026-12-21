@@ -18,6 +18,7 @@ FlowGuard::FlowGuard() {
   dirty = save_now = false;
   save_fails = 0;
   saved_s = 0;
+  saved_mark = 0;
   flag_events = hold_events = flagged_pkts = held_pkts = 0;
   clearFlows();
 }
@@ -646,6 +647,29 @@ size_t FlowGuard::stateEncode(uint8_t* out, size_t cap) const {
   return i;
 }
 
+// A digest of what a restart must not lose: the warm-up stage, which hubs are
+// established, and each channel with a real baseline, to a factor of four.
+// The rest (hubs that come and go from the table by the day) is saved along
+// with it. A sum, so the slot a flow sits in does not matter.
+uint16_t FlowGuard::stateMark() const {
+  uint32_t sum = (age_h < FLOW_WARMUP_S / 3600 ? age_h / (FLOW_SAVE_WARM_S / 3600) : 4u) << 16;
+  for (int i = 0; i < FLOW_MAX; i++) {
+    const Flow& f = flows[i];
+    if (!used(f) || !(est(f) || (kindOf(f) == FLOW_KIND_CHAN && f.base >= 16 * FLOW_BASE_FLOOR))) continue;
+    sum += ((uint32_t)f.key << 8 | (f.state & 0x03) << 4 | (__builtin_clz(f.base | 1u) & 14) >> 1) * 2654435761u;
+  }
+  return (uint16_t)(sum >> 16);
+}
+
+bool FlowGuard::stateDue(uint32_t now_s) const {
+  const uint32_t waited = now_s - saved_s;
+  if (save_fails) return waited >= (FLOW_SAVE_WARM_S << save_fails);   // a reset's save too: never at loop speed
+  if (save_now) return true;
+  if (!started || mode == FLOW_MODE_OFF) return false;
+  if (waited < (age_h < FLOW_WARMUP_S / 3600 ? FLOW_SAVE_WARM_S : FLOW_SAVE_S)) return false;
+  return stateMark() != saved_mark || waited >= 7 * FLOW_SAVE_S;
+}
+
 bool FlowGuard::stateDecode(const uint8_t* in, size_t len) {
   if (!configValid(in, len)) return false;
   clearFlows();
@@ -665,5 +689,6 @@ bool FlowGuard::stateDecode(const uint8_t* in, size_t len) {
       }
     }
   }
+  saved_mark = stateMark();
   return true;
 }

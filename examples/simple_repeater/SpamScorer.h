@@ -47,7 +47,8 @@
 #define SPAM_LEARN_LINES   3         // a new name in a burst is learned after all once it sent this many different lines...
 #define SPAM_LEARN_SPAN_S  600       // ...over at least this long: visitors chat, throwaway names do not stay...
 #define SPAM_LEARN_RATE    6         // ...and with fewer than this many messages in the hour: a person, not a sender in bursts
-#define SPAM_SELF_RATE     4         // the flood rule needs this many messages from the name in the hour: a burst, not a schedule
+#define SPAM_SELF_BURST    2         // the flood rule needs this many messages from the name in SPAM_W_HUB_S: a burst, not a schedule
+#define SPAM_LEARN_HOUR    16        // new names learned in an hour, all hubs and channels together (twice that for names that stay)
 #define SPAM_CONV_SPREAD_S 300       // either way, only once its copies in the window span this long
 #define SPAM_CONV_FLOOR    100       // a convicted line scores at least this: spam on sight, from any name
 #define SPAM_LINE_NAMES_CAP 8        // distinct other names counted per line
@@ -56,7 +57,7 @@
 #define SPAM_FAST_FLOOR    5         // fast resends in the hour that make a repeat of the same line spam on sight
 #define SPAM_SELF_FLOOR    10        // one name's copies of a line in the body window that make the next spam on sight
 #define SPAM_RATE_FLOOR    15        // one name's messages in SPAM_W_HUB_S that make the next spam on sight
-#define SPAM_DENSE_REP     4         // this many copies or near copies of a line by one name, of any length...
+#define SPAM_DENSE_REP     4         // this many copies or near copies of a sentence by one name...       
 #define SPAM_DENSE_RATE    8         // ...while it sent this many messages in SPAM_W_HUB_S: spam on sight
 #define SPAM_NEAR_BITS     2         // word-map bits two sentences may differ in and still be near copies
 #define SPAM_RAND_MIN      8         // length of a random-looking name
@@ -71,11 +72,9 @@
 #define SPAM_CAMP_REP      3         // other names that each posted a line twice or more...
 #define SPAM_CAMP_RATE     6         // ...with this many copies from other names in SPAM_W_HUB_S: a name
                                      // posting it again is spam on sight (borrowed or aged names)
-#define SPAM_PUSH_REP      2         // a name's own earlier copies of a line...
-#define SPAM_PUSH_NAMES    2         // ...that this many other names posted too: the next copy is spam on sight
 #define SPAM_VOUCH_BITS    6         // word-map bits of a line long enough to tell a relay of it from chance
 #define SPAM_VOUCH_ECHO    3         // established names each relaying a line once vouch for its first poster...
-#define SPAM_VOUCH_S       7200      // ...for this long...
+#define SPAM_VOUCH_S       SPAM_W_BODY_S   // ...for this long: while the relays are still in the window...
 #define SPAM_VOUCH_MSGS    24        // ...and this many messages the model or a repeat rule would hold
 #define SPAM_VOUCH_MAX     4         // first posters vouched for at once
 #define SPAM_VISIT_S       120       // a new name back after this long with another line of its own is a visitor
@@ -104,7 +103,7 @@
 #define SPAM_NAMES_VERSION 2         // 2: 32-bit name hash, K bits per name
 #define SPAM_NAMES_BYTES   (2 * SPAM_BLOOM_BITS / 8)
 #ifndef SPAM_WARMUP_S
-  #define SPAM_WARMUP_S    (24UL * 3600UL)
+  #define SPAM_WARMUP_S    3600UL
 #endif
 
 #define SPAM_MODE_OFF      0
@@ -139,11 +138,12 @@ class SpamScorer {
   struct Vouch { uint32_t until_s; uint16_t name; uint8_t left; };
   // What the rules need beyond the model's inputs, from the last observe().
   struct Rules {
-    uint8_t camp_names, camp_new, camp_est, camp_rep, camp_rate;   // other names posting this line: see SPAM_CAMP_*
+    uint8_t camp_new, camp_est, camp_rep, camp_rate;   // other names posting this line: see SPAM_CAMP_*
     uint8_t self_line;    // this name's earlier copies of this line in the hour
     bool self_any;        // ...or any in the window
     bool fast;            // this message is itself a fast resend
     bool visitor;         // a new name in conversation: only a rule can hold it
+    bool burst;           // score(): this name sent SPAM_SELF_BURST messages or more in SPAM_W_HUB_S before this one
     int8_t vouch;         // this name's slot in vouch[], -1 = none
   };
   // Everything learned from traffic. On the heap, allocated on first use.
@@ -177,8 +177,10 @@ class SpamScorer {
     uint32_t rotate_at;
     uint32_t last_s;     // time of the last message: a long gap clears the ring
     uint32_t warm_until;
+    uint32_t learn_at;   // start of the hour learn_n counts
     uint16_t head, used;
     uint8_t cur, recent_next, vouch_next;
+    uint8_t learn_n;     // new names learned since learn_at
     bool week_set, rotate_set, last_set;
     bool names_loaded;   // memory restored from flash since the last reset
     bool warm_set;

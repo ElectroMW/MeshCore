@@ -493,11 +493,12 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
   const bool stash_matched = (content_verdict.pkt == pkt);
   uint8_t stash_hash[MAX_HASH_SIZE];
   memcpy(stash_hash, content_verdict.hash, MAX_HASH_SIZE);
-  const uint8_t stash_verdict = content_verdict.verdict;
+  const uint8_t stash_verdict = content_verdict.verdict & ~FILTER_STASH_NO_FLOOD;
+  const bool no_flood = (content_verdict.verdict & FILTER_STASH_NO_FLOOD) != 0;
   clearContentVerdict();
   if (stash_matched && memcmp(pkt_hash.get(), stash_hash, MAX_HASH_SIZE) == 0) {
     if (stash_verdict != FILTER_ACT_DROP) billEvaluated(est_air_ms);
-    if (stash_verdict != FILTER_ACT_DROP && flowHolds(pkt, now, est_air_ms, stash_verdict == FILTER_ACT_ALLOW)) return FILTER_ACT_DROP;
+    if (stash_verdict != FILTER_ACT_DROP && flowHolds(pkt, now, est_air_ms, stash_verdict == FILTER_ACT_ALLOW && !no_flood)) return FILTER_ACT_DROP;
     return stash_verdict;
   }
 
@@ -634,6 +635,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   if (parsed) parseGroupText(data, len, sender, sizeof(sender), text, sizeof(text), &has_text, &has_sender);
 
   uint8_t verdict = FILTER_ACT_ALLOW;
+  uint8_t no_flood = 0;
   PacketHashCache pkt_hash(pkt);
   // one clock reading for the whole scan, folded into the same 64-bit
   // accumulator checkPacket() reads: a raw millis() reading would compare as a
@@ -664,6 +666,11 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
     const uint8_t score = spam.score((uint32_t)(now / 1000), first_hop, pkt->payload[0], hops,
                                      (uint16_t)pkt->payload_len, sender, strlen(sender), text, strlen(text));
     char what = spam.flags(score) ? 'f' : 0;   // drop log tag (SpamFlag::what)
+    // The scorer read this text and did not flag it: the flow guard counts it
+    // but does not hold it. A busy new hub of people talking (an event) looks
+    // like a flood by volume alone; text the scorer flags, and everything it
+    // cannot read or did not score, is still the flow guard's to hold.
+    if (!what && spam.hasState()) no_flood = FILTER_STASH_NO_FLOOD;
     if (!rule_decided && spam.shouldDrop(score)) {
       verdict = FILTER_ACT_DROP;
       spam_drops++;
@@ -699,7 +706,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   // that hook, so MyMesh::onRecvPacket() clears any unconsumed verdict on return.
   content_verdict.pkt = pkt;
   memcpy(content_verdict.hash, pkt_hash.get(), MAX_HASH_SIZE);   // same hash the roll uses
-  content_verdict.verdict = verdict;
+  content_verdict.verdict = verdict | no_flood;
   return verdict;
 }
 

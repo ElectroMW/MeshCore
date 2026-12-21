@@ -383,6 +383,10 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
   uint8_t post_flags[SPAM_LINE_POSTERS];
   int n_post = 0;
   uint16_t first_poster = 0;               // who posted it first in the window
+  // Other names that posted it, one bit per name: established ones in the
+  // window, new ones in the hour. Counted over every copy, not only the
+  // posters told apart above, so a line regulars posted first stays theirs.
+  uint32_t est_names = 0, new_names = 0;
   uint32_t hub_ret = 0;                    // returning visitors' messages via this hub in the hour
 
   uint32_t n_ch = 0, new1h = 0, new_other = 0, hub1h = 0, body_rep = 0, self_rep = 0, gap = SPAM_GAP_CAP_S;
@@ -430,6 +434,8 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
           post_name[n_post] = ring[idx].name;
           post_flags[n_post++] = age <= SPAM_W_HOUR_S ? POST_HOUR : 0;
         }
+        if (!was_new) est_names |= 1u << (ring[idx].name & 31);
+        else if (age <= SPAM_W_HOUR_S) new_names |= 1u << (ring[idx].name & 31);
         const bool relay = long_line && d1 <= 1 && d2 <= 1;   // word for word, or a word more or less
         if (relay) first_poster = ring[idx].name;
         if (q < n_post)
@@ -497,7 +503,16 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
   // A name that stays (several different lines over ten minutes and more) is
   // a visitor, not a throwaway, and is learned whatever came with it.
   const bool stayed = own_lines >= SPAM_LEARN_LINES - 1 && own_span >= SPAM_LEARN_SPAN_S && name1h < SPAM_LEARN_RATE;
-  if (sender_len && (stayed || !(is_new && new_other >= SPAM_LEARN_BURST))) bloomSet(h32);
+  // And only so many new names are learned in an hour, whatever hub they came
+  // through (the first hop is the sender's to choose): a spray of throwaway
+  // names cannot fill the memory until every name looks familiar. Names that
+  // stay have room of their own; a known name is refreshed whenever it posts.
+  if (now_s - st->learn_at >= SPAM_W_HOUR_S) { st->learn_at = now_s; st->learn_n = 0; }
+  if (sender_len && (stayed || !(is_new && new_other >= SPAM_LEARN_BURST))
+      && (!is_new || st->learn_n < (stayed ? 2 * SPAM_LEARN_HOUR : SPAM_LEARN_HOUR))) {
+    st->learn_n += is_new;
+    bloomSet(h32);
+  }
 
   uint32_t up = 0, low = 0, dig = 0, sym = 0, sp = 0, odd = 0, trans = 0;
   int prev = -1;
@@ -523,17 +538,18 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
     n_post = 0;
     rl.self_any = false;
     rl.self_line = rl.camp_rate = 0;
+    est_names = new_names = 0;
   }
   int echo = 0;   // established names that posted the line once, after its first poster
-  rl.camp_names = long_line ? (uint8_t)n_post : 0;   // a greeting many share is not a push
   for (int q = 0; q < n_post; q++) {
     const uint8_t f = post_flags[q];
     if (f & POST_TWICE) rl.camp_rep++;
-    if (!(f & POST_NEW)) {
-      rl.camp_est++;
-      echo += (f & (POST_TWICE | POST_RELAY)) == POST_RELAY && post_name[q] != first_poster;
-    } else if (f & POST_HOUR) rl.camp_new++;
+    if (!(f & POST_NEW)) echo += (f & (POST_TWICE | POST_RELAY)) == POST_RELAY && post_name[q] != first_poster;
+    else if (f & POST_HOUR) rl.camp_new++;
   }
+  // The posters told apart are counted exactly; past them the bits count on.
+  rl.camp_est = (uint8_t)__builtin_popcount(est_names);
+  if (__builtin_popcount(new_names) > rl.camp_new) rl.camp_new = (uint8_t)__builtin_popcount(new_names);
   // Vouching: this established name is the SPAM_VOUCH_ECHO-th to relay the line.
   rl.vouch = -1;
   bool vouched = !(!is_new && !rl.self_any && echo >= SPAM_VOUCH_ECHO - 1);   // true: nothing to add
@@ -554,7 +570,7 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
   // own, or the first message of a name arriving where such visitors sent one
   // in SPAM_CROWD_SHARE or more of the new names' messages. Throwaway names do
   // not come back.
-  const bool chat = is_new && odd == 0 && body_rep == 0 && !rl.self_any && n_post < 2 && name1h < SPAM_LEARN_RATE;
+  const bool chat = is_new && odd == 0 && self_rep == 0 && n_line_names < 2 && !rl.self_any && n_post < 2 && name1h < SPAM_LEARN_RATE;
   const bool back = chat && own_lines > 0 && own_span >= SPAM_VISIT_S;
   rl.visitor = back || (chat && own_lines == 0 && hub_ret >= SPAM_CROWD_MIN && SPAM_CROWD_SHARE * hub_ret >= new_other);
 
@@ -577,7 +593,7 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
     int fresh = self_fresh ? 1 : 0;   // names that posted this line as new names
     for (int q = 0; q < n_line_names; q++) fresh += line_fresh[q];
     if (line_span >= SPAM_CONV_SPREAD_S && ((self_rep >= SPAM_CONV_FLOOD && line_n >= SPAM_CONV_FLOOD_NAMES && rl.vouch < 0)
-                                            || (line_n >= SPAM_CONV_NAMES && fresh >= SPAM_CONV_NEW && 2 * fresh > line_n))) {
+                                            || (line_n >= SPAM_CONV_NAMES && fresh >= SPAM_CONV_NEW && 2 * fresh > line_n && fresh > rl.camp_est))) {
       if (hit < 0) {
         uint32_t best = UINT32_MAX, best_until = 0;
         for (int q = 0; q < SPAM_CONV_MAX; q++) {
@@ -691,16 +707,18 @@ uint8_t SpamScorer::score(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint
   // Spam on sight (spamref.floor_applies): a convicted line from a new name or
   // from a name reposting it itself, so a familiar name using a common line once
   // (a relayed emergency, a net check-in) is never silenced by it;
-  // SPAM_SELF_FLOOR copies of a sentence by one name that is sending
-  // SPAM_SELF_RATE messages an hour (line_week counts sentence copies, so radio
-  // tests like "test" never are, and a bot on a schedule is no burst); a name with
+  // SPAM_SELF_FLOOR copies of a sentence by one name that is in a burst (past
+  // SPAM_SELF_BURST messages in ten minutes; line_week counts sentence copies, so
+  // radio tests like "test" never are, and a bot on a schedule is no burst); a name with
   // SPAM_FAST_FLOOR fast resends repeating this same line (a regular's own new
   // lines are never floored by resends sent under their name); a name sending
   // SPAM_RATE_FLOOR messages in ten minutes whatever the text; or SPAM_DENSE_REP
-  // copies of a line of any length (or near copies of a sentence) at
-  // SPAM_DENSE_RATE messages in ten minutes.
+  // copies or near copies of a sentence at SPAM_DENSE_RATE messages in ten
+  // minutes (short probe words are left to the rate rule).
   const Rules& r = st->rules;
   const bool is_new = x[10] > 0.5f, self_rep = x[19] > 0.5f;
+  const bool burst = atLeast(x[22], SPAM_SELF_BURST);   // this name's third message in SPAM_W_HUB_S, or a later one
+  st->rules.burst = burst;
   const bool conv = x[20] > 0.5f && (is_new || self_rep);
   // x[26] is above 0 only for a new random-looking name: the second one via a
   // hub in the hour, or one posting a near copy of another new name's sentence.
@@ -708,19 +726,24 @@ uint8_t SpamScorer::score(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint
   // Campaigns: a line that new names are posting, or that several names keep
   // posting. A roll call or a relayed emergency is neither: its names are
   // mostly established and post it once.
-  const bool camp = (is_new && r.camp_new >= SPAM_CAMP_NEW && r.camp_new > r.camp_est)
+  const bool camp = ((is_new || r.self_any) && r.camp_new >= SPAM_CAMP_NEW && r.camp_new > r.camp_est)
                     || (r.self_any && r.camp_rep >= SPAM_CAMP_REP && r.camp_rate >= SPAM_CAMP_RATE);
   const bool fast = atLeast(x[21], SPAM_FAST_FLOOR) && self_rep;
   floored = conv || rand || camp || atLeast(x[22], SPAM_RATE_FLOOR) || (fast && r.fast);
   if (!floored) {
     // One name repeating itself. A first poster that established names relayed
     // is let off this and the model, SPAM_VOUCH_MSGS times.
-    const bool repeat = fast || (atLeast(x[19], SPAM_SELF_FLOOR) && x[24] > 0.0f && atLeast(x[23], SPAM_SELF_RATE))
-                        || ((atLeast(x[19], SPAM_DENSE_REP) || atLeast(x[28], SPAM_DENSE_REP) || r.self_line >= SPAM_DENSE_REP)
-                            && atLeast(x[22], SPAM_DENSE_RATE))
-                        || (atLeast(x[19], SPAM_PUSH_REP) && r.camp_names >= SPAM_PUSH_NAMES);
+    const bool repeat = fast || (atLeast(x[19], SPAM_SELF_FLOOR) && x[24] > 0.0f && burst)
+                        || (((atLeast(x[19], SPAM_DENSE_REP) && x[24] > 0.0f) || atLeast(x[28], SPAM_DENSE_REP) || r.self_line >= SPAM_DENSE_REP)
+                            && atLeast(x[22], SPAM_DENSE_RATE));
     Vouch* v = r.vouch >= 0 && st->vouch[r.vouch].left ? &st->vouch[r.vouch] : NULL;
-    bool pass = r.visitor;
+    // The model alone does not hold a visitor; nor a name the repeater knows
+    // repeating a line nobody else sends, unless it is in a burst and past
+    // SPAM_DENSE_REP copies (a bot on a schedule, a call for help said again:
+    // the repeat rules above decide those); nor a new name's first copy of a
+    // line more established names than new ones posted (a net check-in).
+    bool pass = r.visitor || (!is_new && self_rep && !atLeast(x[27], 2) && !(burst && atLeast(x[19], SPAM_DENSE_REP + 1)))
+                || (is_new && !r.self_any && r.camp_est >= SPAM_CAMP_NEW && r.camp_est > r.camp_new);
     if (v && (repeat || s > SPAM_PASS_SCORE)) {
       v->left--;
       pass = true;
@@ -731,8 +754,9 @@ uint8_t SpamScorer::score(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint
   scored++;
   if (flags(s)) {
     flagged++;
-    if (sender_len && is_new) {   // hold replies to a new flagged sender for a while (a familiar name
-                                  // can be borrowed by an attacker to get replies to it held)
+    if (sender_len && is_new && floored) {   // hold replies to a new sender a rule flagged, for a while (a
+                                             // familiar name can be borrowed to get replies to it held, and
+                                             // the model's own call is not sure enough to silence an answer)
       st->recent[st->recent_next].name = fnv1a32((const uint8_t*)sender, sender_len);
       st->recent[st->recent_next].until_s = now_s + SPAM_FLAGGED_S;
       st->recent_next = (uint8_t)((st->recent_next + 1) % SPAM_FLAGGED_MAX);
@@ -766,7 +790,7 @@ uint16_t SpamScorer::convCount(uint32_t now_s) const {
 }
 
 bool SpamScorer::mentionsFlagged(uint32_t now_s, const char* text, size_t text_len) const {
-  for (size_t i = 0; st && i + 2 < text_len; i++) {
+  for (size_t i = 0; st && st->rules.burst && i + 2 < text_len; i++) {
     if (text[i] != '@' || text[i + 1] != '[') continue;
     size_t j = i + 2;
     while (j < text_len && text[j] != ']') j++;

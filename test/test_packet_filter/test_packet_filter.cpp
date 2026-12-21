@@ -5315,7 +5315,7 @@ static int spamBurst(FilterRules& filter, uint8_t expect_last, uint32_t base_ms 
 }
 
 TEST_F(FilterTest, SpamCliModesAndThreshold) {
-  EXPECT_EQ(cli(filter, "spam"), "spam off; threshold 90; scored 0; flagged 0; dropped 0; replies held 0; lines 0; warming up 24h (no drops)");
+  EXPECT_EQ(cli(filter, "spam"), "spam off; threshold 90; scored 0; flagged 0; dropped 0; replies held 0; lines 0; warming up 1h (no drops)");
   EXPECT_EQ(cli(filter, "spam shadow"), "OK - spam shadow");
   EXPECT_EQ(filter.getSpamMode(), SPAM_MODE_SHADOW);
   EXPECT_EQ(cli(filter, "spam drop"), "OK - spam drop");
@@ -5405,6 +5405,9 @@ TEST_F(FilterTest, SpamHoldsBotRepliesToAFlaggedSender) {
   spamMsg(filter, "Rx Bot", "Rx bot online", 1000000, 29, 0x42);   // a long-standing bot: a familiar name
   ASSERT_GT(spamBurst(filter, FILTER_ACT_DROP, B), 0);   // the last sender was flagged and dropped
   const std::string reply = "Rx in Leeds | 4 hops @[" + burstName(19) + "]";
+  // one answer could be a person's; a name answering the flood message by message is its echo
+  EXPECT_EQ(spamMsg(filter, "Rx Bot", ("Rx in York | 4 hops @[" + burstName(17) + "]").c_str(), B + 20 * 20000 + 1000, 33, 0x42), FILTER_ACT_ALLOW);
+  EXPECT_EQ(spamMsg(filter, "Rx Bot", ("Rx in Hull | 4 hops @[" + burstName(18) + "]").c_str(), B + 20 * 20000 + 2000, 34, 0x42), FILTER_ACT_ALLOW);
   EXPECT_EQ(spamMsg(filter, "Rx Bot", reply.c_str(), B + 21 * 20000, 30, 0x42), FILTER_ACT_DROP);
   EXPECT_EQ(filter.getSpamRepliesHeld(), 1u);
   const std::string last = cli(filter, "spam last");
@@ -5424,6 +5427,9 @@ TEST_F(FilterTest, SpamShadowCountsBotRepliesWithoutDropping) {
   spamMsg(filter, "Rx Bot", "Rx bot online", 1000000, 29, 0x42);
   spamBurst(filter, FILTER_ACT_ALLOW, B);
   const std::string reply = "@[" + burstName(19) + "] pong";
+  spamMsg(filter, "Rx Bot", ("@[" + burstName(17) + "] pong").c_str(), B + 20 * 20000 + 1000, 33, 0x42);
+  spamMsg(filter, "Rx Bot", ("@[" + burstName(18) + "] pong").c_str(), B + 20 * 20000 + 2000, 34, 0x42);
+  EXPECT_EQ(filter.getSpamRepliesHeld(), 0u);   // not yet a burst of answers
   EXPECT_EQ(spamMsg(filter, "Rx Bot", reply.c_str(), B + 21 * 20000, 30, 0x42), FILTER_ACT_ALLOW);
   EXPECT_EQ(filter.getSpamRepliesHeld(), 1u);
 }
@@ -5460,7 +5466,8 @@ TEST_F(FilterTest, SpamLastModelShowsOnlyTheModelsOwnCalls) {
   }
   const std::string all = cli(filter, "spam last");
   EXPECT_EQ(all.rfind("0m Public " + burstName(19) + " h4 s100* ", 0), 0u) << all;
-  // the copies no rule decided were the model's own call
+  // a short call sent fourteen times in seven minutes: no rule decides that, the model holds the last
+  for (int i = 0; i < 14; i++) spamMsg(filter, "Loud Name", "cq cq", 1000000 + 20 * 20000 + i * 30000, 40 + i, 0x83);
   const std::string model = cli(filter, "spam last model");
   EXPECT_NE(model.find(" drop"), std::string::npos) << model;
   size_t n = 0;
@@ -5480,8 +5487,8 @@ TEST_F(FilterTest, SpamColdStartFlagsButDoesNotDrop) {
   cli(filter, "spam drop");   // no saved name memory: a first boot
   EXPECT_EQ(spamBurst(filter, FILTER_ACT_ALLOW), 0);
   EXPECT_GT(filter.getSpamFlagged(), 0u);
-  EXPECT_NE(cli(filter, "spam").find("warming up 24h (no drops)"), std::string::npos) << cli(filter, "spam");
-  // 24 h after the first message, drops begin (a new campaign, new names)
+  EXPECT_NE(cli(filter, "spam").find("warming up 1h (no drops)"), std::string::npos) << cli(filter, "spam");
+  // an hour after the first message, drops begin (a new campaign, new names)
   EXPECT_GT(spamBurst(filter, FILTER_ACT_DROP, 1000000 + SPAM_WARMUP_S * 1000 + 60000, 1), 0);
   EXPECT_NE(cli(filter, "spam").find("names learned"), std::string::npos) << cli(filter, "spam");
 }
@@ -5749,7 +5756,62 @@ TEST_F(FilterTest, FlowHoldsAnUnreadableChannelOnlyWhenExtremeAndNeverGroupData)
   EXPECT_EQ(filter.flowGuard().heldPackets(), held);
 }
 
-// Baselines are saved by the loop every FLOW_SAVE_S into one small file with
+// A decoded group text as the mesh hands it over: content first, then the packet.
+static uint8_t flowText(FilterRules& filter, const char* sender, const char* text, uint32_t now_ms, uint8_t hub, uint8_t chash) {
+  auto payload = makeGroupText(sender, text);
+  mesh::Packet pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, (uint16_t)(3 + (payload.len + 15) / 16 * 16), 1, 6);
+  pkt.payload[0] = chash;
+  memcpy(&pkt.payload[3], &now_ms, 4);
+  pkt.path[0] = hub;
+  g_mock_millis = now_ms;
+  mesh::GroupChannel chan;
+  memset(&chan, 0, sizeof(chan));
+  chan.hash[0] = chash;
+  filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, payload.data, payload.len, nullptr, 100);
+  return filter.checkPacket(&pkt, now_ms, nullptr, 100);
+}
+
+// An event: people the repeater knows, talking through a hub it never heard,
+// at a volume the flow guard takes for a flood. The scorer read every line
+// and flagged none, so none is held. What it cannot read through the same
+// hub is still held, and so is text it flags.
+TEST_F(FilterTest, FlowDoesNotHoldReadableTextTheScorerScoredLow) {
+  warmSpam(filter, fs);
+  cli(filter, "spam drop");
+  cli(filter, "flow hold");
+  const char* who[] = { "Alice", "Bob M0ABC", "Carol T114", "Dave", "Eve 2E0XYZ", "Frank P4", "Grace V3", "Heidi" };
+  const char* a[] = { "walking up to", "just leaving", "good signal at", "anyone near", "lunch stop at", "heading down from", "all well at" };
+  const char* b[] = { "the ridge", "the summit cairn", "the car park", "the north col", "the old quarry", "the ford", "the lower gate",
+                      "the tarn", "the bothy", "checkpoint two", "the stile" };
+  const char* c[] = { "now", "in ten minutes", "with the others", "as planned", "over", "and all fine", "see you there", "bit windy",
+                      "making good time", "raining again", "nice and clear", "back soon", "after a brew" };
+  for (int i = 0; i < 8; i++) flowText(filter, who[i], "morning all", 1000000 + i * 600000, (uint8_t)(0x10 + i), 0x11);
+  flowFlood(filter, 25u * 3600u * 1000u);            // a day of ordinary traffic, no flood yet
+  const uint32_t t0 = 25u * 3600u * 1000u, t1 = 27u * 3600u * 1000u;
+  int sent = 0, held = 0;
+  for (uint32_t ms = t0; ms < t1; ms += 4000) {
+    if (ms % 12000 == 0) flowPkt(filter, ms, (uint8_t)(0x10 + (ms / 12000) % 20), 0x11, 5, ms);
+    if (ms % 20000 != 0) continue;
+    char text[96];
+    snprintf(text, sizeof(text), "%s %s %s", a[sent % 7], b[sent % 11], c[sent % 13]);
+    if (flowText(filter, who[sent % 8], text, ms, 0xF1, 0x22) == FILTER_ACT_DROP) held++;
+    sent++;
+  }
+  EXPECT_EQ(sent, 360);
+  EXPECT_EQ(filter.getSpamFlagged(), 0u);
+  EXPECT_EQ(held, 0);
+  EXPECT_NE(cli(filter, "flow").find("holds 2 (0 pkts)"), std::string::npos) << cli(filter, "flow");   // seen as a flood all the same
+  // the same hub, packets nobody here can read: held
+  int unread = 0;
+  for (uint32_t ms = t1; ms < t1 + 600000; ms += 20000) unread += flowPkt(filter, ms, 0xF1, 0x22, 6, ms) == FILTER_ACT_DROP;
+  EXPECT_GT(unread, 0);
+  // and so is text a filter with no scorer running could not vouch for
+  cli(filter, "spam off");
+  EXPECT_EQ(flowText(filter, "Alice", "all well at the ford now", t1 + 620000, 0xF1, 0x22), FILTER_ACT_DROP);
+}
+
+// Baselines are saved by the loop (every FLOW_SAVE_WARM_S during the first
+// day, then daily at most and only when they changed) into one small file with
 // no .tmp and no .bak (the nRF52 filesystem is 28 KB), and a restart reads them.
 TEST_F(FilterTest, FlowBaselinesAreSavedByTheLoopAndSurviveARestart) {
   cli(filter, "flow hold");

@@ -6,20 +6,24 @@
 //
 //   - A repeater holding a signed package sends a BEACON to its direct
 //     neighbours (zero-hop) every ~6 h: kind, feature set, version, length,
-//     package id, its own public key and a timestamp, signed by its identity.
+//     package id, its own public key, a timestamp and a hash of every chunk,
+//     signed by its identity.
 //   - A neighbour whose model is older checks two things before it acts: the
 //     beacon's signer is on its trusted-repeater list, and the beacon's
 //     signature is valid. It then waits for a quiet channel (busy < 15%) and
 //     sends a GET naming the holder.
 //   - The holder answers with the package in CHUNKs (zero-hop), at most once
 //     a minute: GETs heard in between are answered together in the next
-//     burst, so nobody's request is lost to another's. Chunks are only kept
-//     if they match the trusted beacon's version, length and id and arrive
-//     within MS_FETCH_S of this repeater's own GET, and the first copy of
-//     each chunk stands. GETs and CHUNKs are not signed: forged chunks sent
-//     into that window can still spoil a download. The package id then does
-//     not match, the chunks are dropped and asked for again (with the usual
-//     backoff) while the offer stands.
+//     burst, so nobody's request is lost to another's. A chunk is only kept
+//     if it arrives within MS_FETCH_S of this repeater's own GET, matches the
+//     trusted beacon's version, length and id, and its bytes hash to what
+//     that signed beacon says for its place (SHA-512, first MS_HASH bytes).
+//     GETs and CHUNKs are not signed, but a forged or damaged chunk fails
+//     its hash and is dropped as it arrives: it cannot take the place of the
+//     real one, so junk sent into the window no longer spoils a download.
+//   - Beacons are versioned by their message type. MS_MSG_BEACON 1 (no chunk
+//     hashes) is retired: firmware that speaks it and this firmware ignore
+//     each other's beacons and never fetch from each other.
 //   - The complete package must carry the owner's signature, be built for the
 //     feature set this firmware computes, and be newer than the model in use
 //     (and newer than any version rolled back). Only then is it installed,
@@ -45,10 +49,12 @@
 #define MS_TRUST_MAX      8
 #define MS_KIND_SPAM      1
 
-#define MS_MSG_BEACON     1
+#define MS_MSG_BEACON     4                           // 1 was the beacon without chunk hashes: ignored
 #define MS_MSG_GET        2
 #define MS_MSG_CHUNK      3
-#define MS_BEACON_SIGNED  51                          // bytes covered by the beacon signature
+#define MS_HASH           8                           // bytes of a chunk's SHA-512 carried in the beacon
+#define MS_BEACON_HASHES  51                          // where they start: one per chunk, MS_MAX_CHUNKS of them
+#define MS_BEACON_SIGNED  (MS_BEACON_HASHES + MS_MAX_CHUNKS * MS_HASH)   // bytes covered by the beacon signature
 #define MS_BEACON_LEN     (MS_BEACON_SIGNED + MS_SIG)
 #define MS_GET_LEN        13
 #define MS_CHUNK_HDR      14
@@ -96,6 +102,7 @@ class ModelSync {
   uint8_t offer_from[MS_KEY];
   uint32_t offer_version, offer_id, offer_t;
   uint16_t offer_len;
+  uint8_t offer_hash[MS_MAX_CHUNKS * MS_HASH];   // from the signed beacon: what each chunk must hash to
   uint8_t stage[MS_PKG_MAX];
   uint8_t have_mask;
   bool stage_ready;   // all chunks in: checked and installed by loop(), off the receive path

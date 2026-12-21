@@ -91,11 +91,13 @@ so they are not mistaken for repeats of each other.
 ### Floods from one name
 
 A familiar name is not a free pass. Once one name has sent the same sentence ten
-times in 6 hours and is sending at least four messages an hour, its next copy
-scores 100, and that includes bots answering the same thing over and over. A
-bot that posts one template on a schedule (every half hour, say) is not a
-burst and is left to the model. Short text such as `test` never counts here:
-radio testing from a stable name is normal.
+times in 6 hours and is in a burst (this is at least its third message in ten
+minutes), its next copy scores 100, and that includes bots answering the same
+thing over and over. A bot that posts one template on a schedule (every quarter
+of an hour, say) is never in a burst: no rule holds it, and the model alone
+does not hold a name the repeater knows repeating a line nobody else sends,
+until that name is in a burst and past four copies. Short text such as `test`
+never counts here: radio testing from a stable name is normal.
 
 Two more rules look at how fast one name is sending, and they apply to text of
 any length:
@@ -103,12 +105,10 @@ any length:
 - **Rate:** a name that has sent 15 messages in the last 10 minutes scores 100
   on the next, whatever the text.
 - **Dense repeats:** a name that has sent 8 messages in the last 10 minutes
-  scores 100 on a line it has already sent 4 times in 6 hours, or on a sentence
-  it has sent 4 near copies of in the last hour.
-
-And one looks at who else sends the line: a name's third copy of a sentence in
-6 hours scores 100 when two or more other names posted that sentence too. A
-greeting everybody shares is too short to count.
+  scores 100 on a sentence it has already sent 4 times in 6 hours, or has sent
+  4 near copies of in the last hour. Sentences only: `test`, `ping`, `!path`
+  and other short probes are not repeats however often they come, and a flood
+  of them meets the rate rule instead.
 
 A radio test every few minutes reaches neither. A bot or sensor that sends more
 than one message a minute for ten minutes will be held while it keeps that up;
@@ -125,8 +125,8 @@ signature is kept, for as long as the message is in the event ring.
 
 ### One line, however it is dressed
 
-The rules on this page that count copies of a line (dense repeats, the shared
-sentence above, campaigns and relays below) use a wider idea of "the same
+The rules on this page that count copies of a line (dense repeats, campaigns
+and relays below) use a wider idea of "the same
 line" than the model does:
 
 - two sentences are the same line when two separate 16-bit word signatures
@@ -144,9 +144,13 @@ line" than the model does:
 ### Campaigns
 
 - **New names:** when four or more names the repeater did not know posted one
-  line within the hour, and they outnumber the familiar names that posted it,
-  the next unknown name posting it scores 100. It does not matter how slowly
-  they come or through which repeaters.
+  line within the hour, and they outnumber the familiar names that posted it
+  in the last 6 hours (every one of them is counted, not only the latest
+  posters), the next unknown name posting it scores 100, and so does a name
+  posting it again. It does not matter how slowly they come or through which
+  repeaters. The other way round, a newcomer's first copy of a line that more
+  familiar names than new ones posted (a net check-in) is not held by the
+  model either, and such a line is not convicted.
 - **Kept up by familiar names:** when three or more other names each posted a
   line at least twice, with six copies from other names in the last 10
   minutes, a name posting it again scores 100. This is for old accounts and
@@ -243,10 +247,12 @@ answering different people sends different lines, so it is not affected.
 
 ### Replies to a flagged sender
 
-When a message from a name the repeater did not know is flagged, the name is
-remembered for 30 minutes. Familiar names are not: anyone can borrow a
-regular's name, and that must not get replies to the regular held.
-Messages that mention them (`@[name]`) in that time are **held**: dropped in
+When a rule on this page (not the model alone) flags a message from a name the
+repeater did not know, the name is remembered for 30 minutes. Familiar names
+are not: anyone can borrow a regular's name, and that must not get replies to
+the regular held. Messages that mention them (`@[name]`) in that time, from a
+name that is itself in a burst (its third message in ten minutes or later, as
+a bot answering a flood is), are **held**: dropped in
 `drop` mode, only counted in `shadow` mode, and never dropped during the
 warm-up. This stops bots and others from repeating a flood back onto the mesh
 by replying to it. Up to 16 flagged senders are remembered at once.
@@ -268,8 +274,9 @@ range 1 to 100). Lower catches more floods and risks more false drops. Check
 "Never seen this sender name" is one of the strongest signals, so the
 repeater keeps a compact memory of the names it has seen (an 8 KB Bloom filter
 that ages names out over one to two weeks). That memory is saved to flash
-(`/spam_names`) an hour after the scorer starts and then every 12 hours if
-anything was scored, and restored at boot, so a reboot does not make every
+(`/spam_names`) an hour after the scorer starts and then once a day if
+anything was scored (each save erases flash pages, and a remote node's flash
+has to last years), and restored at boot, so a reboot does not make every
 regular look new. It is kept as a single copy (no backup or scratch file): the
 filesystem on nRF52 boards is 28 KB and has no room for three. If power fails
 during that write, the file is rejected at the next boot and the scorer warms
@@ -283,20 +290,25 @@ often come back to them, and this keeps those names looking new. A name that
 stays is learned all the same: three different lines over ten minutes or more,
 at fewer than six messages an hour, is a visitor at an event, not a throwaway. A regular's
 own earlier messages never count against learning their name, and a message
-with no name is never treated as familiar.
+with no name is never treated as familiar. On top of that, at most 16 new
+names are learned in an hour over all first repeaters together (32 with names
+that stay): the first hop of a packet is the sender's to choose, so spreading
+throwaway names over many forged first hops must not fill the memory.
 
 With nothing to restore (the first boot on this firmware, or a damaged file),
-the scorer still scores and flags but **does not drop for 24 hours** while it
-relearns who the regulars are. `filter spam` shows which state it is in:
+the scorer still scores and flags but **does not drop for the first hour** while it
+hears who is about. (This was 24 hours. Measured on ten months of traffic, the
+false-flag rate in the hours after a cold start is no higher than the steady
+rate, while a day without drops let a whole flood through.) `filter spam` shows which state it is in:
 
 | Status ends with | Meaning |
 |---|---|
-| `warming up Nh (no drops)` | No saved memory yet: flags only, drops start in N hours |
+| `warming up Nh (no drops)` | No saved memory yet: flags only, drops start within N hours |
 | `names restored` | Memory was restored from flash at boot |
 | `names learned` | Warm-up finished without a restore |
 
 A repeater needs to have been up for an hour for the first save to happen.
-Reboot it sooner and it warms up again. Names first seen in the 12 hours before
+Reboot it sooner and it warms up again. Names first seen in the day before
 a reboot may look new again afterwards. A firmware update that changes the
 memory's format also starts a fresh warm-up.
 
@@ -353,19 +365,23 @@ So a stranger can neither push a model nor pose as a trusted neighbour.
 It moves one hop at a time and is never flooded:
 
 1. A repeater holding a signed model announces it to its direct neighbours
-   (a zero-hop beacon: version, size, its own key, signed) every 6 to 6.5
+   (a zero-hop beacon: version, size, its own key and a hash of each chunk,
+   signed) every 6 to 6.5
    hours, and within a few minutes of installing a new one.
 2. A neighbour with an older model, which trusts the sender, asks for it.
 3. The signed package (764 bytes) comes over in six zero-hop chunks of up to
    136 bytes, at most one burst a minute. Requests heard between bursts are
    answered together in the next one, so one station asking over and over
-   cannot keep another from the model. A chunk is only kept if it matches the
-   announcement and arrives within two minutes of this repeater's own request,
-   and the first copy of each chunk stands. Requests and chunks are not
-   signed, so someone in range can still send junk chunks into that window:
-   the finished download then fails its check, the chunks are dropped and
-   asked for again (after 2 minutes, then 4, up to an hour) while the
-   announcement stays valid. `refused` counts each such failure.
+   cannot keep another from the model. A chunk is only kept if it arrives
+   within two minutes of this repeater's own request and its bytes hash to
+   what the signed announcement says for that chunk (8 bytes of SHA-512).
+   Requests and chunks are not signed, but a junk or damaged chunk fails its
+   hash and is dropped as it arrives, so it cannot take the real one's place
+   or spoil a download. Chunks still missing are asked for again (after 2
+   minutes, then 4, up to an hour) while the announcement stays valid.
+   The announcement format is versioned: firmware from before the chunk
+   hashes and this firmware ignore each other's announcements, so update the
+   repeaters that pass models to each other together.
 4. The complete package must carry the owner's signature, be in the current
    package format, be built for the inputs this firmware computes (its feature
    set), hold only usable numbers, and be newer than the model in use. Only

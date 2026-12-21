@@ -41,10 +41,10 @@
 #define SPAM_CFG_FILE          "/spam_cfg"
 #define SPAM_NAMES_FILE        "/spam_names"   // scorer name memory, so a reboot does not make regulars look new
 // The scorer's memory is 8 KB on a 28 KB filesystem (nRF52), so it is written
-// rarely and as a single copy: an hour after the scorer starts, then every 12
-// hours if anything was scored. A failed save doubles its wait, 1 h up to 24 h.
+// rarely and as a single copy: an hour after the scorer starts, then once a
+// day if anything was scored. A failed save doubles its wait, 1 h up to 24 h.
 #define SPAM_NAMES_FIRST_S     3600
-#define SPAM_NAMES_SAVE_S      (12UL * 3600UL)
+#define SPAM_NAMES_SAVE_S      (24UL * 3600UL)
 #define SPAM_NAMES_RETRY_MAX_S (24UL * 3600UL)
 #define SPAM_LINES_FILE        "/spam_lines"   // convicted-line memory (days), saved with the names
 #define SPAM_LAST_N            64     // about a day of drops on a busy repeater (~2.3 KB)
@@ -54,13 +54,15 @@
 // Flow guard config (FlowGuard.h): its append-only fields, then a CRC-16.
 #define FLOW_CFG_FILE          "/flow_cfg"
 // Flow guard baselines (FlowGuard::stateEncode), then a CRC-16: at most 123
-// bytes, written in place every few hours. No .tmp and no .bak: a torn write
+// bytes, written in place when FlowGuard::stateDue(): once a day at most. No .tmp and no .bak: a torn write
 // fails the CRC and the guard starts cold.
 #define FLOW_STATE_FILE        "/flow_base"
 
 // actions
 #define FILTER_ACT_ALLOW     0
 #define FILTER_ACT_DROP      1
+#define FILTER_STASH_NO_FLOOD 0x80   // on a stashed verdict only: the scorer read the text and did not flag it,
+                                   // so the flow guard must not hold it (never returned to a caller)
 #define FILTER_ACT_FORWARD   2   // value 2 = the old logonly byte; configs
                                  // load identically across the rename
 
@@ -288,7 +290,7 @@ class FilterRules {
   struct {                    // verdict stashed by checkContent() for the packet
     const mesh::Packet* pkt;  // currently being relayed; consumed by checkPacket()
     uint8_t hash[MAX_HASH_SIZE];  // pointer + content hash guard against pool reuse
-    uint8_t verdict;          // FILTER_ACT_* (allow included)
+    uint8_t verdict;          // FILTER_ACT_* (allow included), with FILTER_STASH_NO_FLOOD
   } content_verdict;
   bool enabled;
   LazySave save_flag;         // needs save, written back by loop()
