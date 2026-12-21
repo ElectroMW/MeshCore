@@ -6,6 +6,9 @@
 #include <helpers/TxtDataHelpers.h>   // TXT_TYPE_PLAIN
 
 #define FLEET_CFG_FILE "/fleet_cfg"
+#define FLEET_SEEN_FILE "/fleet_seen"
+#define FLEET_SEEN_BYTES 9   // 'F' 'S' version ts(4, LE) crc16
+#define FLEET_SEEN_VERSION 1
 
 // The one definition of the out-of-the-box state, shared by the constructor
 // and load(): fleet off, no channel, no tags, default reply window. The
@@ -35,16 +38,23 @@ void FleetManager::resetToDefaults() {
   // initializers and survive every resetToDefaults()/load() call
 }
 
-FleetManager::FleetManager() {
+FleetManager::FleetManager()
+    : floor_ts(0), floor_valid(false), boot_floor(0), floor_urgent(false) {
   resetToDefaults();
 }
 
 void FleetManager::begin(FILESYSTEM* fs) {
   load(fs);
+  loadFloor(fs);
 }
 
 void FleetManager::loop(FILESYSTEM* fs) {
   if (save_flag.due()) save(fs);
+  if (floor_flag.isDirty() && (floor_urgent || floor_flag.due())) {
+    floor_urgent = false;
+    if (saveFloor(fs)) floor_flag.clear();
+    else floor_flag.retryLater();   // the RAM floor still holds for this boot
+  }
 }
 
 void FleetManager::setEnabled(bool on) {
@@ -67,6 +77,7 @@ bool FleetManager::setChannel(const char* psk_hex) {
   memcpy(psk, candidate, sizeof(psk));   // zero-padded, like the filter's store
   psk_len = (uint8_t)len;
   mesh::Utils::sha256(&chan_hash, sizeof(chan_hash), psk, psk_len);
+  clearJobFloor();   // a new key is a new channel: nothing recorded applies to it
   markDirty();
   return true;
 }
@@ -77,6 +88,7 @@ void FleetManager::clearChannel() {
   memset(psk, 0, sizeof(psk));
   psk_len = 0;
   chan_hash = 0;
+  clearJobFloor();
   markDirty();
 }
 
@@ -180,15 +192,56 @@ void FleetManager::onGroupData(const mesh::Packet* packet, uint8_t type,
   // a key forgotten while its job is still armed or queued must not run twice
   if (inFlight(meta.key)) { runner.noteDup(); return; }
 
+  // Replay gate. A key still in the seen ring takes the duplicate path below
+  // and is counted there; this only decides for a key the ring does not hold,
+  // which after a reboot is every key.
+  uint32_t job_ts;
+  memcpy(&job_ts, data, 4);   // the group text's sender timestamp, under the MAC
+  if (!runner.keySeen(meta.key) && !jobFresh(job_ts)) { runner.noteRefused(); return; }
+
+  bool accepted;
   if (meta.scheduled) {
-    admitScheduled(text, meta, channel, packet->getRxProfile(), reply_scope);
+    accepted = admitScheduled(text, meta, channel, packet->getRxProfile(), reply_scope);
   } else {
     // mark-at-enqueue happens inside; refusals are counted there too. Nothing
-    // executes in the receive path — runScripts() drains later. The origin
+    // executes in the receive path: runScripts() drains later. The origin
     // profile and reply scope ride along so the acknowledgement goes back the
     // same way.
-    runner.enqueue(text, channel.secret, channel.hash[0], packet->getRxProfile(), reply_scope);
+    accepted = runner.enqueue(text, channel.secret, channel.hash[0], packet->getRxProfile(),
+                              reply_scope) == CLI_ENQUEUE_OK;
   }
+  if (accepted) noteJobAccepted(job_ts);
+}
+
+bool FleetManager::jobFresh(uint32_t job_ts) const {
+  // Strictly newer than the newest job accepted before this boot. Jobs of
+  // this boot are not compared with each other: the seen ring deduplicates
+  // them, and flood paths may deliver them out of order.
+  if (boot_floor != 0 && job_ts <= boot_floor) return false;
+  // Against a set node clock, also refuse a job that is simply old. A clock
+  // that is unset or running behind makes jobs look new and refuses nothing,
+  // so a node with a bad clock stays manageable; the floor still applies.
+  uint32_t now = time_fn ? time_fn(time_ctx) : 0;
+  if (now >= FLEET_AT_CLOCK_FLOOR && (int64_t)now - (int64_t)job_ts > FLEET_JOB_STALE_SECS) {
+    return false;
+  }
+  return true;
+}
+
+void FleetManager::noteJobAccepted(uint32_t job_ts) {
+  if (floor_valid && job_ts <= floor_ts) return;   // out of order: keep the newest
+  floor_ts = job_ts;
+  floor_valid = true;
+  floor_urgent = true;
+  floor_flag.markDirty();   // written by loop(), never from the receive path
+}
+
+void FleetManager::clearJobFloor() {
+  boot_floor = 0;
+  if (!floor_valid) return;
+  floor_ts = 0;
+  floor_valid = false;
+  floor_flag.markDirty();
 }
 
 bool FleetManager::inFlight(const char* key) const {
@@ -198,21 +251,21 @@ bool FleetManager::inFlight(const char* key) const {
   return runner.hasPending(key);
 }
 
-void FleetManager::admitScheduled(const char* text, const CliScriptMeta& meta,
+bool FleetManager::admitScheduled(const char* text, const CliScriptMeta& meta,
                                   const mesh::GroupChannel& chan, uint8_t radio_profile,
                                   const CliReplyScope& reply_scope) {
   // the runner stays clock-free: staleness and clock-floor refusals are
   // manager decisions, made with the node RTC
   // A key already seen is a duplicate whatever the clock says: the job ran (or
   // was armed) once, and a re-sent copy is a dup, not a stale refusal.
-  if (runner.keySeen(meta.key)) { runner.noteDup(); return; }
+  if (runner.keySeen(meta.key)) { runner.noteDup(); return false; }
   uint32_t now = time_fn ? time_fn(time_ctx) : 0;
-  if (now < FLEET_AT_CLOCK_FLOOR) { runner.noteRefused(); return; }   // RTC unset
+  if (now < FLEET_AT_CLOCK_FLOOR) { runner.noteRefused(); return false; }   // RTC unset
   if ((int32_t)(now - meta.due_epoch) > FLEET_AT_STALE_SECS) {
     runner.noteRefused();   // a typo'd stale date must never run immediately
-    return;
+    return false;
   }
-  if (sched_count >= FLEET_SCHED_STORE) { runner.noteRefused(); return; }
+  if (sched_count >= FLEET_SCHED_STORE) { runner.noteRefused(); return false; }
 
   // commit only once everything validated: store + mark-at-admission
   FleetSched* s = &sched[sched_count++];
@@ -227,6 +280,7 @@ void FleetManager::admitScheduled(const char* text, const CliScriptMeta& meta,
   s->radio_profile = radio_profile;
   s->reply_scope = reply_scope;
   runner.markKeySeen(meta.key);
+  return true;
 }
 
 void FleetManager::scheduleAckIfNeeded(const CliRunResult& res) {
@@ -588,6 +642,52 @@ void FleetManager::load(FILESYSTEM* fs) {
   // opportunity; the backup stays valid meanwhile.
   if (src == PERSIST_LOAD_RECOVERED) markDirty();
 }
+
+// The replay floor is its own tiny file, not a /fleet_cfg field: it changes
+// with every accepted job and must not pay for a staged config save each time.
+// A missing or corrupt file means no floor, which is the state of a node that
+// never ran a job.
+void FleetManager::loadFloor(FILESYSTEM* fs) {
+  floor_ts = 0;
+  floor_valid = false;
+  boot_floor = 0;
+  floor_urgent = false;
+  floor_flag.reset();
+  if (!fs->exists(FLEET_SEEN_FILE)) return;
+  File f = fsOpenRead(fs, FLEET_SEEN_FILE);
+  if (!f) return;
+  uint8_t rec[FLEET_SEEN_BYTES];
+  size_t n = f.read(rec, sizeof(rec));
+  f.close();
+  if (n != sizeof(rec) || rec[0] != 'F' || rec[1] != 'S' || rec[2] != FLEET_SEEN_VERSION) return;
+  uint16_t stored = (uint16_t)rec[7] | ((uint16_t)rec[8] << 8);
+  if (crc16_ccitt(rec, 7) != stored) return;
+  floor_ts = (uint32_t)rec[3] | ((uint32_t)rec[4] << 8) | ((uint32_t)rec[5] << 16) |
+             ((uint32_t)rec[6] << 24);
+  floor_valid = true;
+  boot_floor = floor_ts;
+}
+
+bool FleetManager::saveFloor(FILESYSTEM* fs) {
+  if (!floor_valid) {
+    return !fs->exists(FLEET_SEEN_FILE) || fs->remove(FLEET_SEEN_FILE);
+  }
+  uint8_t rec[FLEET_SEEN_BYTES];
+  rec[0] = 'F';
+  rec[1] = 'S';
+  rec[2] = FLEET_SEEN_VERSION;
+  for (int k = 0; k < 4; k++) rec[3 + k] = (uint8_t)(floor_ts >> (8 * k));
+  uint16_t crc = crc16_ccitt(rec, 7);
+  rec[7] = (uint8_t)(crc & 0xFF);
+  rec[8] = (uint8_t)(crc >> 8);
+  File f = fsOpenWrite(fs, FLEET_SEEN_FILE);
+  if (!f) return false;
+  size_t n = f.write(rec, sizeof(rec));
+  f.flush();
+  f.close();
+  return n == sizeof(rec);
+}
+
 // ---------------------------------------------------------------- CLI
 
 #define FLEET_USAGE "Err - usage: on|off|chan|tag|reply|seen|forget"
@@ -748,6 +848,7 @@ static void fleetSeenCLI(FleetManager& fleet, const char* sub, char* params, cha
     if (!cliNoExtra(p, reply, "Err - usage: forget <key>|all")) return;
     if (strcmp(key, "all") == 0) {
       s.forgetAll();
+      fleet.clearJobFloor();   // the full re-arm: recorded jobs can be sent again
       strcpy(reply, "OK - seen table cleared");
     } else if (s.forgetKey(key)) {
       strcpy(reply, "OK - key forgotten");

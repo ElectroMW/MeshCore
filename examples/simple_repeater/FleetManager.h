@@ -162,6 +162,20 @@ class FleetManager {
 
   LazySave save_flag;        // needs save, written back by loop()
 
+  // Replay floor: the message timestamp of the newest job this node accepted.
+  // Kept in /fleet_seen (9 bytes, plain rewrite, at most one write per accepted
+  // job) and written by the first loop() pass after acceptance, which MyMesh
+  // runs before runScripts(): a `reboot` job is on disk before it executes.
+  // The gate compares against the value loaded at boot (boot_floor): a job at
+  // or below it is refused, so a packet recorded off air cannot run again
+  // after a reboot emptied the seen ring. Jobs received within one boot are
+  // deduplicated by the ring and may arrive in any order.
+  uint32_t floor_ts;
+  bool floor_valid;
+  uint32_t boot_floor;       // 0 = none
+  bool floor_urgent;         // write on the next loop() pass, not after the lazy delay
+  LazySave floor_flag;
+
   // device services (see typedefs above); NULL = unset: the clock counts as
   // unset for !at admission, and replies are sent without jitter. Wiring,
   // not state: MyMesh::begin() sets them just before load(), so they get
@@ -276,6 +290,11 @@ public:
 
   void markDirty() { save_flag.markDirty(); }
 
+  // the replay floor (0 when none is recorded), and the operator's lever to
+  // drop it: `fleet forget all`, or setting or clearing the channel
+  uint32_t getJobFloor() const { return floor_valid ? floor_ts : 0; }
+  void clearJobFloor();
+
   // persistence
   void load(FILESYSTEM* fs);
   void save(FILESYSTEM* fs);
@@ -285,9 +304,15 @@ private:
   void resetToDefaults();
   // scheduled-script admission (staleness, clock floor, store capacity) and
   // the acknowledgement machinery behind runScripts()
-  void admitScheduled(const char* text, const CliScriptMeta& meta,
+  bool admitScheduled(const char* text, const CliScriptMeta& meta,
                       const mesh::GroupChannel& chan, uint8_t radio_profile,
                       const CliReplyScope& reply_scope);
+  // replay gate for a job whose key is not in the seen ring: above the floor,
+  // and not stale against a set node clock
+  bool jobFresh(uint32_t job_ts) const;
+  void noteJobAccepted(uint32_t job_ts);
+  void loadFloor(FILESYSTEM* fs);
+  bool saveFloor(FILESYSTEM* fs);
   void scheduleAckIfNeeded(const CliRunResult& res);
   // a script with this key is armed or queued: a re-send must not run it twice
   bool inFlight(const char* key) const;

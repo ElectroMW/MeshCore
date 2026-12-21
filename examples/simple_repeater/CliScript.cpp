@@ -45,6 +45,19 @@ static bool validKey(const char* key) {
   return cliValidToken(key, FLEET_CLI_KEY_LEN);
 }
 
+bool cliScriptLineDenied(const char* line) {
+  while (*line == ' ') line++;
+  if (strlen(line) > 4 && line[2] == '|') line += 3;   // companion "xx|" prefix
+  while (*line == ' ') line++;
+  static const char* const kDenied[] = {
+    "erase", "password", "setperm", "poweroff", "shutdown", "get prv.key", "set prv.key",
+  };
+  for (size_t i = 0; i < sizeof(kDenied) / sizeof(kDenied[0]); i++) {
+    if (strncmp(line, kDenied[i], strlen(kDenied[i])) == 0) return true;
+  }
+  return false;
+}
+
 // ---------------------------------------------------------------- directives
 
 // "!delay <ms>": 1..FLEET_DELAY_MAX_MS milliseconds. The pause bounds how long
@@ -316,7 +329,10 @@ bool CliScriptRunner::run(CliExecFn fn, void* ctx, CliRunResult* out) {
     // a line the serial CLI could not take whole is skipped, the run continues
     if (strlen(line) >= FLEET_CLI_LINE_MAX) { badline++; continue; }
     reply[0] = 0;
-    fn(ctx, slot->key, line, reply);
+    // a denied command is refused here, at the one place every script line
+    // passes, and reported like any failing line so an !ack names it
+    if (cliScriptLineDenied(line)) snprintf(reply, CLI_REPLY_MAX, "%s", FLEET_DENIED_REPLY);
+    else fn(ctx, slot->key, line, reply);
     slot->ran_count++;
     snprintf(slot->last_reply, sizeof(slot->last_reply), "%s", reply);
     if (cliIsErrorReply(reply) && slot->first_err[0] == 0) {

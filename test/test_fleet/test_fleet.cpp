@@ -1109,7 +1109,8 @@ static GroupTextPayload makeGroupTextTs(const char* sender, const char* text, ui
 }
 
 static GroupTextPayload makeGroupText(const char* sender, const char* text) {
-  return makeGroupTextTs(sender, text, 12345);
+  // the HookEnv clock: a fresh job (the replay gate refuses a stale one)
+  return makeGroupTextTs(sender, text, 1800000000UL);
 }
 
 // The packet the core hands onGroupDataRecv(): the payload is the channel hash
@@ -2565,4 +2566,172 @@ TEST_F(FleetHooksTest, ReSendOfCancelledJobStaysConsumed) {
   deliver("!id cx\nset a");               // same key: consumed, not re-run
   EXPECT_EQ(fleet.getScripts().getPendingCount(), 0);
   EXPECT_EQ(fleet.getScripts().getDup(), (uint32_t)1);
+}
+
+// ---------------------------------------------------------------- replay gate
+// (audit A-04) The seen ring is RAM only, so before this gate a job recorded
+// off air ran again after every reboot.
+
+struct FleetReplayTest : public FleetHooksTest {
+  void deliverTs(const char* text, uint32_t ts) {
+    GroupTextPayload p = makeGroupTextTs("alice", text, ts);
+    groupRecv(fleet, PAYLOAD_TYPE_GRP_TXT, chan, p, RADIO_PROFILE_PRIMARY, defaultReplyScope());
+  }
+  // a reboot: a fresh manager over the same filesystem, wired like SetUp()
+  void rebootInto(FleetManager& next) {
+    next.begin(&fs);
+    next.setClock(HookEnv::timeFn, &env);
+    next.setJitter(HookEnv::jitterFn, &env);
+    next.setNameProvider(HookEnv::nameFn, &env);
+    next.setSender(HookEnv::sendFn, &env);
+  }
+  void deliverTo(FleetManager& f, const char* text, uint32_t ts) {
+    GroupTextPayload p = makeGroupTextTs("alice", text, ts);
+    groupRecv(f, PAYLOAD_TYPE_GRP_TXT, chan, p, RADIO_PROFILE_PRIMARY, defaultReplyScope());
+  }
+};
+
+TEST_F(FleetReplayTest, StaleJobRefusedWhenClockIsSet) {
+  deliverTs("!id old\nset a", env.clock_now - FLEET_JOB_STALE_SECS - 1);
+  EXPECT_EQ(fleet.getScripts().getPendingCount(), 0);
+  EXPECT_EQ(fleet.getScripts().getRefused(), (uint32_t)1);
+  EXPECT_FALSE(fleet.getScripts().keySeen("old"));
+  deliverTs("!id edge\nset a", env.clock_now - FLEET_JOB_STALE_SECS);   // inside the window
+  EXPECT_EQ(fleet.getScripts().getPendingCount(), 1);
+}
+
+TEST_F(FleetReplayTest, SenderClockAheadIsNotRefused) {
+  // no future bound: a node whose clock runs behind must stay manageable
+  deliverTs("!id ahead\nset a", env.clock_now + 86400UL * 400);
+  EXPECT_EQ(fleet.getScripts().getPendingCount(), 1);
+}
+
+TEST_F(FleetReplayTest, UnsetClockAcceptsWhenNothingIsRecorded) {
+  env.clock_now = 0;
+  deliverTs("!id k1\nset a", 1800000000UL);
+  EXPECT_EQ(fleet.getScripts().getPendingCount(), 1);
+}
+
+TEST_F(FleetReplayTest, FloorIsOnDiskBeforeTheJobRuns) {
+  flushSave();   // the config, so the next boot has the channel
+  deliverTs("!id rb\nreboot", 1800000000UL);
+  EXPECT_FALSE(fs.exists("/fleet_seen"));   // nothing written in the receive path
+  fleet.loop(&fs);                          // MyMesh::loop runs this before runScripts
+  ASSERT_TRUE(fs.exists("/fleet_seen"));
+  EXPECT_EQ(fs.files["/fleet_seen"].size(), (size_t)9);
+  EXPECT_FALSE(fs.exists("/fleet_seen.bak"));
+  EXPECT_EQ(fleet.getJobFloor(), (uint32_t)1800000000UL);
+}
+
+TEST_F(FleetReplayTest, ReplayAfterRebootRefusedEvenWithUnsetClock) {
+  flushSave();
+  deliverTs("!id rb\nreboot", 1800000000UL);
+  fleet.loop(&fs);
+  ASSERT_TRUE(pass());
+
+  env.clock_now = 0;   // the RTC lost its time in the reboot
+  FleetManager next;
+  rebootInto(next);
+  EXPECT_FALSE(next.getScripts().keySeen("rb"));   // the ring is empty again
+  deliverTo(next, "!id rb\nreboot", 1800000000UL);        // the recorded packet
+  deliverTo(next, "!id older\nset a", 1799999000UL);      // and an older one
+  EXPECT_EQ(next.getScripts().getPendingCount(), 0);
+  EXPECT_EQ(next.getScripts().getRefused(), (uint32_t)2);
+  deliverTo(next, "!id fresh\nset a", 1800000001UL);      // the operator's next job
+  EXPECT_EQ(next.getScripts().getPendingCount(), 1);
+}
+
+TEST_F(FleetReplayTest, JobsOfOneBootMayArriveOutOfOrder) {
+  deliverTs("!id b\nset b", 1800000005UL);
+  deliverTs("!id a\nset a", 1800000001UL);   // flooded the long way round
+  EXPECT_EQ(fleet.getScripts().getPendingCount(), 2);
+  EXPECT_EQ(fleet.getJobFloor(), (uint32_t)1800000005UL);   // the newest is kept
+}
+
+TEST_F(FleetReplayTest, DuplicateInTheRingStaysADuplicate) {
+  deliverTs("!id k1\nset a", 1800000000UL);
+  deliverTs("!id k1\nset a", 1800000000UL);
+  EXPECT_EQ(fleet.getScripts().getDup(), (uint32_t)1);
+  EXPECT_EQ(fleet.getScripts().getRefused(), (uint32_t)0);
+}
+
+TEST_F(FleetReplayTest, RefusedJobDoesNotMoveTheFloor) {
+  deliverTs("!id k1\n!tags roof\nset a", 1800000100UL);   // not our tag
+  EXPECT_EQ(fleet.getJobFloor(), (uint32_t)0);
+  const size_t writes = fs.write_open_attempts;
+  fleet.loop(&fs);
+  EXPECT_EQ(fs.write_open_attempts, writes);
+}
+
+TEST_F(FleetReplayTest, ForgetAllAndChannelChangeDropTheFloor) {
+  flushSave();
+  deliverTs("!id k1\nset a", 1800000000UL);
+  fleet.loop(&fs);
+  ASSERT_TRUE(fs.exists("/fleet_seen"));
+  EXPECT_EQ(cli(fleet, "forget all"), "OK - seen table cleared");
+  EXPECT_EQ(fleet.getJobFloor(), (uint32_t)0);
+  flushSave();
+  EXPECT_FALSE(fs.exists("/fleet_seen"));
+
+  FleetManager next;
+  rebootInto(next);
+  deliverTo(next, "!id k1\nset a", 1800000000UL);   // deliberately re-armed
+  EXPECT_EQ(next.getScripts().getPendingCount(), 1);
+  ASSERT_TRUE(next.setChannel(psk32hex().c_str()));
+  EXPECT_EQ(next.getJobFloor(), (uint32_t)0);
+}
+
+TEST_F(FleetReplayTest, CorruptFloorFileMeansNoFloor) {
+  flushSave();
+  deliverTs("!id k1\nset a", 1800000000UL);
+  fleet.loop(&fs);
+  fs.files["/fleet_seen"][4] ^= 0x01;
+  FleetManager next;
+  rebootInto(next);
+  EXPECT_EQ(next.getJobFloor(), (uint32_t)0);
+  deliverTo(next, "!id k2\nset a", 1800000000UL);
+  EXPECT_EQ(next.getScripts().getPendingCount(), 1);
+}
+
+TEST_F(FleetReplayTest, FailedFloorWriteIsRetried) {
+  deliverTs("!id k1\nset a", 1800000000UL);
+  fs.fail_open = true;
+  fleet.loop(&fs);
+  EXPECT_FALSE(fs.exists("/fleet_seen"));
+  fs.fail_open = false;
+  fleet.loop(&fs);                 // not hammered: waits out the lazy delay
+  EXPECT_FALSE(fs.exists("/fleet_seen"));
+  flushSave();
+  EXPECT_TRUE(fs.exists("/fleet_seen"));
+}
+
+// ---------------------------------------------------------------- denylist
+
+TEST(FleetDenyTest, DeniedCommands) {
+  EXPECT_TRUE(cliScriptLineDenied("erase"));
+  EXPECT_TRUE(cliScriptLineDenied("  erase"));
+  EXPECT_TRUE(cliScriptLineDenied("01|erase"));
+  EXPECT_TRUE(cliScriptLineDenied("get prv.key"));
+  EXPECT_TRUE(cliScriptLineDenied("set prv.key 00112233"));
+  EXPECT_TRUE(cliScriptLineDenied("password hunter2"));
+  EXPECT_TRUE(cliScriptLineDenied("setperm 0011 0"));
+  EXPECT_TRUE(cliScriptLineDenied("poweroff"));
+  EXPECT_TRUE(cliScriptLineDenied("shutdown"));
+  EXPECT_FALSE(cliScriptLineDenied("reboot"));
+  EXPECT_FALSE(cliScriptLineDenied("get name"));
+  EXPECT_FALSE(cliScriptLineDenied("set name erase"));
+  EXPECT_FALSE(cliScriptLineDenied("set guest.password x"));
+  EXPECT_FALSE(cliScriptLineDenied("filter add drop type txt"));
+  EXPECT_FALSE(cliScriptLineDenied(""));
+}
+
+TEST_F(FleetReplayTest, DeniedLineNeverReachesTheCliAndIsReported) {
+  deliver("!id d1\n!ack\nset a\nerase\nget prv.key");
+  ASSERT_TRUE(pass());
+  ASSERT_EQ(env.rec.lines.size(), (size_t)1);   // only the allowed line ran
+  EXPECT_EQ(env.rec.lines[0], "set a");
+  g_mock_millis += env.jitter;
+  fleet.runScripts(ExecRecorder::fn, &env.rec);
+  ASSERT_EQ(env.sent.size(), (size_t)1);
+  EXPECT_NE(env.sent[0].body.find(FLEET_DENIED_REPLY), std::string::npos);
 }
