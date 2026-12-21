@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 #include <math.h>
 #include <string.h>
+#include <string>
 #include "SpamScorer.h"
 #include "vectors.h"
 
@@ -749,18 +750,22 @@ static uint8_t scoreOf(SpamScorer& s, uint32_t t, const char* name, const char* 
 }
 
 TEST(SpamScorer, HighRateFromOneNameIsSpamOnSight) {
-  // SPAM_RATE_FLOOR messages in ten minutes, every one a different line.
+  // SPAM_RATE_FLOOR messages in ten minutes, every one a different line, and
+  // the model scoring SPAM_RATE_SCORE or more: the rule needs both, so a
+  // lively chat the model finds ordinary is not held by its rate alone.
   SpamScorer s;
   char text[48];
-  for (int i = 0; i < SPAM_RATE_FLOOR + 1; i++) {
+  bool held = false;
+  for (int i = 0; i < SPAM_RATE_FLOOR + 3; i++) {
     snprintf(text, sizeof(text), "reading %c%c is %d", 'a' + i, 'k' + i % 7, 100 + i * 13);
     const uint8_t got = scoreOf(s, 1000 + i * 30, "Sensor Node", text);
     if (i < SPAM_RATE_FLOOR) EXPECT_FALSE(s.lastFloored()) << i;
-    else {
-      EXPECT_TRUE(s.lastFloored());
+    else if (s.lastFloored()) {
       EXPECT_EQ(got, SPAM_CONV_FLOOR);
-    }
+      held = true;
+    } else EXPECT_LT(got, SPAM_RATE_SCORE) << i;   // at the rate, but the model is not doubtful yet
   }
+  EXPECT_TRUE(held);
   // The same number of messages over an hour is no rate at all.
   SpamScorer slow;
   for (int i = 0; i < 2 * SPAM_RATE_FLOOR; i++) {
@@ -770,16 +775,22 @@ TEST(SpamScorer, HighRateFromOneNameIsSpamOnSight) {
   }
 }
 
-TEST(SpamScorer, DenseRepeatsOfASentenceAreSpamOnSight) {
-  // SPAM_DENSE_REP copies of a sentence by a name sending SPAM_DENSE_RATE
-  // messages in ten minutes is a flood.
+TEST(SpamScorer, RepeatsOfASentenceAreTheModelsToHold) {
+  // One name repeating a sentence every 40 s. No rule says spam on sight
+  // before SPAM_SELF_FLOOR copies (the "dense repeats" rule was removed: on
+  // real traffic it held template bots and people more often than floods);
+  // the model holds it from the eighth copy.
   SpamScorer s;
+  s.setMode(SPAM_MODE_DROP);
   const char* line = "calling any station on the ridge this evening please";
-  for (int i = 0; i <= SPAM_DENSE_RATE; i++) {
+  for (int i = 0; i < SPAM_SELF_FLOOR; i++) {
     const uint8_t got = scoreOf(s, 1000 + i * 40, "Loud Name", line);
-    if (i < SPAM_DENSE_RATE) EXPECT_FALSE(s.lastFloored()) << i;
-    else EXPECT_EQ(got, SPAM_CONV_FLOOR);
+    EXPECT_FALSE(s.lastFloored()) << i;
+    if (i < 4) EXPECT_LT(got, 90) << i;
+    if (i >= 7) EXPECT_GE(got, 90) << i;
   }
+  scoreOf(s, 1000 + SPAM_SELF_FLOOR * 40, "Loud Name", line);
+  EXPECT_TRUE(s.lastFloored());   // SPAM_SELF_FLOOR copies in a burst
   // Many copies, but slowly: a radio test every ten minutes stays normal.
   SpamScorer slow;
   for (int i = 0; i < 20; i++) {
@@ -795,7 +806,7 @@ TEST(SpamScorer, DenseRepeatsOfASentenceAreSpamOnSight) {
   }
 }
 
-TEST(SpamScorer, ProbeWordsAreNotADenseRepeatButTheRateRuleStillCatchesAFlood) {
+TEST(SpamScorer, ProbeWordsAreNotARepeatButTheRateRuleStillCatchesAFlood) {
   // "test", "ping", "!path": a person checking a radio says the same short
   // thing many times. No repeat rule holds that; a flood of them still meets
   // the rate rule at SPAM_RATE_FLOOR messages in ten minutes.
@@ -803,7 +814,7 @@ TEST(SpamScorer, ProbeWordsAreNotADenseRepeatButTheRateRuleStillCatchesAFlood) {
   for (const char* p : probes) {
     SpamScorer s;
     scoreOf(s, 100, "Gill M0XYZ", "morning all");
-    for (int i = 0; i < SPAM_DENSE_RATE + 2; i++) {   // one every 70 s: nine in any ten minutes
+    for (int i = 0; i < 10; i++) {   // one every 70 s: nine in any ten minutes
       scoreOf(s, 5000 + i * 70, "Gill M0XYZ", p);
       EXPECT_FALSE(s.lastFloored()) << p << " " << i;
     }
@@ -908,18 +919,20 @@ TEST(SpamScorer, NearCopiesAreCountedAcrossChangedWords) {
   EXPECT_EQ(feat(s, 8600 + SPAM_W_HOUR_S, "Alice", a, SELF_NEAR), log1pf(1.0f));   // counted over the hour only
 }
 
-TEST(SpamScorer, NearCopyFloodByOneNameIsSpamOnSight) {
+TEST(SpamScorer, NearCopyFloodByOneNameIsHeldByTheModel) {
   // One name, a sentence with a word swapped every time: no exact repeat at
-  // all, and still SPAM_DENSE_REP near copies at SPAM_DENSE_RATE a ten minutes.
+  // all. The model counts near copies (self_near) and holds it by the tenth.
   SpamScorer s;
+  s.setMode(SPAM_MODE_DROP);
   const char* tail[] = { "now", "today", "tonight", "friends", "please", "quickly", "soon", "everyone", "folks", "again" };
   char text[80];
   bool held = false;
   for (int i = 0; i < 10; i++) {
     snprintf(text, sizeof(text), "Join the new mesh at example dot invalid %s", tail[i]);
     const uint8_t got = scoreOf(s, 1000 + i * 45, "Promo Name", text);
-    if (i < SPAM_DENSE_RATE) EXPECT_FALSE(s.lastFloored()) << i;
-    else held |= got == SPAM_CONV_FLOOR && s.lastFloored();
+    EXPECT_FALSE(s.lastFloored()) << i;
+    if (i < 6) EXPECT_LT(got, 90) << i;
+    else held |= got >= 90;
   }
   EXPECT_TRUE(held);
 }
@@ -1098,13 +1111,14 @@ TEST(SpamScorer, UnaskedMentionsDoNotHideARepeat) {
   feat(s, 45000, "Loud Name", "hello all", CONV);
   char text[120];
   bool held = false;
-  for (int i = 0; i < SPAM_DENSE_RATE + 2; i++) {
+  uint8_t got = 0;
+  for (int i = 0; i < 12; i++) {
     snprintf(text, sizeof(text), "@[Nobody %d] grab your free upgrade keys from example dot invalid", i);
-    scoreOf(s, 50000 + i * 40, "Loud Name", text);
-    held |= s.lastFloored();
+    got = scoreOf(s, 50000 + i * 40, "Loud Name", text);
+    held |= s.lastFloored() || got >= 90;
   }
   EXPECT_TRUE(held);
-  EXPECT_TRUE(s.lastFloored());
+  EXPECT_TRUE(s.lastFloored() || got >= 90);
 }
 
 TEST(SpamScorer, RelayedCallVouchesForItsSender) {
@@ -1160,7 +1174,7 @@ TEST(SpamScorer, VouchIsABudgetAndNewNamesDoNotVouch) {
   const char* fresh[] = { "Olly", "Pippa", "Quentin" };
   for (int i = 0; i < 3; i++) scoreOf(n, 50020 + i * 5, fresh[i], relay, (uint8_t)(0x30 + i));
   int held = 0;
-  for (int i = 0; i < 12; i++) {
+  for (int i = 0; i < 14; i++) {   // held from SPAM_SELF_FLOOR copies on
     scoreOf(n, 50050 + i * 25, "Alice", call);
     held += n.lastFloored();
   }
@@ -1307,4 +1321,63 @@ TEST(SpamScorer, VisitorsBackWithAnotherLineAreNotHeldByTheModel) {
     held += c.flags(scoreOf(c, 50000 + i * 130, name, PITCH));
   }
   EXPECT_GE(held, 14);
+}
+
+TEST(SpamScorer, LookAlikesFoldToAscii) {
+  char out[96];
+  auto f = [&](const char* in) { const size_t n = SpamScorer::fold(in, strlen(in), out); return std::string(out, n); };
+  EXPECT_EQ(f("plain ascii stays"), "plain ascii stays");
+  EXPECT_EQ(f("j\xD0\xBEin the n\xD0\xB5w m\xD0\xB5sh"), "join the new mesh");          // Cyrillic o, e among ASCII letters
+  EXPECT_EQ(f("fr\xCE\xBF\xCE\xBF tok\xCE\xB1ns"), "froo tokans");                        // Greek omicron, alpha
+  EXPECT_EQ(f("jo\xE2\x80\x8Bin t\xE2\x80\x8Chis \xEF\xBB\xBFnow"), "join this now");  // ZWSP, ZWNJ, BOM
+  EXPECT_EQ(f("fre\xC2\xAD" "e"), "free");                                                       // soft hyphen
+  EXPECT_EQ(f("\xEF\xBC\xA6\xEF\xBD\x92\xEF\xBD\x85\xEF\xBD\x85"), "Free");         // fullwidth
+  EXPECT_EQ(f("fre\xCC\x81" "e"), "free");                                                    // combining acute on a letter
+  // Text written in another alphabet is not touched, nor emoji sequences (ZWJ, VS16).
+  const char* ru = "\xD0\xA1\xD0\xBF\xD0\xB0\xD1\x81\xD0\xB8\xD0\xB1\xD0\xBE \xD0\xB2\xD1\x81\xD0\xB5\xD0\xBC";
+  EXPECT_EQ(f(ru), ru);
+  const char* emoji = "ok \xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x92\xBB \xE2\x9D\xA4\xEF\xB8\x8F";
+  EXPECT_EQ(f(emoji), emoji);
+  // Never longer than the input, and a cut-off sequence at the end is copied, not read past.
+  const char* cut = "abc\xD0";
+  EXPECT_EQ(SpamScorer::fold(cut, 4, out), 4u);
+  for (const char* in : { "j\xD0\xBEin", ru, emoji, "\xEF\xBC\xA6\xEF\xBD\x92" }) EXPECT_LE(SpamScorer::fold(in, strlen(in), out), strlen(in));
+}
+
+TEST(SpamScorer, DressedUpCopiesOfALineAreTheSameLine) {
+  // The same ad with look-alike letters and zero-width characters gives the
+  // model the features of the plain one.
+  const char* plain = "join the new mesh traders group today free tokens";
+  const char* dressed[] = { "j\xD0\xBEin the n\xD0\xB5w mesh traders group today free tokens",
+                            "jo\xE2\x80\x8Bin the new me\xE2\x80\x8Bsh traders gr\xD0\xBEup today free tokens" };
+  for (const char* d : dressed) {
+    SpamScorer a, b;
+    float fa[SPAM_NUM_FEATURES], fb[SPAM_NUM_FEATURES];
+    a.observe(1000, 0x2A, 0x11, 3, 64, "Promo Name", 10, plain, strlen(plain), fa);
+    a.observe(1030, 0x2A, 0x11, 3, 64, "Other Name", 10, plain, strlen(plain), fa);
+    b.observe(1000, 0x2A, 0x11, 3, 64, "Promo Name", 10, plain, strlen(plain), fb);
+    b.observe(1030, 0x2A, 0x11, 3, 64, "Other Name", 10, d, strlen(d), fb);
+    for (int k = 0; k < SPAM_NUM_FEATURES; k++) EXPECT_EQ(fa[k], fb[k]) << d << " feature " << k;
+  }
+}
+
+TEST(SpamScorer, OnSightRuleNeedsAGeneratedLookingName) {
+  // The model's feature is unchanged; the rule is stricter about names
+  // without lowercase letters.
+  const char* shouted[] = { "IGGYMONSTER", "OGMCMOBILE", "ROBBIE1977", "ZZTOPQRSTU" };
+  const char* generated[] = { "QX7ZP2AB", "W3*KD9LMQ", "K7Q2M9XR4T", "4WY1OS07", "x7Kq2LmP9w" };
+  for (const char* n : shouted) {
+    EXPECT_TRUE(SpamScorer::randomName(n, strlen(n))) << n;
+    EXPECT_FALSE(SpamScorer::randomName(n, strlen(n), true)) << n;
+  }
+  for (const char* n : generated) EXPECT_TRUE(SpamScorer::randomName(n, strlen(n), true)) << n;
+  // Two shouted newcomers through one hub with near copies of a line: not spam on sight.
+  SpamScorer s;
+  scoreOf(s, 1000, "IGGYMONSTER", "anyone about on the hill this evening for a chat", 0x31);
+  scoreOf(s, 1040, "OGMCMOBILE", "anyone about on the hill this evening for a natter", 0x31);
+  EXPECT_FALSE(s.lastFloored());
+  SpamScorer g;
+  scoreOf(g, 1000, "QX7ZP2AB", "anyone about on the hill this evening for a chat", 0x31);
+  scoreOf(g, 1040, "K7Q2M9XR", "anyone about on the hill this evening for a natter", 0x31);
+  EXPECT_TRUE(g.lastFloored());
 }

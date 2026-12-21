@@ -99,20 +99,41 @@ does not hold a name the repeater knows repeating a line nobody else sends,
 until that name is in a burst and past four copies. Short text such as `test`
 never counts here: radio testing from a stable name is normal.
 
-Two more rules look at how fast one name is sending, and they apply to text of
+One more rule looks at how fast one name is sending, and it applies to text of
 any length:
 
 - **Rate:** a name that has sent 15 messages in the last 10 minutes scores 100
-  on the next, whatever the text.
-- **Dense repeats:** a name that has sent 8 messages in the last 10 minutes
-  scores 100 on a sentence it has already sent 4 times in 6 hours, or has sent
-  4 near copies of in the last hour. Sentences only: `test`, `ping`, `!path`
-  and other short probes are not repeats however often they come, and a flood
-  of them meets the rate rule instead.
+  on the next when the model also scores that message 50 or more. People in a
+  lively chat reach 15 messages in ten minutes; the model's doubt is what
+  tells a flood from a conversation.
 
-A radio test every few minutes reaches neither. A bot or sensor that sends more
-than one message a minute for ten minutes will be held while it keeps that up;
+A radio test every few minutes does not reach it. A bot or sensor that sends more
+than one message a minute for ten minutes may be held while it keeps that up;
 use an explicit `forward` rule for a channel where that is wanted.
+
+An earlier "dense repeats" rule (4 near copies of a sentence at 8 messages in
+ten minutes) was removed: over ten months of traffic it held bots answering
+with a template and people repeating themselves about three times as often as
+it held floods, and no attack in the test corpora needed it.
+
+### The fleet channel is never scored
+
+Packets that verify under the repeater's fleet channel key (`fleet chan`) are
+operator commands and node replies: short, repeated and bursty by nature. The
+scorer does not see them, learns nothing from them, and neither it nor the
+flow guard holds them, whether or not fleet management is enabled on this
+node. Explicit filter rules still apply to that channel.
+
+### Look-alike characters
+
+Before a text is hashed or counted, look-alikes are folded to plain
+ASCII: Cyrillic and Greek letters that look like Latin ones (only inside a
+word that also has an ASCII letter, so text written in those alphabets is
+untouched), fullwidth forms, zero-width characters, soft hyphens and combining
+marks on a letter. An ad spelt `jоin the nеw mеsh` is the same line as the
+plain one. Emoji sequences are not changed. Names are deliberately not
+folded: `Sаm` with a Cyrillic `а` stays a different, new name instead of
+inheriting the standing of the regular called `Sam`.
 
 ### Near copies
 
@@ -125,7 +146,7 @@ signature is kept, for as long as the message is in the event ring.
 
 ### One line, however it is dressed
 
-The rules on this page that count copies of a line (dense repeats, campaigns
+The rules on this page that count copies of a line (campaigns
 and relays below) use a wider idea of "the same
 line" than the model does:
 
@@ -166,7 +187,10 @@ above. When three familiar names have each relayed a long line once (word for
 word, or with a word such as `RELAY` added), its first poster is vouched for:
 for 2 hours, up to 24 of their messages that a repeat rule or the model would
 have held pass instead (at a score of 25 or under). Four names can be vouched
-for at once. New names relaying do not count, and a vouch does not lift the
+for at once; a fifth replaces an expired vouch or the one with the fewest
+passes left. The vouch is for the sender (name hash and name shape), not only
+for the relayed line, because the updates that follow a call for help have to
+pass as well. New names relaying do not count, and a vouch does not lift the
 convicted-line, campaign, random-name or rate rules, nor a train of resends
 within 20 seconds of each other.
 
@@ -191,7 +215,11 @@ A name counts as random-looking when it is a single run of 8 to 12 characters
 that is not just hex digits (default names are key prefixes) and either has no
 lowercase letters, or mixes letters and at least two digits while switching
 between them three or more times: `QX7ZP2AB`, `x7Kq2LmP9w`. Ordinary names,
-callsigns after a name and words with a number on the end do not.
+callsigns after a name and words with a number on the end do not. That is
+what the model is shown. The spam-on-sight rule below is stricter about names
+without lowercase: capitals alone, or capitals with a number on the end
+(`IGGYMONSTER`, `ROBBIE1977`), are shouted names and callsigns, so it needs
+an odd symbol or digits mixed in among the letters (`4WY1OS07`, `E*)AU$)+`).
 
 One such newcomer is just a newcomer. A new random-looking name scores 100 when
 another new random-looking name came through the same first repeater in the
@@ -330,7 +358,7 @@ A `filter spam last` entry reads `12m Public MeshNews h3 s100* -8dB @82 drop`:
 age, channel, sender (shortened), hops, score, the SNR it arrived at, the first
 repeater on its path and what happened. A `*` after the score means a
 spam-on-sight rule set it, not the model: a convicted line, a sentence
-repeated 10 times, 5 fast resends, the rate or dense-repeat rule, or a
+repeated 10 times, 5 fast resends, the rate rule, or a
 random-looking new name in a burst. The outcome is `drop`, `flag` (flagged
 but forwarded: shadow mode, warming up, or a filter rule decided first),
 `held` (a reply to a flagged sender, not forwarded) or `reply` (one counted, in

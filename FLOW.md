@@ -90,7 +90,9 @@ would have stopped by hand.
   own and is compared with that, not with a fixed number. Once established it
   is never held at all.
 - **The fleet channel.** A packet that verified under the fleet key is never
-  held, so a flood on the fleet channel's hash cannot cut remote admin.
+  held (nor scored by the spam scorer), whether or not fleet management is
+  enabled on this node, so a flood on the fleet channel's hash cannot cut
+  remote admin.
 - **Allowlisted flows.** `filter flow allow add hop=a7` exempts everything
   entering through first hop `a7`, `chanhash=11` everything on that channel,
   and both together only that pair. An allowlisted flow is never flagged or
@@ -127,7 +129,11 @@ flow flag; flags 3 (212 pkts); holds 1 (0 pkts); heard 22KB/h; flows 14/16; allo
 `flags` and `holds` count how often a flow entered that tier since boot, with
 the packets that arrived while it was there. In `flag` mode `holds` shows what
 `hold` mode would have stopped and its packet count stays 0. A flood through
-one new hub counts two holds, the hub flow and its channel. Fleet tooling can
+one new hub counts two holds, the hub flow and its channel. The packet count
+under `holds` is what the flow guard itself stopped: packets the spam scorer
+had already held are shown to the flow guard for counting only and are not in
+it (on the reference history the guard alone would have held 2216 packets,
+1522 of which the scorer held first, so the status showed 694). Fleet tooling can
 poll this one line. While warming up the line ends with
 `; warming up 18h (no holds)`.
 

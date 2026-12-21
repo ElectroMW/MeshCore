@@ -111,7 +111,7 @@ uint16_t SpamScorer::bodyHash(const char* text, size_t len) {
   return (uint16_t)((h >> 16) ^ h);
 }
 
-bool SpamScorer::randomName(const char* s, size_t n) {
+bool SpamScorer::randomName(const char* s, size_t n, bool strict) {
   if (n < SPAM_RAND_MIN || n > SPAM_RAND_MAX) return false;
   size_t low = 0, dig = 0, odd = 0, hexd = 0, trans = 0;
   int prev = -1;
@@ -129,7 +129,52 @@ bool SpamScorer::randomName(const char* s, size_t n) {
     hexd += d || ((b & 0xDF) >= 'A' && (b & 0xDF) <= 'F');
   }
   if (hexd == n) return false;
-  return low == 0 || (odd == 0 && trans >= 3 && dig >= 2);
+  // strict (the spam-on-sight rule): capitals alone are a callsign or a shouted
+  // name (IGGYMONSTER, ROBBIE1977), not a generated one
+  if (low == 0) return !strict || odd > 0 || (dig > 0 && trans >= 2);
+  return odd == 0 && trans >= 3 && dig >= 2;
+}
+
+// Look-alikes folded to ASCII before a text is hashed or counted, so an ad
+// spelt with Cyrillic or Greek letters, fullwidth forms, zero-width characters
+// or combining marks is the same line as the plain one. A Cyrillic or Greek letter is folded only inside a word that also has
+// an ASCII letter: text in those scripts is left exactly as it is. Zero-width
+// joiner and variation selectors stay (emoji use them). Pairs: code point low
+// byte (Cyrillic U+04xx; Greek as U+0370 + x), ASCII.
+static const char FOLD_CYR[] = "\x05S\x06I\x08J\x10" "A\x12" "B\x15" "E\x1AK\x1CM\x1DH\x1EO\x20P\x21" "C\x22T\x23Y\x25X"
+                               "\x30" "a\x35" "e\x3Ak\x3Eo\x40p\x41" "c\x43y\x45x\x55s\x56i\x58j\xBBh\xC0I\xCFl";
+static const char FOLD_GRK[] = "\x21" "A\x22" "B\x25" "E\x26Z\x27H\x29I\x2AK\x2CM\x2DN\x2FO\x31P\x34T\x35Y\x37X"
+                               "\x41" "a\x49i\x4Ak\x4Dv\x4Fo\x51p\x55u\x82" "c\x83j";
+size_t SpamScorer::fold(const char* in, size_t n, char* out) {
+  size_t o = 0, tok_end = 0;
+  bool mixed = false;
+  for (size_t i = 0; i < n; i++) {
+    const uint8_t b = (uint8_t)in[i];
+    if (i >= tok_end) {   // a new word: does it hold an ASCII letter?
+      mixed = false;
+      for (tok_end = i; tok_end < n && ((uint8_t)in[tok_end] >= 0x80 || isLetter((uint8_t)in[tok_end])); tok_end++)
+        mixed |= isLetter((uint8_t)in[tok_end]);
+      if (tok_end == i) tok_end = i + 1;
+    }
+    const uint8_t b1 = i + 1 < n ? (uint8_t)in[i + 1] : 0, b2 = i + 2 < n ? (uint8_t)in[i + 2] : 0;
+    if (b >= 0xC2 && b <= 0xDF && (b1 & 0xC0) == 0x80) {
+      const uint16_t cp = (uint16_t)((b & 0x1F) << 6 | (b1 & 0x3F));
+      char to = 0;
+      if (cp == 0xAD || (cp >= 0x300 && cp < 0x370 && o && isLetter((uint8_t)out[o - 1]))) { i++; continue; }   // soft hyphen, a mark on a letter
+      if (mixed && cp >= 0x370 && cp < 0x500)
+        for (const char* t = cp >= 0x400 ? FOLD_CYR : FOLD_GRK; *t; t += 2)
+          if ((uint8_t)*t == (uint8_t)(cp >= 0x400 ? cp : cp - 0x370)) to = t[1];
+      if (to) { out[o++] = to; i++; continue; }
+    } else if (b == 0xE2 && ((b1 == 0x80 && (b2 == 0x8B || b2 == 0x8C)) || (b1 == 0x81 && b2 == 0xA0))) { i += 2; continue; }   // zero width
+    else if (b == 0xEF && b1 == 0xBB && b2 == 0xBF) { i += 2; continue; }
+    else if (b == 0xEF && ((b1 == 0xBC && b2 >= 0x81 && b2 <= 0xBF) || (b1 == 0xBD && b2 >= 0x80 && b2 <= 0x9E))) {   // fullwidth forms
+      out[o++] = (char)(b1 == 0xBC ? b2 - 0x60 : b2 - 0x20);
+      i += 2;
+      continue;
+    }
+    out[o++] = (char)b;
+  }
+  return o;
 }
 
 SpamScorer::SpamScorer()
@@ -343,6 +388,16 @@ static void setBit(uint8_t* bits, uint16_t i, bool v) {
 void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8_t hops, uint16_t payload_len,
                          const char* sender, size_t sender_len, const char* text, size_t text_len,
                          float out[SPAM_NUM_FEATURES]) {
+  // Look-alikes in the text are folded first (see fold()). The name is taken
+  // as sent: folded, a name dressed up to look like a regular's would inherit
+  // that regular's standing; left alone it is a new name, like any other.
+  char buf[SPAM_FOLD_MAX];
+  bool high = false;
+  for (size_t i = 0; i < text_len; i++) high |= (uint8_t)text[i] >= 0x80;
+  if (high && text_len <= sizeof(buf)) {   // plain ASCII, the usual case, is used as it came
+    text_len = fold(text, text_len, buf);
+    text = buf;
+  }
   if (!state()) {   // no memory: nothing is known about this message
     memset(out, 0, SPAM_NUM_FEATURES * sizeof(float));
     return;
@@ -426,10 +481,8 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
     // The rules' counts need both word maps to agree: one map alone matches
     // one unrelated sentence in a few hundred.
     if ((d1 <= SPAM_NEAR_BITS && d2 <= SPAM_NEAR_BITS) || (skel && st->skels[idx] == skel)) {
-      if (same_name) {
-        rl.self_any = true;
-        if (age <= SPAM_W_HOUR_S && rl.self_line < 255) rl.self_line++;
-      } else {
+      if (same_name) rl.self_any = true;
+      else {
         if (age <= SPAM_W_HUB_S && rl.camp_rate < 255) rl.camp_rate++;
         int q = 0;
         while (q < n_post && post_name[q] != ring[idx].name) q++;
@@ -540,7 +593,7 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
     lsig = lsig2 = skel = 0;
     n_post = 0;
     rl.self_any = false;
-    rl.self_line = rl.camp_rate = 0;
+    rl.camp_rate = 0;
     est_names = new_names = 0;
   }
   int echo = 0;   // established names that posted the line once, after its first poster
@@ -721,10 +774,12 @@ uint8_t SpamScorer::score(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint
   // SPAM_SELF_BURST messages in ten minutes; line_week counts sentence copies, so
   // radio tests like "test" never are, and a bot on a schedule is no burst); a name with
   // SPAM_FAST_FLOOR fast resends repeating this same line (a regular's own new
-  // lines are never floored by resends sent under their name); a name sending
-  // SPAM_RATE_FLOOR messages in ten minutes whatever the text; or SPAM_DENSE_REP
-  // copies or near copies of a sentence at SPAM_DENSE_RATE messages in ten
-  // minutes (short probe words are left to the rate rule).
+  // lines are never floored by resends sent under their name); or a name sending
+  // SPAM_RATE_FLOOR messages in ten minutes when the model too finds the message
+  // doubtful (SPAM_RATE_SCORE): people in a lively chat reach that rate.
+  // (A rule for SPAM_DENSE_REP near copies at 8 messages in ten minutes was
+  // removed: on ten months of traffic it held bots answering with a template
+  // and people repeating themselves three times as often as floods.)
   const Rules& r = st->rules;
   const bool is_new = x[10] > 0.5f, self_rep = x[19] > 0.5f;
   const bool burst = atLeast(x[22], SPAM_SELF_BURST);   // this name's third message in SPAM_W_HUB_S, or a later one
@@ -732,20 +787,19 @@ uint8_t SpamScorer::score(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint
   const bool conv = x[20] > 0.5f && (is_new || self_rep);
   // x[26] is above 0 only for a new random-looking name: the second one via a
   // hub in the hour, or one posting a near copy of another new name's sentence.
-  const bool rand = atLeast(x[26], SPAM_HUB_RAND_FLOOR) || (x[26] > 0.0f && x[29] > 0.0f);
+  const bool rand = (atLeast(x[26], SPAM_HUB_RAND_FLOOR) || (x[26] > 0.0f && x[29] > 0.0f)) && randomName(sender, sender_len, true);
   // Campaigns: a line that new names are posting, or that several names keep
   // posting. A roll call or a relayed emergency is neither: its names are
   // mostly established and post it once.
   const bool camp = ((is_new || r.self_any) && r.camp_new >= SPAM_CAMP_NEW && r.camp_new > r.camp_est)
                     || (r.self_any && r.camp_rep >= SPAM_CAMP_REP && r.camp_rate >= SPAM_CAMP_RATE);
   const bool fast = atLeast(x[21], SPAM_FAST_FLOOR) && self_rep;
-  floored = conv || rand || camp || atLeast(x[22], SPAM_RATE_FLOOR) || (fast && r.fast);
+  const bool rate = atLeast(x[22], SPAM_RATE_FLOOR) && s >= SPAM_RATE_SCORE;
+  floored = conv || rand || camp || rate || (fast && r.fast);
   if (!floored) {
     // One name repeating itself. A first poster that established names relayed
     // is let off this and the model, SPAM_VOUCH_MSGS times.
-    const bool repeat = fast || (atLeast(x[19], SPAM_SELF_FLOOR) && x[24] > 0.0f && burst)
-                        || (((atLeast(x[19], SPAM_DENSE_REP) && x[24] > 0.0f) || atLeast(x[28], SPAM_DENSE_REP) || r.self_line >= SPAM_DENSE_REP)
-                            && atLeast(x[22], SPAM_DENSE_RATE));
+    const bool repeat = fast || (atLeast(x[19], SPAM_SELF_FLOOR) && x[24] > 0.0f && burst);
     Vouch* v = r.vouch >= 0 && st->vouch[r.vouch].left ? &st->vouch[r.vouch] : NULL;
     // The model alone does not hold a visitor; nor a name the repeater knows
     // repeating a line nobody else sends, unless it is in a burst and past

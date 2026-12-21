@@ -56,9 +56,12 @@
 #define SPAM_FAST_W_S      3600      // fast resends by one name are counted over this window, across lines
 #define SPAM_FAST_FLOOR    5         // fast resends in the hour that make a repeat of the same line spam on sight
 #define SPAM_SELF_FLOOR    10        // one name's copies of a line in the body window that make the next spam on sight
-#define SPAM_RATE_FLOOR    15        // one name's messages in SPAM_W_HUB_S that make the next spam on sight
-#define SPAM_DENSE_REP     4         // this many copies or near copies of a sentence by one name...       
-#define SPAM_DENSE_RATE    8         // ...while it sent this many messages in SPAM_W_HUB_S: spam on sight
+#define SPAM_RATE_FLOOR    15        // one name's messages in SPAM_W_HUB_S that make the next spam on sight...
+#ifndef SPAM_RATE_SCORE
+  #define SPAM_RATE_SCORE  50        // ...when the model scores it this or more
+#endif
+#define SPAM_DENSE_REP     4         // copies of its own line past which a known name in a burst is the model's to judge
+#define SPAM_FOLD_MAX      192       // text bytes folded for look-alikes; longer text (never on air) is used as it came
 #define SPAM_NEAR_BITS     2         // word-map bits two sentences may differ in and still be near copies
 #define SPAM_RAND_MIN      8         // length of a random-looking name
 #define SPAM_RAND_MAX      12
@@ -141,7 +144,6 @@ class SpamScorer {
   // What the rules need beyond the model's inputs, from the last observe().
   struct Rules {
     uint8_t camp_new, camp_est, camp_rep, camp_rate;   // other names posting this line: see SPAM_CAMP_*
-    uint8_t self_line;    // this name's earlier copies of this line in the hour
     bool self_any;        // ...or any in the window
     bool fast;            // this message is itself a fast resend
     bool visitor;         // a new name in conversation: only a rule can hold it
@@ -303,7 +305,9 @@ public:
   // ASCII bytes, not all hex digits (default names are key prefixes), and either
   // no lowercase and only letters, digits and odd symbols, or letters and 2+
   // digits changing class 3+ times.
-  static bool randomName(const char* s, size_t n);
+  static bool randomName(const char* s, size_t n, bool strict = false);
+  // Look-alike folding (see SpamScorer.cpp): writes at most n bytes to out and returns how many.
+  static size_t fold(const char* in, size_t n, char* out);
   // Convicted-line memory for saving: header then SPAM_CONV_MAX 8-byte records.
   void convHeader(uint8_t hdr[2]) const { hdr[0] = SPAM_CONV_VERSION; hdr[1] = 0; }
   void convRecord(uint32_t now_s, int k, uint8_t rec[8]) const;
