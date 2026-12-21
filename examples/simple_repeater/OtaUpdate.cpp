@@ -423,8 +423,8 @@ static bool rawQspiWait(uint32_t timeout_ms) {
 }
 
 static bool rawQspiWaitReady() {
-  const uint32_t timeout = millis() + 5000;
-  while (millis() < timeout) {
+  const uint32_t start = millis();
+  while ((uint32_t)(millis() - start) < 5000) {   // elapsed time: safe across the millis() wrap
     const uint32_t status = NRF_QSPI->STATUS;
     if ((status & 0x08) == 0x08 && (status & 0x01000000) == 0) return true;
     delay(1);
