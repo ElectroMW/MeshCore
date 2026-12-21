@@ -509,13 +509,49 @@ TEST(SpamScorer, ColdStartWarmsUpBeforeDropping) {
 
 TEST(SpamScorer, RestoredNamesSkipWarmUp) {
   SpamScorer before, after;
-  nmNew(before, 1000, "Alice");
-  moveNames(before, 1000, after, 5);
+  before.score(1000, 0x21, 0x11, 3, 51, "Alice", 5, "hello", 5);
+  moveNames(before, 1000 + SPAM_WARMUP_S, after, 5);   // saved once its warm-up was over
   after.setMode(SPAM_MODE_DROP);
   after.setThreshold(0);
+  EXPECT_EQ(after.warmRemaining(5), 0u);
   uint8_t sc = after.score(10, 0x21, 0x11, 3, 51, "Alice", 5, "hello", 5);
   EXPECT_FALSE(after.isWarming());
   EXPECT_TRUE(after.shouldDrop(sc));
+}
+
+// A memory saved part of the way through its warm-up (the first save is an
+// hour after the scorer starts, the first message came later) is as warm as
+// it was: the node restoring it finishes the warm-up before it drops.
+TEST(SpamScorer, RestoredYoungMemoryFinishesItsWarmUp) {
+  SpamScorer before, after;
+  before.setMode(SPAM_MODE_DROP);
+  before.score(600, 0x21, 0x11, 3, 51, "Alice", 5, "hello", 5);   // first message ten minutes after boot
+  uint8_t hdr[SPAM_NAMES_HDR];
+  before.namesHeader(3600, hdr);                                  // the first save: 50 minutes learned
+  EXPECT_EQ(hdr[5], 10);
+  EXPECT_TRUE(SpamScorer::namesHeaderValid(hdr));
+  moveNames(before, 3600, after, 0);
+  after.setMode(SPAM_MODE_DROP);
+  after.setThreshold(0);
+  EXPECT_EQ(after.warmRemaining(0), 600u);
+  uint8_t sc = after.score(30, 0x21, 0x11, 3, 51, "Alice", 5, "hello", 5);
+  EXPECT_TRUE(after.isWarming());
+  EXPECT_FALSE(after.shouldDrop(sc));
+  after.namesHeader(330, hdr);                                    // saved again mid warm-up: what is left carries on
+  EXPECT_EQ(hdr[5], 5);
+  sc = after.score(30 + 600, 0x21, 0x11, 3, 51, "Alice", 5, "hello", 5);
+  EXPECT_FALSE(after.isWarming());
+  EXPECT_TRUE(after.shouldDrop(sc));
+  // a memory that never scored anything learned nothing: a full warm-up
+  SpamScorer idle, next;
+  idle.setMode(SPAM_MODE_SHADOW);
+  moveNames(idle, 5000, next, 0);
+  EXPECT_EQ(next.warmRemaining(0), SPAM_WARMUP_S);
+  // files written before the field existed carry 0 there: warm, as they were treated
+  uint8_t old_hdr[SPAM_NAMES_HDR] = { SPAM_NAMES_VERSION, 0, 0x80, 0x3A, 0x09, 0 };
+  EXPECT_TRUE(SpamScorer::namesHeaderValid(old_hdr));
+  uint8_t bad_hdr[SPAM_NAMES_HDR] = { SPAM_NAMES_VERSION, 0, 0x80, 0x3A, 0x09, 200 };
+  EXPECT_FALSE(SpamScorer::namesHeaderValid(bad_hdr));
 }
 
 TEST(SpamScorer, UpdatePackageScoresLikeBuiltIn) {

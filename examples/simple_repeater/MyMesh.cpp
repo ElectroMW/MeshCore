@@ -828,7 +828,7 @@ mesh::DispatcherAction MyMesh::onRecvPacket(mesh::Packet* pkt) {
   // on both sides means a verdict cannot survive into a later packet, whatever
   // core decides to do in between — including returning early or never reaching
   // the forwarding hook at all.
-  filter.clearContentVerdict();
+  filter.endReceive();
 
   mesh::DispatcherAction action;
   if (radio2_rx) {
@@ -842,7 +842,7 @@ mesh::DispatcherAction MyMesh::onRecvPacket(mesh::Packet* pkt) {
     action = Mesh::onRecvPacket(pkt);
   }
 
-  filter.clearContentVerdict();
+  filter.endReceive();
 
   if (radio2_rx && rx_action == RADIO2_ACTION_BOTH &&
       action != ACTION_RELEASE && action != ACTION_MANUAL_HOLD) {

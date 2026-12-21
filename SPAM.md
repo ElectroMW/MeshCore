@@ -303,12 +303,14 @@ rate, while a day without drops let a whole flood through.) `filter spam` shows 
 
 | Status ends with | Meaning |
 |---|---|
-| `warming up Nh (no drops)` | No saved memory yet: flags only, drops start within N hours |
+| `warming up Nh (no drops)` | No saved memory yet, or one saved before its first hour was up: flags only, drops start within N hours |
 | `names restored` | Memory was restored from flash at boot |
 | `names learned` | Warm-up finished without a restore |
 
 A repeater needs to have been up for an hour for the first save to happen.
-Reboot it sooner and it warms up again. Names first seen in the day before
+Reboot it sooner and it warms up again. A memory saved part of the way through
+its warm-up (the first message came some time after boot) records the minutes
+still owed, and the repeater that restores it finishes them before it drops. Names first seen in the day before
 a reboot may look new again afterwards. A firmware update that changes the
 memory's format also starts a fresh warm-up.
 

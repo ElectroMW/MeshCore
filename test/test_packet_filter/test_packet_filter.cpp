@@ -5371,7 +5371,12 @@ static uint8_t spamMsg(FilterRules& filter, const char* sender, const char* text
 static void warmSpam(FilterRules& filter, NativeFS& fs) {
   FilterRules donor;
   donor.setSpamMode(SPAM_MODE_SHADOW);   // a scorer that is off holds no memory to save
+  // It scored long enough ago: a memory saved inside its warm-up restores still warming.
+  const uint32_t saved_ms = g_mock_millis;
+  donor.spamScorer().score(donor.uptimeSeconds(), 0x21, 0x11, 3, 51, "Donor", 5, "hello", 5);
+  g_mock_millis += SPAM_WARMUP_S * 1000;
   ASSERT_TRUE(donor.saveSpamNames(&fs));
+  g_mock_millis = saved_ms;
   filter.loadSpamNames(&fs);
   ASSERT_TRUE(filter.spamNamesLoaded());
 }
@@ -5581,7 +5586,14 @@ TEST_F(FilterTest, SpamNamesPersistAcrossReboot) {
   FilterRules rebooted;
   rebooted.begin(&fs);
   EXPECT_TRUE(rebooted.spamNamesLoaded());
-  EXPECT_NE(cli(rebooted, "spam").find("names restored"), std::string::npos) << cli(rebooted, "spam");
+  // saved moments after its first message: the memory is restored, and still owes its warm-up
+  EXPECT_NE(cli(rebooted, "spam").find("warming up 1h (no drops)"), std::string::npos) << cli(rebooted, "spam");
+  g_mock_millis += SPAM_WARMUP_S * 1000;   // the scorer has now had its hour
+  ASSERT_TRUE(filter.saveSpamNames(&fs));
+  FilterRules later;
+  later.begin(&fs);
+  EXPECT_TRUE(later.spamNamesLoaded());
+  EXPECT_NE(cli(later, "spam").find("names restored"), std::string::npos) << cli(later, "spam");
 }
 
 TEST_F(FilterTest, SpamCorruptNamesHeaderIsIgnored) {
@@ -5806,6 +5818,30 @@ TEST_F(FilterTest, FlowHoldModeDropsTheFarFloodAndBillsTheAirtime) {
   EXPECT_EQ(flowPkt(filter, g_mock_millis + 1000, 0xF1, 0x22, 6, 3, true), FILTER_ACT_DROP);
   // the decrypted mark belongs to one packet: the next one that was not decrypted is opaque again
   EXPECT_EQ(flowPkt(filter, g_mock_millis + 1000, 0xF1, 0x22, 6, 4), FILTER_ACT_ALLOW);
+}
+
+// R2-C06: a decrypted packet that never reaches checkPacket() (path full, a
+// direct route, a policy drop) must not leave its mark for the next packet
+// that is handed the same pool slot.
+TEST_F(FilterTest, FlowReadMarkDoesNotOutliveItsReceive) {
+  cli(filter, "flow hold");
+  ASSERT_GT(flowFlood(filter, 27u * 3600u * 1000u), 200);
+  mesh::Packet pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, 67, 1, 6);
+  pkt.payload[0] = 0x22;
+  pkt.path[0] = 0xF1;
+  mesh::GroupChannel chan;
+  memset(&chan, 0, sizeof(chan));
+  chan.hash[0] = 0x22;
+  g_mock_millis += 1000;
+  memcpy(&pkt.payload[3], "\x01\x02\x03\x04", 4);
+  filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, pkt.payload, pkt.payload_len, nullptr);   // decrypted...
+  filter.endReceive();                                                                           // ...and never forwarded
+  memcpy(&pkt.payload[3], "\x05\x06\x07\x08", 4);   // the slot again: a packet nobody decrypted
+  EXPECT_EQ(filter.checkPacket(&pkt, g_mock_millis, nullptr, 100), FILTER_ACT_ALLOW);   // opaque: not held at 180 an hour
+  // control: decrypted and checked in one receive, it is held
+  memcpy(&pkt.payload[3], "\x09\x0a\x0b\x0c", 4);
+  filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, pkt.payload, pkt.payload_len, nullptr);
+  EXPECT_EQ(filter.checkPacket(&pkt, g_mock_millis, nullptr, 100), FILTER_ACT_DROP);
 }
 
 // A verified fleet packet is marked by the mesh before the check (red team

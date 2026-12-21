@@ -307,6 +307,12 @@ public:
   // MyMesh::onRecvPacket() brackets one receive with this so a verdict can never
   // outlive the operation that produced it; checkPacket() also consumes it.
   void clearContentVerdict() { content_verdict.pkt = NULL; }
+  // The end (and the start) of one receive: also forget which packet
+  // checkContent() decrypted. A packet that never reached checkPacket() (path
+  // full, direct route, a policy drop) would otherwise leave the mark for the
+  // next packet handed the same pool slot, and an unreadable group packet
+  // would be judged at the ordinary hold thresholds.
+  void endReceive() { clearContentVerdict(); flow_read_pkt = NULL; }
 
   // Fold the 32-bit millis() into the 64-bit accumulator and return it. Safe to
   // call as often as the loop runs — each call adds the time since the previous

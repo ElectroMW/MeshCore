@@ -98,8 +98,10 @@
 // (the rotating-name campaigns), so an empty memory after a reboot makes every
 // regular look new. The filter saves the Bloom filter (SPAM_NAMES_BYTES) to
 // flash and restores it at boot; with nothing restored, the scorer still
-// scores and flags but does not drop for SPAM_WARMUP_S.
-#define SPAM_NAMES_HDR     6         // version, current generation, u32 s until rotation
+// scores and flags but does not drop for SPAM_WARMUP_S. A memory saved before
+// its warm-up ended says how many minutes were left, and a node restoring it
+// warms up for that long: a memory an hour old is not a warm one.
+#define SPAM_NAMES_HDR     6         // version, current generation, u24 s until rotation, u8 warm-up minutes left
 #define SPAM_NAMES_VERSION 2         // 2: 32-bit name hash, K bits per name
 #define SPAM_NAMES_BYTES   (2 * SPAM_BLOOM_BITS / 8)
 #ifndef SPAM_WARMUP_S
@@ -181,6 +183,7 @@ class SpamScorer {
     uint16_t head, used;
     uint8_t cur, recent_next, vouch_next;
     uint8_t learn_n;     // new names learned since learn_at
+    uint8_t warm_owed;   // minutes of warm-up the restored memory still needed when it was saved
     bool week_set, rotate_set, last_set;
     bool names_loaded;   // memory restored from flash since the last reset
     bool warm_set;
@@ -263,7 +266,7 @@ public:
   bool isWarming() const { return warming; }
   bool namesLoaded() const { return st && st->names_loaded; }
   uint32_t warmRemaining(uint32_t now_s) const {
-    if (!st || !st->warm_set) return namesLoaded() ? 0 : SPAM_WARMUP_S;   // nothing scored yet
+    if (!st || !st->warm_set) return namesLoaded() ? st->warm_owed * 60UL : SPAM_WARMUP_S;   // nothing scored yet
     return now_s < st->warm_until ? st->warm_until - now_s : 0;
   }
 

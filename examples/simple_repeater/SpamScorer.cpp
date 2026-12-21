@@ -245,12 +245,13 @@ void SpamScorer::namesHeader(uint32_t now_s, uint8_t out[SPAM_NAMES_HDR]) const 
   const uint32_t left = st && st->rotate_set ? (st->rotate_at > now_s ? st->rotate_at - now_s : 0) : SPAM_BLOOM_ROTATE_S;
   out[0] = SPAM_NAMES_VERSION;
   out[1] = st ? st->cur : 0;
-  out[2] = (uint8_t)left; out[3] = (uint8_t)(left >> 8); out[4] = (uint8_t)(left >> 16); out[5] = (uint8_t)(left >> 24);
+  const uint32_t owed = (warmRemaining(now_s) + 59) / 60;   // 0 once the memory has had its SPAM_WARMUP_S
+  out[2] = (uint8_t)left; out[3] = (uint8_t)(left >> 8); out[4] = (uint8_t)(left >> 16); out[5] = (uint8_t)(owed > 255 ? 255 : owed);
 }
 
 bool SpamScorer::namesHeaderValid(const uint8_t hdr[SPAM_NAMES_HDR]) {
-  const uint32_t left = hdr[2] | (uint32_t)hdr[3] << 8 | (uint32_t)hdr[4] << 16 | (uint32_t)hdr[5] << 24;
-  return hdr[0] == SPAM_NAMES_VERSION && hdr[1] <= 1 && left <= SPAM_BLOOM_ROTATE_S;
+  const uint32_t left = hdr[2] | (uint32_t)hdr[3] << 8 | (uint32_t)hdr[4] << 16;
+  return hdr[0] == SPAM_NAMES_VERSION && hdr[1] <= 1 && left <= SPAM_BLOOM_ROTATE_S && hdr[5] * 60UL <= SPAM_WARMUP_S + 59;
 }
 
 bool SpamScorer::namesRestored(uint32_t now_s, const uint8_t hdr[SPAM_NAMES_HDR]) {
@@ -260,10 +261,11 @@ bool SpamScorer::namesRestored(uint32_t now_s, const uint8_t hdr[SPAM_NAMES_HDR]
     return false;
   }
   st->cur = hdr[1];
-  st->rotate_at = now_s + (hdr[2] | (uint32_t)hdr[3] << 8 | (uint32_t)hdr[4] << 16 | (uint32_t)hdr[5] << 24);
+  st->rotate_at = now_s + (hdr[2] | (uint32_t)hdr[3] << 8 | (uint32_t)hdr[4] << 16);
   st->rotate_set = true;
   st->names_loaded = true;
-  if (st->warm_set) st->warm_until = now_s;   // restored after scoring began: warm from now
+  st->warm_owed = hdr[5];
+  if (st->warm_set) st->warm_until = now_s + hdr[5] * 60UL;   // restored after scoring began: as warm as it was saved
   return true;
 }
 
@@ -680,7 +682,7 @@ uint8_t SpamScorer::score(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint
   floored = false;
   if (!state()) return 0;   // no memory: fail open
   if (!st->warm_set) {   // first message since boot or reset: is the name memory warm?
-    st->warm_until = st->names_loaded ? now_s : now_s + SPAM_WARMUP_S;
+    st->warm_until = now_s + warmRemaining(now_s);
     st->warm_set = true;
   }
   warming = now_s < st->warm_until;
