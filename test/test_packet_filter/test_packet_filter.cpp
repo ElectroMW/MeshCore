@@ -3019,7 +3019,11 @@ TEST_F(FilterTest, FailedSaveRetriesSlowlyNotEveryLoop) {
   EXPECT_LE(broken.write_open_attempts, 1u);
   EXPECT_FALSE(broken.exists(CFG_FILE));
 
-  // once the delay has passed again it tries again, and succeeds when it can
+  // a failed save doubles the wait: after one more delay nothing is tried...
+  g_mock_millis += CFG_SAVE_DELAY_MS;
+  filter.loop(&broken);
+  EXPECT_LE(broken.write_open_attempts, 1u);
+  // ...after two it tries again, and succeeds when it can
   g_mock_millis += CFG_SAVE_DELAY_MS;
   filter.loop(&fs);
   EXPECT_TRUE(fs.exists(CFG_FILE));
@@ -3038,9 +3042,27 @@ TEST_F(FilterTest, FailedWriteKeepsTheEditPending) {
   EXPECT_TRUE(broken.files[CFG_FILE].empty());
 
   broken.fail_write = false;
-  g_mock_millis += CFG_SAVE_DELAY_MS;
+  g_mock_millis += 2 * CFG_SAVE_DELAY_MS;   // the retry after one failure waits twice as long
   filter.loop(&broken);
   EXPECT_GT(broken.files[CFG_FILE].size(), 0u);
+}
+
+TEST_F(FilterTest, FailingSavesBackOffInsteadOfHammeringTheFlash) {
+  // A filesystem with no room: retries at 3 s, 6 s, 12 s ... up to about 51
+  // minutes, not every 3 s for ever (10,800 block erases an hour on a full nRF52).
+  filter.addRule();
+  filter.markDirty();
+  NativeFS broken;
+  broken.fail_open = true;
+  g_mock_millis = 0;
+  for (uint32_t s = 0; s < 6 * 3600; s += 1) { g_mock_millis = (uint64_t)s * 1000; filter.loop(&broken); }
+  EXPECT_LE(broken.write_open_attempts, 20u);   // 11 on the way up, then one every 51 minutes
+  EXPECT_GE(broken.write_open_attempts, 12u);
+  // a new edit is tried promptly again, and a success clears the back-off
+  filter.markDirty();
+  g_mock_millis += CFG_SAVE_DELAY_MS;
+  filter.loop(&fs);
+  EXPECT_TRUE(fs.exists(CFG_FILE));
 }
 
 TEST_F(FilterTest, RetryDelaySurvivesAMillisWrap) {
@@ -5270,6 +5292,7 @@ static uint8_t spamMsg(FilterRules& filter, const char* sender, const char* text
 // A node that rebooted with a saved name memory: no warm-up, drops allowed.
 static void warmSpam(FilterRules& filter, NativeFS& fs) {
   FilterRules donor;
+  donor.setSpamMode(SPAM_MODE_SHADOW);   // a scorer that is off holds no memory to save
   ASSERT_TRUE(donor.saveSpamNames(&fs));
   filter.loadSpamNames(&fs);
   ASSERT_TRUE(filter.spamNamesLoaded());
@@ -5431,18 +5454,26 @@ TEST_F(FilterTest, SpamLastModelShowsOnlyTheModelsOwnCalls) {
   warmSpam(filter, fs);
   cli(filter, "spam drop");
   EXPECT_EQ(cli(filter, "spam last model"), "spam last model: none flagged");
-  // a convicted line: every drop after the third name is set by the rule (*)
+  // a convicted line, and random-looking names in a burst: those drops are set by a rule (*)
   for (int i = 0; i < 20; i++) {
     spamMsg(filter, burstName(i).c_str(), "Join the new mesh at example dot invalid now.", 1000000 + i * 20000, i, 0x82);
   }
   const std::string all = cli(filter, "spam last");
   EXPECT_EQ(all.rfind("0m Public " + burstName(19) + " h4 s100* ", 0), 0u) << all;
-  // the first copies, before the line was convicted, were the model's own call
+  // the copies no rule decided were the model's own call
   const std::string model = cli(filter, "spam last model");
   EXPECT_NE(model.find(" drop"), std::string::npos) << model;
-  EXPECT_EQ(model.find("*"), std::string::npos) << model;   // no rule-set entries
-  EXPECT_EQ(model.find("; more:"), std::string::npos) << model;
-  EXPECT_EQ(cli(filter, "spam last model 5"), "spam last model: only " + std::to_string(std::count(model.begin(), model.end(), ';') + 1));
+  size_t n = 0;
+  for (std::string page = model;;) {
+    EXPECT_EQ(page.find("* 0dB"), std::string::npos) << page;   // no rule-set entries (a name may end in '*')
+    const size_t more = page.find("; more: last model ");
+    const std::string body = more == std::string::npos ? page : page.substr(0, more);
+    n += std::count(body.begin(), body.end(), ';') + 1;
+    if (more == std::string::npos) break;
+    page = cli(filter, ("spam last model " + std::to_string(atoi(page.c_str() + more + 19))).c_str());
+  }
+  EXPECT_LT(n, (size_t)filter.getSpamFlagged());   // fewer than everything flagged: the rule-set ones are left out
+  EXPECT_EQ(cli(filter, "spam last model 60"), "spam last model: only " + std::to_string(n));
 }
 
 TEST_F(FilterTest, SpamColdStartFlagsButDoesNotDrop) {
@@ -5461,6 +5492,7 @@ TEST_F(FilterTest, SpamNamesPersistAcrossReboot) {
   ASSERT_TRUE(filter.saveSpamNames(&fs));
   ASSERT_TRUE(fs.exists(SPAM_NAMES_FILE));
   EXPECT_EQ(fs.files[SPAM_NAMES_FILE].size(), (size_t)(SPAM_NAMES_HDR + SPAM_NAMES_BYTES + 2));
+  filter.saveSpam(&fs);   // the mode is saved too: the scorer comes back switched on
   FilterRules rebooted;
   rebooted.begin(&fs);
   EXPECT_TRUE(rebooted.spamNamesLoaded());
@@ -5469,15 +5501,20 @@ TEST_F(FilterTest, SpamNamesPersistAcrossReboot) {
 
 TEST_F(FilterTest, SpamCorruptNamesHeaderIsIgnored) {
   // A header byte that still passes its range checks: only the CRC catches it.
+  cli(filter, "spam shadow");
+  filter.saveSpam(&fs);
   ASSERT_TRUE(filter.saveSpamNames(&fs));
   fs.files[SPAM_NAMES_FILE][2] ^= 0x01;   // seconds until the weekly rotation, low byte
   fs.files.erase(std::string(SPAM_NAMES_FILE) + ".bak");
   FilterRules rebooted;
   rebooted.begin(&fs);
+  ASSERT_EQ(rebooted.getSpamMode(), SPAM_MODE_SHADOW);
   EXPECT_FALSE(rebooted.spamNamesLoaded());
 }
 
 TEST_F(FilterTest, SpamCorruptNamesFileIsIgnored) {
+  cli(filter, "spam shadow");
+  filter.saveSpam(&fs);
   ASSERT_TRUE(filter.saveSpamNames(&fs));
   fs.files[SPAM_NAMES_FILE][SPAM_NAMES_HDR + 100] ^= 0x40;   // bit rot: CRC no longer matches
   fs.files.erase(std::string(SPAM_NAMES_FILE) + ".bak");
@@ -5489,6 +5526,8 @@ TEST_F(FilterTest, SpamCorruptNamesFileIsIgnored) {
 
 TEST_F(FilterTest, SpamConvictedLinesSurviveARestart) {
   cli(filter, "spam shadow");
+  filter.saveSpam(&fs);
+  spamMsg(filter, "Second Account", "Join the new mesh at example dot invalid now", 940000, 99);   // a flood convicts once a second name posted the line
   for (int i = 0; i < 11; i++) spamMsg(filter, "Repost Account", "Join the new mesh at example dot invalid now", 1000000 + i * 60000, i);
   EXPECT_EQ(filter.getSpamLines(), 1u);
   ASSERT_TRUE(filter.saveSpamLines(&fs));
@@ -5496,6 +5535,99 @@ TEST_F(FilterTest, SpamConvictedLinesSurviveARestart) {
   rebooted.begin(&fs);
   EXPECT_EQ(rebooted.getSpamLines(), 1u);
   EXPECT_NE(cli(rebooted, "spam").find("lines 1;"), std::string::npos) << cli(rebooted, "spam");
+}
+
+TEST_F(FilterTest, SpamMemoryIsSavedRarelyAsOneCopyAndBacksOff) {
+  cli(filter, "spam shadow");
+  g_mock_millis = 1000;
+  filter.loop(&fs);
+  // copies an older firmware left behind are cleared by the first save
+  fs.files[std::string(SPAM_NAMES_FILE) + ".bak"] = std::vector<uint8_t>(8200, 0);
+  fs.files[std::string(SPAM_NAMES_FILE) + ".tmp"] = std::vector<uint8_t>(100, 0);
+  spamMsg(filter, "Alice", "morning all", 60000, 1);
+  g_mock_millis = (uint64_t)(SPAM_NAMES_FIRST_S - 10) * 1000;
+  filter.loop(&fs);
+  EXPECT_FALSE(fs.exists(SPAM_NAMES_FILE));            // not before the first hour is up
+  g_mock_millis = (uint64_t)(SPAM_NAMES_FIRST_S + 10) * 1000;
+  filter.loop(&fs);
+  ASSERT_TRUE(fs.exists(SPAM_NAMES_FILE));
+  EXPECT_TRUE(fs.exists(SPAM_LINES_FILE));
+  for (const char* suffix : { ".bak", ".tmp" }) {
+    EXPECT_FALSE(fs.exists((std::string(SPAM_NAMES_FILE) + suffix).c_str())) << suffix;
+    EXPECT_FALSE(fs.exists((std::string(SPAM_LINES_FILE) + suffix).c_str())) << suffix;
+  }
+  EXPECT_EQ(filter.spamNamesNextSaveS(), (uint32_t)SPAM_NAMES_SAVE_S);
+  // twelve hours on with nothing scored: nothing is written
+  fs.files.erase(SPAM_NAMES_FILE);
+  g_mock_millis += (uint64_t)(SPAM_NAMES_SAVE_S + 10) * 1000;
+  filter.loop(&fs);
+  EXPECT_FALSE(fs.exists(SPAM_NAMES_FILE));
+  // something scored, and a disk that refuses: 1 h, 2 h, 4 h ... capped at a day
+  spamMsg(filter, "Alice", "evening all", g_mock_millis + 1000, 2);
+  NativeFS broken;
+  broken.fail_open = true;
+  uint32_t waits[7];
+  for (int i = 0; i < 7; i++) {
+    g_mock_millis += (uint64_t)(filter.spamNamesNextSaveS() + 10) * 1000;
+    filter.loop(&broken);
+    waits[i] = filter.spamNamesNextSaveS();
+  }
+  EXPECT_EQ(waits[0], 3600u);
+  EXPECT_EQ(waits[1], 7200u);
+  EXPECT_EQ(waits[2], 14400u);
+  EXPECT_EQ(waits[5], (uint32_t)SPAM_NAMES_RETRY_MAX_S);
+  EXPECT_EQ(waits[6], (uint32_t)SPAM_NAMES_RETRY_MAX_S);
+  EXPECT_LE(broken.write_open_attempts, 14u);          // two files an attempt, seven attempts in days
+  // meanwhile an operator's edit is still written at once
+  cli(filter, "spam threshold 75");
+  g_mock_millis += CFG_SAVE_DELAY_MS + 1;
+  filter.loop(&fs);
+  FilterRules check;
+  check.begin(&fs);
+  EXPECT_EQ(check.getSpamThreshold(), 75);
+  // and when the disk is back the memory is saved at the next attempt
+  g_mock_millis += (uint64_t)(filter.spamNamesNextSaveS() + 10) * 1000;
+  filter.loop(&fs);
+  EXPECT_TRUE(fs.exists(SPAM_NAMES_FILE));
+  EXPECT_EQ(filter.spamNamesNextSaveS(), (uint32_t)SPAM_NAMES_SAVE_S);
+}
+
+TEST_F(FilterTest, SpamLastShowsNoControlBytesFromASenderName) {
+  cli(filter, "spam shadow");
+  filter.setSpamThreshold(1);
+  spamMsg(filter, "Bad\x1b[2JNa\rme\x7f", "anyone hear me from Leeds today", 1000000, 1);
+  const std::string last = cli(filter, "spam last");
+  ASSERT_NE(last.find("Bad?[2JNa?me"), std::string::npos) << last;   // the log keeps 12 bytes of a name
+  for (char c : last) EXPECT_FALSE((unsigned char)c < 0x20 || c == 0x7F);
+}
+
+TEST_F(FilterTest, SpamMemoryIsLoadedWhenTheScorerIsSwitchedOn) {
+  // Saved by a node that had the scorer on; this one boots with it off, so it
+  // holds no scorer memory at all until the operator switches it on.
+  FilterRules& donor = filter;
+  donor.setSpamMode(SPAM_MODE_SHADOW);
+  spamMsg(donor, "Second Account", "Join the new mesh at example dot invalid now", 940000, 99);
+  for (int i = 0; i < 11; i++) spamMsg(donor, "Repost Account", "Join the new mesh at example dot invalid now", 1000000 + i * 60000, i);
+  ASSERT_TRUE(donor.saveSpamNames(&fs));
+  ASSERT_TRUE(donor.saveSpamLines(&fs));
+  FilterRules node;
+  node.begin(&fs);
+  ASSERT_EQ(node.getSpamMode(), SPAM_MODE_OFF);
+  EXPECT_FALSE(node.spamScorer().hasState());
+  EXPECT_FALSE(node.spamNamesLoaded());
+  EXPECT_FALSE(node.saveSpamNames(&fs));     // nothing to save, and the saved copy is left alone
+  EXPECT_FALSE(node.saveSpamLines(&fs));
+  cli(node, "spam drop");                    // the command itself reads no files
+  EXPECT_FALSE(node.spamNamesLoaded());
+  node.loop(&fs);                            // the next loop does
+  EXPECT_TRUE(node.spamNamesLoaded());
+  EXPECT_EQ(node.getSpamLines(), 1u);
+  cli(node, "spam off");
+  EXPECT_FALSE(node.spamScorer().hasState());
+  EXPECT_EQ(node.getSpamLines(), 0u);
+  cli(node, "spam shadow");
+  node.loop(&fs);
+  EXPECT_EQ(node.getSpamLines(), 1u);        // back from flash once more
 }
 
 TEST_F(FilterTest, SpamCorruptLinesFileIsIgnored) {

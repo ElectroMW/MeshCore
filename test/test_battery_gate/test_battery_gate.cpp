@@ -614,7 +614,8 @@ TEST_F(BatteryGateTest, FailedSaveRetriesSlowlyNotEveryLoop) {
   EXPECT_FALSE(broken.exists(BATT_CFG_FILE));
 
   // the edit is still pending, so it lands once the filesystem recovers
-  g_mock_millis += CFG_SAVE_DELAY_MS;
+  // (the retry after one failed save waits twice the delay)
+  g_mock_millis += 2 * CFG_SAVE_DELAY_MS;
   gate.loop(&fs, board);
   EXPECT_TRUE(fs.exists(BATT_CFG_FILE));
 }

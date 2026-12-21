@@ -22,26 +22,36 @@
 // full cycle. The host's `unsigned long` is 64-bit, so writing these fields as
 // unsigned long would silently make host tests unable to model the wrap the MCU
 // actually has.
+#define LAZY_SAVE_BACKOFF_MAX 10   // failed saves double the wait up to 3 s << 10, about 51 minutes
 class LazySave {
   bool dirty;
+  uint8_t fails;          // failed attempts since the last edit or success
   uint32_t dirty_since;
 public:
-  LazySave() : dirty(false), dirty_since(0) {}
-  void markDirty() { dirty = true; dirty_since = millis(); }
+  LazySave() : dirty(false), fails(0), dirty_since(0) {}
+  // A new edit is tried promptly once, whatever came before.
+  void markDirty() { dirty = true; fails = 0; dirty_since = millis(); }
   bool isDirty() const { return dirty; }
-  bool due() const { return dirty && (uint32_t)(millis() - dirty_since) >= LAZY_SAVE_DELAY_MS; }
+  bool due() const { return dirty && (uint32_t)(millis() - dirty_since) >= ((uint32_t)LAZY_SAVE_DELAY_MS << fails); }
 
   // The config reached the disk. Only call this after a confirmed write.
-  void clear() { dirty = false; }
+  void clear() { dirty = false; fails = 0; }
 
   // A save attempt failed: stay dirty, but wait out another full delay before
   // trying again. Without this, due() stays true on every loop iteration and a
   // full or failing filesystem is opened and truncated at firmware-loop speed.
-  void retryLater() { if (dirty) dirty_since = millis(); }
+  // Each failure in a row doubles the wait: a save that cannot fit a full
+  // filesystem would otherwise erase flash blocks every 3 s for as long as the
+  // node is up.
+  void retryLater() {
+    if (!dirty) return;
+    dirty_since = millis();
+    if (fails < LAZY_SAVE_BACKOFF_MAX) fails++;
+  }
 
   // Forget pending work entirely — a reload or a reset-to-defaults, which must
   // not inherit an edit the file no longer reflects.
-  void reset() { dirty = false; dirty_since = 0; }
+  void reset() { dirty = false; fails = 0; dirty_since = 0; }
 };
 
 // Config integrity is length-checked at the file level: a truncated file is

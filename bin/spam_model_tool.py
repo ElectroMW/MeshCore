@@ -69,6 +69,9 @@ def cli(port):
     return ask
 
 
+PKG_FMT = 2   # SPAM_PKG_FMT in SpamScorer.h
+
+
 def pack(header, version=None):
     """The update package for a SpamModel.h (layout in SpamScorer.h, SPAM_PKG_*)."""
     h = open(header).read()
@@ -88,7 +91,12 @@ def pack(header, version=None):
     if hidden != 16 or len(w1q) != hidden * nfeat or len(w2q) != hidden or len(b1) != hidden:
         sys.exit(f"{header}: unexpected model shape")
     v = int(version if version is not None else scalar("SPAM_MODEL_VERSION"))
-    body = b"SM" + bytes([1, 1, featset, hidden, nfeat, 0]) + struct.pack("<I", v)
+    # Format 2: the repeater refuses a package holding a number that is not finite or is
+    # beyond 1e6 (SPAM_PKG_MAX_ABS), so refuse to build one.
+    w2s, b2 = scalar("SPAM_W2S"), scalar("SPAM_B2")
+    if not all(abs(x) <= 1.0e6 for x in w1s + b1 + [w2s, b2]):   # NaN and inf fail this too
+        sys.exit(f"{header}: a value is not a finite number within 1e6")
+    body = b"SM" + bytes([PKG_FMT, 1, featset, hidden, nfeat, 0]) + struct.pack("<I", v)
     body += struct.pack(f"<{len(w1q)}b", *map(int, w1q)) + struct.pack(f"<{nfeat}f", *w1s)
     body += struct.pack(f"<{hidden}b", *map(int, w2q)) + struct.pack("<f", scalar("SPAM_W2S"))
     body += struct.pack(f"<{hidden}f", *b1) + struct.pack("<f", scalar("SPAM_B2"))

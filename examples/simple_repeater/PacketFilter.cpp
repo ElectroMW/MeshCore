@@ -61,7 +61,8 @@ void FilterRules::resetToDefaults() {
   enabled = true;
 }
 
-FilterRules::FilterRules() : spam_drops(0), spam_reply_held(0), spam_last_head(0), spam_last_used(0), spam_names_saved_s(0) {
+FilterRules::FilterRules() : spam_drops(0), spam_reply_held(0), spam_last_head(0), spam_last_used(0), spam_names_saved_s(0),
+                             spam_names_wait_s(SPAM_NAMES_FIRST_S), spam_names_mark(0), spam_names_failed(false) {
   resetToDefaults();
 }
 
@@ -69,8 +70,7 @@ void FilterRules::begin(FILESYSTEM* fs) {
   bool fresh = !fs->exists(FILTER_CFG_FILE);
   load(fs);
   loadSpam(fs);
-  loadSpamNames(fs);
-  loadSpamLines(fs);
+  loadSpamState(fs);
 
   // pre-provision the well-known Public channel on a fresh node
   if (fresh && findChannel("Public") == NULL) {
@@ -85,10 +85,25 @@ void FilterRules::loop(FILESYSTEM* fs) {
   uptimeMillis(millis());
   if (save_flag.due()) save(fs);
   if (spam_save.due()) saveSpam(fs);
-  if (spam.getMode() != SPAM_MODE_OFF && uptimeSeconds() - spam_names_saved_s >= SPAM_NAMES_SAVE_S) {
-    spam_names_saved_s = uptimeSeconds();   // hourly, success or not: a failing disk is not hammered
-    saveSpamNames(fs);
-    saveSpamLines(fs);
+  loadSpamState(fs);   // the scorer was just switched on: its memory is allocated only then
+  // After the config saves above, so a names save that cannot fit never keeps
+  // an operator's edit from being written.
+  if (spam.hasState() && uptimeSeconds() - spam_names_saved_s >= spam_names_wait_s) {
+    spam_names_saved_s = uptimeSeconds();
+    if (spam.getScored() == spam_names_mark && !spam_names_failed) {
+      spam_names_wait_s = SPAM_NAMES_SAVE_S;   // nothing was scored since the last save: nothing to write
+    } else {
+      const bool lines_ok = saveSpamLines(fs);   // the small file first: it fits when the large one may not
+      if (saveSpamNames(fs) && lines_ok) {
+        spam_names_mark = spam.getScored();
+        spam_names_failed = false;
+        spam_names_wait_s = SPAM_NAMES_SAVE_S;
+      } else {   // a full or failing disk is not hammered: 1 h, 2 h, ... up to a day
+        const uint32_t next = spam_names_failed ? spam_names_wait_s * 2 : SPAM_NAMES_FIRST_S;
+        spam_names_wait_s = next > SPAM_NAMES_RETRY_MAX_S ? SPAM_NAMES_RETRY_MAX_S : next;
+        spam_names_failed = true;
+      }
+    }
   }
 }
 
@@ -522,6 +537,8 @@ FilterRules::SpamFlag& FilterRules::recordSpamFlag(uint32_t now_s, uint8_t score
   }
   memcpy(f.sender, sender, n);
   f.sender[n] = 0;
+  // The name is shown on the operator's terminal: no control bytes (ESC, CR, ...).
+  for (size_t i = 0; i < n; i++) if ((uint8_t)f.sender[i] < 0x20 || f.sender[i] == 0x7F) f.sender[i] = '?';
   spam_last_head = (spam_last_head + 1) % SPAM_LAST_N;
   if (spam_last_used < SPAM_LAST_N) spam_last_used++;
   return f;
@@ -1398,6 +1415,7 @@ static bool spamNamesWrite(File& f, void* ctx) {
   uint8_t hdr[SPAM_NAMES_HDR];
   filter.spamNamesHeader(hdr);
   const uint8_t* d = filter.spamNamesData();
+  if (!d) return false;   // the scorer has no memory to save
   const uint16_t crc = spamNamesCrc(spamNamesCrc(0xFFFF, hdr, SPAM_NAMES_HDR), d, SPAM_NAMES_BYTES);
   const uint8_t c[2] = { (uint8_t)(crc >> 8), (uint8_t)crc };
   return f.write(hdr, SPAM_NAMES_HDR) == SPAM_NAMES_HDR && f.write(d, SPAM_NAMES_BYTES) == SPAM_NAMES_BYTES
@@ -1427,8 +1445,18 @@ static bool spamNamesValidate(File& f, void* ctx) {
 
 void FilterRules::spamNamesHeader(uint8_t hdr[SPAM_NAMES_HDR]) { spam.namesHeader(uptimeSeconds(), hdr); }
 
+// Once per allocation of the scorer's memory (boot with the scorer on, or the
+// operator switching it on): bring back the saved names and convicted lines.
+void FilterRules::loadSpamState(FILESYSTEM* fs) {
+  if (!spam.takeRestore()) return;
+  loadSpamNames(fs);
+  loadSpamLines(fs);
+}
+
 void FilterRules::loadSpamNames(FILESYSTEM* fs) {
   spam_names_saved_s = uptimeSeconds();
+  spam_names_wait_s = SPAM_NAMES_FIRST_S;
+  spam_names_failed = false;
   char path[64];
   PersistLoadSource src = chooseConfigToLoad(fs, SPAM_NAMES_FILE, spamNamesValidate, NULL, path, sizeof(path));
   if (src == PERSIST_LOAD_NONE) return;   // first boot: the scorer warms up before dropping
@@ -1448,16 +1476,45 @@ void FilterRules::loadSpamNames(FILESYSTEM* fs) {
   }
 }
 
+// Save a file the node can live without as ONE copy: no scratch file and no
+// backup. The name memory is 8 KB and the nRF52 filesystem 28 KB, so the three
+// copies a staged save holds at its peak do not fit, and from then on neither
+// does anything else. The price is a power cut during the write: the file fails
+// its CRC at the next boot and the scorer warms up again (flags, no drops).
+// Scratch and backup copies left by older firmware are removed first.
+static bool saveSingle(FILESYSTEM* fs, const char* name, PersistWriteFn writeFn, void* ctx, PersistValidateFn validateFn) {
+  char other[64];
+  persistPath(other, sizeof(other), name, PERSIST_TMP_SUFFIX);
+  if (fs->exists(other)) fs->remove(other);
+  persistPath(other, sizeof(other), name, PERSIST_BAK_SUFFIX);
+  if (fs->exists(other)) fs->remove(other);
+  if (fs->exists(name)) fs->remove(name);   // free its blocks before the new copy needs them
+  File f = fsOpenWrite(fs, name);
+  if (!f) return false;
+  bool ok = writeFn(f, ctx);
+  f.flush();
+  f.close();
+  if (ok) {
+    File check = fsOpenRead(fs, name);
+    ok = check && validateFn(check, NULL);
+    if (check) check.close();
+  }
+  if (!ok) fs->remove(name);   // never leave a partial file holding the space
+  return ok;
+}
+
 bool FilterRules::saveSpamNames(FILESYSTEM* fs) {
-  return saveStaged(fs, SPAM_NAMES_FILE, spamNamesWrite, this, spamNamesValidate, NULL, spamNamesValidate, NULL);
+  if (!spam.hasState()) return false;   // switched off: the saved copy stays as it is
+  return saveSingle(fs, SPAM_NAMES_FILE, spamNamesWrite, this, spamNamesValidate);
 }
 
 // Convicted-line file: 2-byte header (version, next slot), SPAM_CONV_MAX records
-// of {fingerprint u32, seconds left u32}, CRC-16 over all of it. Its own file so
+// of {fingerprint u32, seconds left u24, copies seen u8}, CRC-16 over all of it. Its own file so
 // the name memory's format (and its warm-up) is untouched.
 static bool spamLinesWrite(File& f, void* ctx) {
   FilterRules& filter = *(FilterRules*)ctx;
   SpamScorer& s = filter.spamScorer();
+  if (!s.hasState()) return false;   // switched off: the saved lines stay as they are
   const uint32_t now_s = filter.spamNowS();
   uint8_t hdr[2], rec[8];
   s.convHeader(hdr);
@@ -1501,15 +1558,14 @@ void FilterRules::loadSpamLines(FILESYSTEM* fs) {
   const uint32_t now_s = uptimeSeconds();
   uint8_t hdr[2], rec[8];
   if (file.read(hdr, 2) == 2) {
-    int k = 0;
-    for (; k < SPAM_CONV_MAX && file.read(rec, 8) == 8; k++) spam.convSet(now_s, k, rec);
-    if (k == SPAM_CONV_MAX) spam.convRestore(now_s, hdr);
+    for (int k = 0; k < SPAM_CONV_MAX && file.read(rec, 8) == 8; k++) spam.convSet(now_s, k, rec);
   }
   file.close();
 }
 
 bool FilterRules::saveSpamLines(FILESYSTEM* fs) {
-  return saveStaged(fs, SPAM_LINES_FILE, spamLinesWrite, this, spamLinesValidate, NULL, spamLinesValidate, NULL);
+  if (!spam.hasState()) return false;
+  return saveSingle(fs, SPAM_LINES_FILE, spamLinesWrite, this, spamLinesValidate);
 }
 
 // ---------------------------------------------------------------- CLI commands

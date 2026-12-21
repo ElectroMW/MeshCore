@@ -70,7 +70,9 @@ struct ModelSyncIO {
 
 // Result of offering a package (local load or completed fetch).
 enum ModelSyncResult : uint8_t {
-  MS_OK = 0, MS_ERR_SIZE, MS_ERR_NO_OWNER, MS_ERR_SIGNATURE, MS_ERR_FEATSET, MS_ERR_OLD, MS_ERR_INSTALL
+  MS_OK = 0, MS_ERR_SIZE, MS_ERR_NO_OWNER, MS_ERR_SIGNATURE, MS_ERR_FEATSET, MS_ERR_OLD, MS_ERR_INSTALL,
+  MS_ERR_FORMAT,   // another package format (an older exporter): refused whatever its size
+  MS_ERR_VALUES    // signed, but a number in it is NaN, infinite or out of range
 };
 
 class ModelSync {

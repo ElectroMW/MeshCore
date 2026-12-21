@@ -1677,10 +1677,10 @@ void MyMesh::modelBegin(FILESYSTEM* fs) {
   if (modelLoadFile(fs, MODEL_CFG_FILE, cfg, sizeof(cfg), modelCfgValid)) msync.loadCfg(cfg, sizeof(cfg));
   ModelSyncIO io = { this, modelSend, modelSign, modelVerify, modelInstall, modelBusy, modelRand, { 0 } };
   memcpy(io.self_pub, self_id.pub_key, MS_KEY);
-  msync.begin(io, millis() / 1000, filter.spamScorer().modelVersion());
+  msync.begin(io, filter.uptimeSeconds(), filter.spamScorer().modelVersion());
   if (modelLoadFile(fs, MODEL_FILE, model_local, MS_PKG_MAX, modelPkgValid)) {
     model_io = 1;   // restoring: no file writes
-    msync.offer(model_local, MS_PKG_MAX, millis() / 1000, true);
+    msync.offer(model_local, MS_PKG_MAX, filter.uptimeSeconds(), true);
   }
   model_io = 0;
 }
@@ -1689,7 +1689,7 @@ void MyMesh::modelBegin(FILESYSTEM* fs) {
 void MyMesh::modelService() {
   if (model_commit_pending) {
     model_commit_pending = false;
-    const uint8_t r = msync.offer(model_local, model_local_len, millis() / 1000);
+    const uint8_t r = msync.offer(model_local, model_local_len, filter.uptimeSeconds());
     model_local_len = 0;
     if (r != MS_OK) MESH_DEBUG_PRINTLN("model commit refused: %s", ModelSync::resultText(r));
   }
@@ -1720,7 +1720,7 @@ void MyMesh::modelService() {
 
 void MyMesh::onRawDataRecv(mesh::Packet* packet) {
   if (packet->payload_len >= 2 && packet->payload[0] == 'M' && packet->payload[1] == 'D')
-    msync.onRaw(millis() / 1000, packet->payload, packet->payload_len);
+    msync.onRaw(filter.uptimeSeconds(), packet->payload, packet->payload_len);
 }
 
 static int modelHexNibble(char c) {
@@ -1744,7 +1744,7 @@ static int parseHex(const char* s, uint8_t* out, size_t max) {
 
 #define MODEL_USAGE "Err - usage: model [sync on|off|owner <hex>|trust add <hex>|trust del <hex>|trust list|put <off> <hex>|commit|rollback|beacon]"
 void MyMesh::modelCLI(const char* sub, char* reply) {
-  const uint32_t now_s = millis() / 1000;
+  const uint32_t now_s = filter.uptimeSeconds();
   if (*sub == 0) {
     msync.formatStatus(reply, CLI_REPLY_MAX, filter.spamScorer().modelBuiltin());
   } else if (strcmp(sub, "sync on") == 0 || strcmp(sub, "sync off") == 0) {
@@ -2149,7 +2149,7 @@ void MyMesh::loop() {
 #endif
 
   mesh::Mesh::loop();
-  msync.loop(millis() / 1000);
+  msync.loop(filter.uptimeSeconds());
   modelService();
 
   if (radio2.needsService()) {

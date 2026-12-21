@@ -43,8 +43,8 @@ filter spam drop         # once you are happy with what it flags
 
 ## How a message is scored
 
-The model is a 26-input, 16-hidden-unit network (about 450 weights, stored as
-8-bit values) running on
+The model is a 30-input, 16-hidden-unit network (about 500 weights, stored as
+8-bit values and read straight from flash) running on
 things the repeater sees for itself:
 
 - **The sender name:** its shape (length, capitals, digits, spaces, symbols,
@@ -55,11 +55,15 @@ things the repeater sees for itself:
 - **The first repeater on the flood path (the "hub"):** how many messages and
   distinct names came through it in the last 10 minutes, how many of those
   names were new in the last hour, how many of those new names have the same
-  shape as this one (one generator tends to make names alike), and how long
-  since its previous message.
+  shape as this one (one generator tends to make names alike), how many of
+  them look random (see below), and how long since its previous message.
 - **The text:** its length, whether it carries a link, and how often the same
-  line (ignoring case, punctuation and numbers) was seen recently, and how
-  often this sentence was seen over about a week from any name.
+  line (ignoring case, punctuation and numbers) was seen recently, from how
+  many different names, and how often this sentence was seen over about a week
+  from any name.
+- **Near copies:** how many sentences this name sent in the last hour, and how
+  many other new names sent in the last 6 hours, that are this sentence with a
+  word or two changed (see below).
 - **The packet:** payload length and hop count.
 
 - **The sender's own repeats:** how many times this same name sent this same
@@ -85,27 +89,75 @@ so they are not mistaken for repeats of each other.
 ### Floods from one name
 
 A familiar name is not a free pass. Once one name has sent the same sentence ten
-times in 6 hours, its next copy scores 100, and that includes bots answering
-the same thing over and over. Short text such as `test` never counts here:
+times in 6 hours and is sending at least four messages an hour, its next copy
+scores 100, and that includes bots answering the same thing over and over. A
+bot that posts one template on a schedule (every half hour, say) is not a
+burst and is left to the model. Short text such as `test` never counts here:
 radio testing from a stable name is normal.
+
+Two more rules look at how fast one name is sending, and they apply to text of
+any length:
+
+- **Rate:** a name that has sent 15 messages in the last 10 minutes scores 100
+  on the next, whatever the text.
+- **Dense repeats:** a name that has sent 8 messages in the last 10 minutes
+  scores 100 on a line it has already sent 4 times in 6 hours, or on a sentence
+  it has sent 4 near copies of in the last hour.
+
+A radio test every few minutes reaches neither. A bot or sensor that sends more
+than one message a minute for ten minutes will be held while it keeps that up;
+use an explicit `forward` rule for a channel where that is wanted.
+
+### Near copies
+
+Changing one word per message gives every message a different fingerprint. So
+each sentence also gets a 16-bit signature with one bit per word, and two
+sentences whose signatures differ in at most two bits count as near copies.
+Text with a `@[name]` mention has no signature, so a bot's replies to different
+people are never near copies of each other, and nor has short text. Only the
+signature is kept, for as long as the message is in the event ring.
+
+### Random-looking names
+
+A name counts as random-looking when it is a single run of 8 to 12 characters
+that is not just hex digits (default names are key prefixes) and either has no
+lowercase letters, or mixes letters and at least two digits while switching
+between them three or more times: `QX7ZP2AB`, `x7Kq2LmP9w`. Ordinary names,
+callsigns after a name and words with a number on the end do not.
+
+One such newcomer is just a newcomer. A new random-looking name scores 100 when
+another new random-looking name came through the same first repeater in the
+last hour, or when its sentence is a near copy of one another new name sent in
+the last 6 hours.
 
 ### Convicted lines
 
 Some lines come back days later under fresh names. The repeater remembers up to
 128 lines for 7 days once one is convicted:
 
-- one name sent it 10 or more times in 6 hours, or
-- 3 or more names sent it within 6 hours, with at least 2 of those posts from
-  names the repeater had never seen.
+- one name sent it 10 or more times in 6 hours and at least one other name
+  sent it too, or
+- 3 or more names sent it within 6 hours, at least 3 of them names the
+  repeater had never seen, and those are most of the names,
+
+and in both cases only once its copies span at least five minutes. One account
+alone, or one burst of throwaway posts, convicts nothing: a line is taken from
+everyone only when several senders kept pushing it over time. (The account
+alone is still held by the rules above.) A line that mostly regulars send, such
+as a net check-in or a relayed emergency call, is never convicted, whoever
+joins in.
 
 A later copy of a convicted line scores 100 whatever the model says when it
-comes from a name the repeater does not know, or while the line is being pushed
-(the sender repeating it, or two or more copies in the last 6 hours). A regular
-using the line once is left to the model, so three throwaway posts cannot
-silence the regulars who use a common line. A link shared by regulars is not
-convicted, because their names are familiar. Only the 32-bit fingerprint and an expiry are kept, never the text.
-The list is saved to flash (`/spam_lines`) with the name memory and restored at
-boot with the time each line has left.
+comes from a name the repeater does not know, or from a name that has already
+sent it in the last 6 hours. A regular using the line once is left to the
+model, so a campaign cannot silence the regulars who use a common line. A link shared by regulars is not
+convicted, because their names are familiar. Only the 32-bit fingerprint, an
+expiry and a count of copies seen since are kept, never the text. When all 128
+slots are in use, a newly convicted line replaces the one seen least since its
+conviction, so a run of junk lines cannot push out the ones still being sent.
+The list is saved to flash (`/spam_lines`) with the name memory and restored
+with the time each line has left. A lines file written by older firmware is
+ignored.
 
 ### Fast resends
 
@@ -149,12 +201,20 @@ range 1 to 100). Lower catches more floods and risks more false drops. Check
 "Never seen this sender name" is one of the strongest signals, so the
 repeater keeps a compact memory of the names it has seen (an 8 KB Bloom filter
 that ages names out over one to two weeks). That memory is saved to flash
-(`/spam_names`) once an hour and restored at boot, so a reboot does not make
-every regular look new.
+(`/spam_names`) an hour after the scorer starts and then every 12 hours if
+anything was scored, and restored at boot, so a reboot does not make every
+regular look new. It is kept as a single copy (no backup or scratch file): the
+filesystem on nRF52 boards is 28 KB and has no room for three. If power fails
+during that write, the file is rejected at the next boot and the scorer warms
+up again. A save that fails is tried again after 1 hour, then 2, 4 and so on up
+to a day, and config edits are always written first. With the scorer `off` none of this memory is held:
+switching it off frees it, and switching it on again loads the last saved copy.
 
 A new name is not learned while another new name has come through the same
 first repeater in the last hour. Campaigns rotate through throwaway names and
-often come back to them, and this keeps those names looking new. A regular's
+often come back to them, and this keeps those names looking new. A name that
+stays is learned all the same: three different lines over ten minutes or more,
+at fewer than six messages an hour, is a visitor at an event, not a throwaway. A regular's
 own earlier messages never count against learning their name, and a message
 with no name is never treated as familiar.
 
@@ -169,7 +229,8 @@ relearns who the regulars are. `filter spam` shows which state it is in:
 | `names learned` | Warm-up finished without a restore |
 
 A repeater needs to have been up for an hour for the first save to happen.
-Reboot it sooner and it warms up again. A firmware update that changes the
+Reboot it sooner and it warms up again. Names first seen in the 12 hours before
+a reboot may look new again afterwards. A firmware update that changes the
 memory's format also starts a fresh warm-up.
 
 ## Command reference
@@ -188,7 +249,8 @@ A `filter spam last` entry reads `12m Public MeshNews h3 s100* -8dB @82 drop`:
 age, channel, sender (shortened), hops, score, the SNR it arrived at, the first
 repeater on its path and what happened. A `*` after the score means a
 spam-on-sight rule set it, not the model: a convicted line, a sentence
-repeated 10 times, or 5 fast resends. The outcome is `drop`, `flag` (flagged
+repeated 10 times, 5 fast resends, the rate or dense-repeat rule, or a
+random-looking new name in a burst. The outcome is `drop`, `flag` (flagged
 but forwarded: shadow mode, warming up, or a filter rule decided first),
 `held` (a reply to a flagged sender, not forwarded) or `reply` (one counted, in
 shadow mode or while warming up). Check drops you did not expect here; the SNR
@@ -227,15 +289,20 @@ It moves one hop at a time and is never flooded:
    (a zero-hop beacon: version, size, its own key, signed) every 6 to 6.5
    hours, and within a few minutes of installing a new one.
 2. A neighbour with an older model, which trusts the sender, asks for it.
-3. The signed package (684 bytes) comes over in six zero-hop chunks of up to
+3. The signed package (764 bytes) comes over in six zero-hop chunks of up to
    136 bytes, at most one a minute, and is only kept if it matches the
    announcement.
-4. The complete package must carry the owner's signature, be built for the
-   inputs this firmware computes (its feature set), and be newer than the
-   model in use. Only then is it installed, saved and announced onwards.
+4. The complete package must carry the owner's signature, be in the current
+   package format, be built for the inputs this firmware computes (its feature
+   set), hold only usable numbers, and be newer than the model in use. Only
+   then is it installed, saved and announced onwards.
 
 A firmware that adds a new input ignores packages for the old inputs and keeps
-its built-in model until a matching package arrives.
+its built-in model until a matching package arrives. Every number in a package
+is checked before it is used: one that is not a finite number, or is beyond
+any real weight, refuses the whole package even with a valid signature
+(`last: unusable values`). Packages made by an older `spam_model_tool.py` are
+refused as `old package format`: pack them again.
 
 ### Setting it up
 
@@ -263,7 +330,7 @@ bin/spam_model_tool.py push spam_2027010100.signed.bin --port /dev/ttyACM0
 ```
 
 `pack` turns any `SpamModel.h` for this firmware's feature set into a
-620-byte package. Its version must be higher than the model in use. The
+700-byte package. Its version must be higher than the model in use. The
 private key stays on your computer (`~/.config/meshcore/model_owner.key`, or
 `MODEL_OWNER_KEY`): anyone holding it can sign models your repeaters accept.
 
@@ -295,13 +362,16 @@ safe over remote admin.
 - **Each repeater sees its own slice of the mesh.** A repeater far from where a
   flood enters may see only part of a burst and score it lower than one next to
   the source.
-- **Memory:** about 2 KB of RAM for the `filter spam last` log, and about 17 KB
-  for the scorer (a 512-entry event ring with a name-shape
-  byte per entry, the two 4 KB Bloom generations, 1 KB of convicted lines, the
-  1 KB line-week sketch, the flagged-sender list and the model weights, kept in
-  RAM so an update can replace them), an 8 KB names file and a
-  1 KB lines file. The line-week sketch is not saved: it starts again after a
-  reboot.
+- **Memory:** about 2 KB of RAM for the `filter spam last` log. The scorer
+  itself holds 32 bytes while it is `off`. Switched on, it takes about 16 KB
+  from the heap (a 512-entry event ring with a name-shape byte and a near-copy
+  signature per entry, the two 4 KB Bloom generations, 1.2 KB of convicted
+  lines, the 1 KB line-week sketch and the flagged-sender list) and gives it
+  back when switched off. If that memory cannot be had, nothing is scored and
+  everything is forwarded. The built-in weights are read from flash; a model
+  received as a package takes another 0.7 KB of heap. On flash: an 8 KB names
+  file and a 1 KB lines file. The line-week sketch is not saved: it starts
+  again after a reboot.
 - **The first name of a burst is learned.** After a quiet spell, the first
   throwaway name a campaign sends is learned like any other newcomer, because
   nothing yet marks it as a burst. If the campaign reuses that one name later,

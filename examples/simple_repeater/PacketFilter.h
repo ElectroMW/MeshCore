@@ -39,7 +39,12 @@
 // untouched. Record: version, mode (SPAM_MODE_*), threshold (1..100).
 #define SPAM_CFG_FILE          "/spam_cfg"
 #define SPAM_NAMES_FILE        "/spam_names"   // scorer name memory, so a reboot does not make regulars look new
-#define SPAM_NAMES_SAVE_S      3600
+// The scorer's memory is 8 KB on a 28 KB filesystem (nRF52), so it is written
+// rarely and as a single copy: an hour after the scorer starts, then every 12
+// hours if anything was scored. A failed save doubles its wait, 1 h up to 24 h.
+#define SPAM_NAMES_FIRST_S     3600
+#define SPAM_NAMES_SAVE_S      (12UL * 3600UL)
+#define SPAM_NAMES_RETRY_MAX_S (24UL * 3600UL)
 #define SPAM_LINES_FILE        "/spam_lines"   // convicted-line memory (days), saved with the names
 #define SPAM_LAST_N            64     // about a day of drops on a busy repeater (~2.3 KB)
 #define SPAM_CFG_VERSION       1
@@ -240,6 +245,9 @@ class FilterRules {
   uint32_t spam_reply_held;    // replies to a just-flagged sender: dropped (drop mode) or counted (RAM-only)
   LazySave spam_save;          // spam config dirty flag, written back by loop()
   uint32_t spam_names_saved_s; // uptime of the last name-memory save attempt
+  uint32_t spam_names_wait_s;  // ...and how long after it the next one is due
+  uint32_t spam_names_mark;    // messages scored at the last good save: nothing new, nothing to write
+  bool spam_names_failed;      // the last attempt failed: the wait doubles
   // Recent flagged group texts and held replies, for `filter spam last` (RAM-only;
   // no message text).
   struct SpamFlag {
@@ -381,12 +389,14 @@ public:
   void formatSpamLast(char* out, size_t out_len, uint32_t now_s, int skip = 0, bool model_only = false) const;
   uint32_t uptimeSeconds() { return (uint32_t)(uptimeMillis(millis()) / 1000); }
   void loadSpam(FILESYSTEM* fs);
+  void loadSpamState(FILESYSTEM* fs);   // names and lines, once the scorer has memory to hold them
   void loadSpamNames(FILESYSTEM* fs);
   void loadSpamLines(FILESYSTEM* fs);
   bool saveSpamLines(FILESYSTEM* fs);
   uint32_t spamNowS() { return uptimeSeconds(); }
   uint16_t getSpamLines() { return spam.convCount(uptimeSeconds()); }
-  bool saveSpamNames(FILESYSTEM* fs);   // also called by loop() every SPAM_NAMES_SAVE_S
+  bool saveSpamNames(FILESYSTEM* fs);   // also called by loop(), see SPAM_NAMES_SAVE_S
+  uint32_t spamNamesNextSaveS() const { return spam_names_wait_s; }   // seconds from the last attempt to the next
   void spamNamesHeader(uint8_t hdr[SPAM_NAMES_HDR]);
   const uint8_t* spamNamesData() const { return spam.namesData(); }
   bool isSpamWarming() const { return spam.isWarming(); }

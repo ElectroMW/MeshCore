@@ -60,6 +60,7 @@ void ModelSync::setOwner(const uint8_t pub[MS_KEY]) {
 }
 
 ModelSyncResult ModelSync::check(const uint8_t* sp, size_t len) const {
+  if (len >= MS_SIG + 3 && sp[0] == 'S' && sp[1] == 'M' && sp[2] != SPAM_PKG_FMT) return MS_ERR_FORMAT;
   if (len != MS_PKG_MAX || len < MS_SIG) return MS_ERR_SIZE;
   if (!owner_set) return MS_ERR_NO_OWNER;
   const size_t body = len - MS_SIG;
@@ -67,6 +68,7 @@ ModelSyncResult ModelSync::check(const uint8_t* sp, size_t len) const {
     return (body >= 5 && sp[0] == 'S' && sp[1] == 'M' && sp[4] != SpamScorer::featureSet()) ? MS_ERR_FEATSET : MS_ERR_SIZE;
   }
   if (!io_set || !io.verify(sp + body, owner, sp, body)) return MS_ERR_SIGNATURE;
+  if (!SpamScorer::packageValues(sp, body)) return MS_ERR_VALUES;   // never reaches the scorer or the flash
   return MS_OK;
 }
 
@@ -95,9 +97,12 @@ ModelSyncResult ModelSync::offer(const uint8_t* sp, size_t len, uint32_t now_s, 
 }
 
 bool ModelSync::rollback(const uint8_t* prev, size_t len, uint32_t builtin_version) {
+  // The previous package is the one in use after a first rollback: a second
+  // rollback must not install it again, it goes on to the built-in model.
+  const bool same = prev && len >= SPAM_PKG_HDR && SpamScorer::packageVersion(prev) == active_version;
   if (active_version > blocked_upto) blocked_upto = active_version;   // the current model never comes back
   offer_set = false;
-  if (prev && check(prev, len) == MS_OK && SpamScorer::packageVersion(prev) < blocked_upto
+  if (prev && !same && check(prev, len) == MS_OK && SpamScorer::packageVersion(prev) < blocked_upto
       && SpamScorer::packageVersion(prev) > builtin_version && io.install(io.ctx, prev, len)) {
     memcpy(pkg, prev, len);
     pkg_len = (uint16_t)len;
@@ -268,7 +273,8 @@ bool ModelSync::loadCfg(const uint8_t* in, size_t len) {
 
 const char* ModelSync::resultText(uint8_t r) {
   static const char* const t[] = { "installed", "wrong size", "no owner key set", "bad signature",
-                                   "built for another feature set", "not newer than the model in use", "install failed" };
+                                   "built for another feature set", "not newer than the model in use", "install failed",
+                                   "old package format", "unusable values" };
   return r < sizeof(t) / sizeof(t[0]) ? t[r] : "?";
 }
 

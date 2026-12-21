@@ -2,6 +2,7 @@
 // signatures, and the built-in model's own bytes as the package.
 #include <gtest/gtest.h>
 #include <stdio.h>
+#include <math.h>
 #include <string.h>
 #include <vector>
 #include "ModelSync.h"
@@ -116,6 +117,52 @@ TEST(ModelSync, LocalPackageNeedsTheOwnerSignature) {
   EXPECT_EQ(a->ms.offer(good.data(), good.size(), 1000), MS_OK);
   EXPECT_FALSE(a->scorer.modelBuiltin());
   EXPECT_EQ(a->scorer.modelVersion(), V0 + 1);
+}
+
+TEST(ModelSync, SecondRollbackGoesToTheBuiltInModel) {
+  Net net;
+  Node* a = addNode(net);
+  auto v4 = signedPkg(V0 + 4), v5 = signedPkg(V0 + 5);
+  ASSERT_EQ(a->ms.offer(v4.data(), v4.size(), 1000), MS_OK);
+  ASSERT_EQ(a->ms.offer(v5.data(), v5.size(), 1100), MS_OK);
+  EXPECT_TRUE(a->ms.rollback(v4.data(), v4.size(), V0));    // back to the previous package
+  EXPECT_EQ(a->ms.active_version, V0 + 4);
+  EXPECT_FALSE(a->ms.rollback(v4.data(), v4.size(), V0));   // the same "previous" again: not reinstalled
+  EXPECT_EQ(a->ms.active_version, V0);
+  EXPECT_EQ(a->ms.offer(v4.data(), v4.size(), 1200), MS_ERR_OLD);   // and neither comes back
+  EXPECT_EQ(a->ms.offer(v5.data(), v5.size(), 1200), MS_ERR_OLD);
+}
+
+TEST(ModelSync, OlderFormatAndBadValuesAreRefusedEvenWhenSigned) {
+  Net net;
+  Node* a = addNode(net);
+  // A package from the older exporter: format 1, and shorter (fewer inputs).
+  std::vector<uint8_t> old(SPAM_TEST_PKG, SPAM_TEST_PKG + sizeof(SPAM_TEST_PKG) - 80);
+  old[2] = 1;
+  uint8_t sig[64];
+  ed25519_sign(sig, old.data(), old.size(), OWNER.pub, OWNER.prv);
+  old.insert(old.end(), sig, sig + 64);
+  EXPECT_EQ(a->ms.offer(old.data(), old.size(), 1000), MS_ERR_FORMAT);
+  // The same format byte on a package of today's size.
+  std::vector<uint8_t> f1(SPAM_TEST_PKG, SPAM_TEST_PKG + sizeof(SPAM_TEST_PKG));
+  f1[2] = 1;
+  ed25519_sign(sig, f1.data(), f1.size(), OWNER.pub, OWNER.prv);
+  f1.insert(f1.end(), sig, sig + 64);
+  EXPECT_EQ(a->ms.offer(f1.data(), f1.size(), 1000), MS_ERR_FORMAT);
+  // Properly signed by the owner, newer, right shape, and one bias is NaN.
+  for (float v : { NAN, INFINITY, -3.0e6f }) {
+    std::vector<uint8_t> p(SPAM_TEST_PKG, SPAM_TEST_PKG + sizeof(SPAM_TEST_PKG));
+    const uint32_t ver = V0 + 9;
+    p[8] = (uint8_t)ver; p[9] = (uint8_t)(ver >> 8); p[10] = (uint8_t)(ver >> 16); p[11] = (uint8_t)(ver >> 24);
+    memcpy(p.data() + p.size() - 4, &v, 4);
+    ed25519_sign(sig, p.data(), p.size(), OWNER.pub, OWNER.prv);
+    p.insert(p.end(), sig, sig + 64);
+    EXPECT_EQ(a->ms.offer(p.data(), p.size(), 1000), MS_ERR_VALUES);
+  }
+  EXPECT_EQ(a->scorer.modelVersion(), V0);
+  EXPECT_TRUE(a->scorer.modelBuiltin());
+  auto good = signedPkg(V0 + 1);
+  EXPECT_EQ(a->ms.offer(good.data(), good.size(), 1000), MS_OK);   // and a good one still installs
 }
 
 TEST(ModelSync, OnlyNewerModelsForThisFeatureSet) {
