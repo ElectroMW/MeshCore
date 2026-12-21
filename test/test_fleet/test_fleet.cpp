@@ -2600,6 +2600,29 @@ TEST_F(FleetReplayTest, StaleJobRefusedWhenClockIsSet) {
   EXPECT_EQ(fleet.getScripts().getPendingCount(), 1);
 }
 
+TEST_F(FleetReplayTest, StaleWindowIsSixHours) {
+  EXPECT_EQ((long)FLEET_JOB_STALE_SECS, 6L * 3600L);
+  deliverTs("!id late\nset a", env.clock_now - 5UL * 3600UL);   // an operator sending it again, hours late
+  EXPECT_EQ(fleet.getScripts().getPendingCount(), 1);
+  EXPECT_EQ(fleet.getScripts().getRefused(), (uint32_t)0);
+}
+
+TEST_F(FleetReplayTest, FloorRefusesInsideTheSixHourWindow) {
+  // accepted before a reboot: the persisted floor refuses it and anything older, however recent
+  flushSave();
+  deliverTs("!id j1\nset a", env.clock_now - 60);
+  fleet.loop(&fs);
+  ASSERT_TRUE(fs.exists("/fleet_seen"));
+  FleetManager next;
+  rebootInto(next);
+  deliverTo(next, "!id j1b\nset a", env.clock_now - 60);    // at the floor
+  deliverTo(next, "!id j0\nset a", env.clock_now - 3600);   // below it, well inside 6 h
+  EXPECT_EQ(next.getScripts().getPendingCount(), 0);
+  EXPECT_EQ(next.getScripts().getRefused(), (uint32_t)2);
+  deliverTo(next, "!id j2\nset a", env.clock_now - 59);     // above it
+  EXPECT_EQ(next.getScripts().getPendingCount(), 1);
+}
+
 TEST_F(FleetReplayTest, SenderClockAheadIsNotRefused) {
   // no future bound: a node whose clock runs behind must stay manageable
   deliverTs("!id ahead\nset a", env.clock_now + 86400UL * 400);

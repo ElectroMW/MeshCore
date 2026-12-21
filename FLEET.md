@@ -198,7 +198,7 @@ What this means in practice:
   recorded packet. After a reboot a repeater refuses every job whose message
   timestamp is not newer than the newest job it accepted before the reboot,
   and a repeater with a set clock refuses a job whose timestamp is more than
-  15 minutes behind it. Both count as `refused`. See
+  6 hours behind it. Both count as `refused`. See
   [Security model](#security-model).
 
 ## Acknowledgements (`!ack`)
@@ -656,7 +656,7 @@ cli[2026-06-12-preset2-cfg] set radio 869.650,62.5,9,5
 | Reply ends with `...` | - | The reply did not fit one packet and was cut there; the text before the marker is everything that fitted. Page on with `filter list <idx+1>` (the first rule after the last complete one) |
 | Reply line ends in `..` | - | That rule is not shown whole: the repeater's listing abbreviated a rule too large for one line (see FILTER.md). `filter get <idx>` shows the rule whole |
 | Whole script refused, `refused` up | - | Unknown `!` directive, bad key characters, or a malformed `!tags`/`!ack`/`!at`/`!delay`; check the exact text |
-| Every job refused on nodes with a synced clock, `refused` up | The sending companion's clock | The message timestamp is more than 15 minutes behind the node clock: fix the sender's clock. A node whose own clock is unset or behind refuses nothing on age |
+| Every job refused on nodes with a synced clock, `refused` up | The sending companion's clock | The message timestamp is more than 6 hours behind the node clock: fix the sender's clock. A node whose own clock is unset or behind refuses nothing on age |
 | Jobs refused after a reboot until much later | - | The node accepted a job stamped in the future (sender clock ahead) before it rebooted; `fleet forget all` over admin drops the replay floor |
 | A line replies `Err - not allowed in a fleet script` | - | The command is on the denylist; run it over a direct admin session or the console |
 | `!at` job never fired | `sched` count; `clock` reply per node | Clock not synced (below the 2025 floor → refused), or the RTC is past it and it fired already; or a reboot wiped the armed job: re-send |
@@ -718,12 +718,13 @@ so it can't be orphaned from a fleet cutover by its own battery state.
   before the job runs) and refuses any job at or below it, so a recorded
   `reboot` or other job cannot be played back after the seen table emptied,
   whether or not the clock is set. A repeater whose clock is set also refuses
-  a job stamped more than 15 minutes in its past. There is no bound on
+  a job stamped more than 6 hours in its past (room for a late re-send and
+  for clock skew; the floor above applies whatever the age). There is no bound on
   timestamps in the future, so a node with a wrong or unset clock stays
   manageable; a job stamped far ahead raises the floor until `fleet forget
   all` (which, like `fleet chan set` and `fleet chan clear`, drops it).
   Residual exposure: a recorded job that this repeater never accepted and that
-  is newer than its floor can still be played to it within the 15 minutes, or
+  is newer than its floor can still be played to it within the 6 hours, or
   later while its clock is unset. Jobs received within one boot are not
   ordered against each other, only deduplicated by key.
 - **Leak response:** treat every fleet member as compromised, rotate the PSK

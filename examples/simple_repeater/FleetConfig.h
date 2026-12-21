@@ -64,9 +64,11 @@
 #endif
 
 #ifndef FLEET_JOB_STALE_SECS
-  #define FLEET_JOB_STALE_SECS 900    // a job whose message timestamp is this far
-                                      // behind a set node clock is refused as a
-                                      // replay: grace for clock skew + transit
+  #define FLEET_JOB_STALE_SECS 21600  // a job whose message timestamp is this far
+                                      // (6 h) behind a set node clock is refused
+                                      // as a replay: room for an operator sending
+                                      // a job again late and for clock skew. The
+                                      // persisted replay floor applies regardless
 #endif
 
 #ifndef FLEET_AT_CLOCK_FLOOR
