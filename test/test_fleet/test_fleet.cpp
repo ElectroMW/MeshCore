@@ -2701,6 +2701,8 @@ TEST_F(FleetReplayTest, FailedFloorWriteIsRetried) {
   fs.fail_open = false;
   fleet.loop(&fs);                 // not hammered: waits out the lazy delay
   EXPECT_FALSE(fs.exists("/fleet_seen"));
+  flushSave();                     // one failure doubles the wait (LazySave back-off)
+  EXPECT_FALSE(fs.exists("/fleet_seen"));
   flushSave();
   EXPECT_TRUE(fs.exists("/fleet_seen"));
 }

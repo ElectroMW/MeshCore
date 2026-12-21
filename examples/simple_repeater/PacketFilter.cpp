@@ -2261,7 +2261,7 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
       }
     }
   } else if (strcmp(cmd, "flow") == 0) {
-    filter.flowGuard().cli(p, reply, filter.uptimeSeconds());
+    filter.flowGuard().command(p, reply, filter.uptimeSeconds());
   } else if (strcmp(cmd, "stats") == 0) {
     char* sub = nextToken(&p);
     if (sub == NULL) {

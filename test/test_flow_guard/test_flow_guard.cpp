@@ -50,7 +50,7 @@ std::string cli(FlowGuard& fg, const char* cmd, uint32_t now = 0) {
   char args[200], reply[CLI_REPLY_MAX + 8];
   memset(reply, 0x5A, sizeof(reply));
   strncpy(args, cmd, sizeof(args) - 1); args[sizeof(args) - 1] = 0;
-  fg.cli(args, reply, now);
+  fg.command(args, reply, now);
   EXPECT_NE(memchr(reply, 0, CLI_REPLY_MAX), nullptr) << "reply overran: " << cmd;
   EXPECT_EQ((uint8_t)reply[CLI_REPLY_MAX], 0x5A) << "reply overran: " << cmd;
   return std::string(reply);
@@ -777,7 +777,7 @@ TEST(FlowGuardCli, AShortAllowTokenIsAUsageError) {
   char* cmd = new char[12];
   memcpy(cmd, "allow add h", 12);
   char reply[CLI_REPLY_MAX];
-  fg.cli(cmd, reply, 0);
+  fg.command(cmd, reply, 0);
   EXPECT_EQ(std::string(reply).substr(0, 11), "Err - usage");
   delete[] cmd;
   EXPECT_EQ(cli(fg, "allow add hop").substr(0, 11), "Err - usage");

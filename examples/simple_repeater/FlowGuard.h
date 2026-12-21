@@ -190,7 +190,7 @@ public:
   void formatTop(char* out, size_t len, uint32_t now_s, int skip) const;
   // `filter flow ...` after the word "flow". Changes only RAM: a change sets
   // the dirty flag and the filter's loop saves it later.
-  void cli(char* args, char* reply, uint32_t now_s);
+  void command(char* args, char* reply, uint32_t now_s);
 
   // Configuration as append-only fields: 'F' 'G', then {id, length, bytes}.
   // A reader skips ids it does not know and keeps its default for ids that

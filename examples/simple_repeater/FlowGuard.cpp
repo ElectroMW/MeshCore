@@ -486,7 +486,7 @@ static bool flowHexByte(const char* s, uint8_t* out) {
   return true;
 }
 
-void FlowGuard::cli(char* p, char* reply, uint32_t now_s) {
+void FlowGuard::command(char* p, char* reply, uint32_t now_s) {
   char* sub = nextToken(&p);
   if (sub == NULL) {
     formatStatus(reply, CLI_REPLY_MAX, now_s);
