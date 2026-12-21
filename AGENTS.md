@@ -77,6 +77,9 @@ should not need to explore beyond them before making a change.
   reference, TinyRegex syntax and limits, real-world setups, quoting and
   sending notes, troubleshooting; ends with a brief pointer to fleet
   management. First stop for any CLI-semantics or least-surprise question.
+- `FLOW.md`: flow guard user manual (`filter flow`): flows by first hop and
+  channel, flag and hold tiers, modes, protections (local, busy gate,
+  allowlist, warm-up), status and `top` formats, threshold rationale, limits.
 - `FLEET.md`: fleet management user manual: the `fleet chan set` and
   `fleet tag add` setup, script format (the `!tags`/`!ack`/`!at` directive
   block, inline `!delay`), tag targeting (exact equality), acknowledgements and

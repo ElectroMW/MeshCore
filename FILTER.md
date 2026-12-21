@@ -316,6 +316,7 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter ratelimit clear` | Empty the advert cache |
 | `filter stats` | Per-rule hit counters, limiter/abort counters, and total saved airtime with percentage (see below) |
 | `filter spam ...` | The spam scorer: mode, threshold, recent flags. See **[SPAM.md](./SPAM.md)** |
+| `filter flow ...` | The flow guard: who is using the airtime, flag or hold. See **[FLOW.md](./FLOW.md)** |
 | anything else | Usage line listing the commands |
 
 Notes:

@@ -3928,7 +3928,7 @@ TEST_F(FilterTest, OnOffTogglesAndKeepsConfig) {
 
 TEST_F(FilterTest, UnknownSubcommandPrintsUsage) {
   EXPECT_EQ(cli(filter, "bogus"),
-            "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|spam|stats");
+            "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|spam|flow|stats");
 }
 
 // ---------------------------------------------------------------- filter add: valid parsing
@@ -5526,4 +5526,103 @@ TEST_F(FilterTest, SpamFilterOffSkipsScoring) {
   filter.setEnabled(false);
   spamBurst(filter, FILTER_ACT_ALLOW);
   EXPECT_EQ(filter.getSpamScored(), 0u);
+}
+
+// ---------------------------------------------------------------- flow guard
+// FlowGuard itself is covered in test_flow_guard; these are the filter's hooks:
+// the CLI route, the deferred save and the hold on the forwarding path.
+
+// One group packet the filter cannot decrypt through checkPacket(): `hops` out via `hub`.
+static uint8_t flowPkt(FilterRules& filter, uint32_t now_ms, uint8_t hub, uint8_t chash, uint8_t hops, uint32_t salt) {
+  mesh::Packet pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, 67, 1, hops);
+  pkt.payload[0] = chash;
+  memcpy(&pkt.payload[3], &salt, 4);
+  if (hops > 0) pkt.path[0] = hub;
+  g_mock_millis = now_ms;
+  return filter.checkPacket(&pkt, now_ms, nullptr, 100);
+}
+
+// 25 hours of ordinary traffic (20 first hops on one channel), then a flood via
+// hub f1 on channel 22 until `until_ms`. Returns how many flood packets were dropped.
+static int flowFlood(FilterRules& filter, uint32_t until_ms, uint8_t hops = 6) {
+  const uint32_t start = 25u * 3600u * 1000u;
+  int dropped = 0;
+  for (uint32_t ms = g_mock_millis / 12000 * 12000 + 12000; ms < until_ms; ms += 4000) {
+    if (ms % 12000 == 0) EXPECT_EQ(flowPkt(filter, ms, (uint8_t)(0x10 + (ms / 12000) % 20), 0x11, 5, ms), FILTER_ACT_ALLOW);
+    if (ms >= start && ms % 20000 == 0 && flowPkt(filter, ms, 0xF1, 0x22, hops, ms) == FILTER_ACT_DROP) dropped++;
+  }
+  return dropped;
+}
+
+TEST_F(FilterTest, FlowStatusOverTheFilterCli) {
+  EXPECT_EQ(cli(filter, "flow"), "flow flag; flags 0 (0 pkts); holds 0 (0 pkts); heard 0KB/h; flows 0/16; allow 0; warming up 24h (no holds)");
+  EXPECT_EQ(cli(filter, "flow thr"), "flag 25% 5x 30/h; hold 25% 10x 60/h; busy 16KB/h");
+  EXPECT_EQ(cli(filter, "flow top"), "flow top: none");
+}
+
+TEST_F(FilterTest, FlowDefaultModeNeverDrops) {
+  EXPECT_EQ(flowFlood(filter, 27u * 3600u * 1000u), 0);
+  EXPECT_NE(cli(filter, "flow").find("flow flag; flags 2 ("), std::string::npos);   // seen and reported
+  EXPECT_NE(cli(filter, "flow").find("holds 1 (0 pkts)"), std::string::npos);
+}
+
+TEST_F(FilterTest, FlowHoldModeDropsTheFarFloodAndBillsTheAirtime) {
+  cli(filter, "flow hold");
+  const int dropped = flowFlood(filter, 27u * 3600u * 1000u);
+  EXPECT_GT(dropped, 200);
+  EXPECT_EQ(filter.flowGuard().heldPackets(), (uint32_t)dropped);
+  EXPECT_EQ(filter.getAirSavedMs(), (uint64_t)dropped * 100);
+  // local traffic on the flooded channel still passes
+  EXPECT_EQ(flowPkt(filter, g_mock_millis + 1000, 0, 0x22, 0, 1), FILTER_ACT_ALLOW);
+  EXPECT_EQ(flowPkt(filter, g_mock_millis + 1000, 0xF1, 0x22, 1, 2), FILTER_ACT_ALLOW);
+  EXPECT_EQ(flowPkt(filter, g_mock_millis + 1000, 0xF1, 0x22, 6, 3), FILTER_ACT_DROP);
+}
+
+TEST_F(FilterTest, FlowExplicitForwardRuleAndAllowlistWin) {
+  cli(filter, "flow hold");
+  expectOk(filter, "add chanhash=22 action=forward");
+  EXPECT_EQ(flowFlood(filter, 26u * 3600u * 1000u), 0);
+  expectOk(filter, "del 0");
+  EXPECT_GT(flowFlood(filter, 26u * 3600u * 1000u + 600000), 0);
+  EXPECT_EQ(cli(filter, "flow allow add hop=f1"), "OK - flow allow 0 added");
+  EXPECT_EQ(flowFlood(filter, 26u * 3600u * 1000u + 1200000), 0);
+}
+
+TEST_F(FilterTest, FlowFilterOffObservesNothing) {
+  cli(filter, "flow hold");
+  filter.setEnabled(false);
+  EXPECT_EQ(flowFlood(filter, 27u * 3600u * 1000u), 0);
+  EXPECT_EQ(filter.flowGuard().flowCount(), 0);
+}
+
+TEST_F(FilterTest, FlowConfigIsSavedByTheLoopNotTheCommand) {
+  EXPECT_EQ(cli(filter, "flow hold"), "OK - flow hold");
+  EXPECT_EQ(cli(filter, "flow thr hold 40 12 90"), "OK - flow hold at 40% 12x 90/h");
+  EXPECT_EQ(cli(filter, "flow busy 20"), "OK - flow busy 20KB/h");
+  EXPECT_EQ(cli(filter, "flow allow add hop=a7 chanhash=11"), "OK - flow allow 0 added");
+  const size_t writes = fs.write_open_attempts;
+  EXPECT_FALSE(fs.exists(FLOW_CFG_FILE));           // the handler touched no file
+  filter.loop(&fs);
+  EXPECT_EQ(fs.write_open_attempts, writes);        // nor does the loop, until the delay has passed
+  g_mock_millis += LAZY_SAVE_DELAY_MS;
+  filter.loop(&fs);
+  ASSERT_TRUE(fs.exists(FLOW_CFG_FILE));
+  const size_t after = fs.write_open_attempts;
+  cli(filter, "flow");                              // reading status is not an edit
+  cli(filter, "flow top");
+  g_mock_millis += LAZY_SAVE_DELAY_MS;
+  filter.loop(&fs);
+  EXPECT_EQ(fs.write_open_attempts, after);
+
+  FilterRules rebooted;
+  rebooted.begin(&fs);
+  EXPECT_EQ(cli(rebooted, "flow").substr(0, 10), "flow hold;");
+  EXPECT_EQ(cli(rebooted, "flow thr"), "flag 25% 5x 30/h; hold 40% 12x 90/h; busy 20KB/h");
+  EXPECT_EQ(cli(rebooted, "flow allow"), "allow 1/8: 0:hop=a7,chanhash=11");
+
+  fs.files[FLOW_CFG_FILE][4] ^= 0x01;               // bit rot: the CRC no longer matches
+  FilterRules damaged;
+  damaged.begin(&fs);
+  EXPECT_EQ(cli(damaged, "flow").substr(0, 10), "flow flag;");   // defaults: never hold by default
+  EXPECT_EQ(cli(damaged, "flow allow"), "allow 0/8:");
 }

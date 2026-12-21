@@ -8,7 +8,9 @@ repeating, from a name the repeater has seen before, scores low whatever its
 content.
 
 It is part of the [packet filter](./FILTER.md): commands live under
-`filter spam`, and the filter must be on for the scorer to run.
+`filter spam`, and the filter must be on for the scorer to run. Its companion,
+the [flow guard](./FLOW.md), judges volume instead: who is using the airtime,
+including on channels the repeater cannot read.
 
 ---
 
