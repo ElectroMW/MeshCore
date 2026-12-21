@@ -14,7 +14,9 @@ copy job from the status journal in `NrfOtaLayout.h`.
 * A 60 s hardware watchdog guards a copy job and the trial boots that follow
   it: it starts before the copy, is fed through the page loop, and stays
   running across the jump, so a hung copy or a hung new image resets the node
-  and the trial counter advances. A boot with no OTA job or trial has none.
+  and the trial counter advances. The app starts the same watchdog in
+  `setup()` on every boot (`ResetGuard.h`), so a boot with no OTA job has one
+  too.
 * Both tracks alternate between two journal pages. Rollover writes a complete
   next record to the other page while retaining the latest valid record.
   QSPI builds reserve `0xEB000` for the second page, reducing capacity by 4 KB.

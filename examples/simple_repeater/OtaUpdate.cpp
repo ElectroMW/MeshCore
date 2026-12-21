@@ -5,6 +5,7 @@
 // only ever see ordinary request/response traffic.
 
 #include "OtaUpdate.h"
+#include "ResetGuard.h"   // resetGuardFeed(): whole-image passes hold the loop
 
 #include <Arduino.h>
 #include <stdlib.h>
@@ -638,6 +639,7 @@ static bool hashSlot(OtaSlotIo* io, bool staged, uint32_t start, uint32_t size, 
     size_t n = end - off < sizeof(buf) ? end - off : sizeof(buf);
     if (staged ? !io->readStaged(off, buf, n) : !io->readSource(off, buf, n)) return false;
     sha.update(buf, n);
+    resetGuardFeed();
     off += n;
   }
   sha.finalize(out, 32);
@@ -1131,6 +1133,7 @@ size_t OtaUpdate::buildFindReport(const uint8_t* body, uint16_t body_len, uint8_
         if (!slotRead(_io, false, nextRead, ahead, want)) {
           refilled = false; break;
         }
+        resetGuardFeed();
         aheadLen = want;
         aheadPos = 0;
         nextRead += want;

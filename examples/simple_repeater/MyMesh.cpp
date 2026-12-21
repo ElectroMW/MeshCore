@@ -1403,6 +1403,7 @@ void MyMesh::begin(FILESYSTEM *fs) {
   modelBegin(fs);
   ham.load(_fs);
   battGate.begin(fs);
+  resetLog.begin(fs, resetGuardCause());
   ota.begin(fs, &battGate, &board, FIRMWARE_VERSION, getRNG());
   ota.setSender(otaSend, this);
 #ifdef WITH_MQTT_OBSERVER
@@ -1501,6 +1502,7 @@ void MyMesh::applyTempRadioParams(float freq, float bw, uint8_t sf, uint8_t cr, 
 }
 
 bool MyMesh::formatFileSystem() {
+  resetGuardFeed();   // a large flash format holds the loop for a long time
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   return InternalFS.format();
 #elif defined(RP2040_PLATFORM)
@@ -2050,6 +2052,10 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     const char* sub = command + 7;
     while (*sub == ' ') sub++;
     batteryCLI(battGate, board, sub, reply);
+  } else if (memcmp(command, "resets", 6) == 0 && (command[6] == ' ' || command[6] == 0)) {
+    const char* sub = command + 6;
+    while (*sub == ' ') sub++;
+    resetLogCLI(resetLog, sub, reply);
   } else if (memcmp(command, "ham", 3) == 0 && (command[3] == ' ' || command[3] == 0)) {
     const char* sub = command + 3;
     while (*sub == ' ') sub++;
@@ -2258,6 +2264,7 @@ void MyMesh::loop() {
 
   // lazy dirty-flag save for the mesh clock sync config
   meshClock.loop(_fs);
+  resetLog.loop(_fs);
 
   // fleet config save + script drain (one per pass, after mesh::Mesh::loop()
   // and outside the receive bracket that produced it — never while the filter

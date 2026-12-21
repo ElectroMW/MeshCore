@@ -40,6 +40,7 @@
 #include "PacketFilter.h"
 #include "ModelSync.h"
 #include "BatteryGate.h"
+#include "ResetGuard.h"
 #include "FleetManager.h"
 #include "ChatBot.h"
 #include "MeshClockSync.h"
@@ -130,6 +131,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   RateLimiter discover_limiter, anon_limiter;
   FilterRules filter;
   BatteryGate battGate;
+  ResetLog resetLog;   // abnormal-reset counters, `resets` CLI
   ModelSync msync;             // spam model updates over LoRa (owner-signed, from trusted repeaters)
   uint8_t model_io = 0;        // install callback: 0 save files, 1 boot restore (no save), 2 rollback
   uint8_t model_local[MS_PKG_MAX];   // `model put` staging
