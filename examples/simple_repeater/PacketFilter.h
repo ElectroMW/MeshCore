@@ -48,6 +48,10 @@
 
 // Flow guard config (FlowGuard.h): its append-only fields, then a CRC-16.
 #define FLOW_CFG_FILE          "/flow_cfg"
+// Flow guard baselines (FlowGuard::stateEncode), then a CRC-16: at most 123
+// bytes, written in place every few hours. No .tmp and no .bak: a torn write
+// fails the CRC and the guard starts cold.
+#define FLOW_STATE_FILE        "/flow_base"
 
 // actions
 #define FILTER_ACT_ALLOW     0
@@ -243,7 +247,9 @@ class FilterRules {
   uint32_t spam_drops;         // packets dropped by the scorer (RAM-only)
   uint32_t spam_reply_held;    // replies to a just-flagged sender: dropped (drop mode) or counted (RAM-only)
   LazySave spam_save;          // spam config dirty flag, written back by loop()
-  FlowGuard flow;              // outcome-based mesh degradation tier (RAM-only state)
+  FlowGuard flow;              // outcome-based mesh degradation tier
+  const mesh::Packet* flow_read_pkt = NULL;   // the packet checkContent() last saw decrypted: not opaque to the flow guard
+  bool flow_no_hold = false;   // the packet about to be checked is never held by the flow guard
   LazySave flow_save;          // flow config dirty flag, written back by loop()
   uint32_t spam_names_saved_s; // uptime of the last name-memory save attempt
   // Recent flagged group texts and held replies, for `filter spam last` (RAM-only;
@@ -404,6 +410,11 @@ public:
   FlowGuard& flowGuard() { return flow; }
   void loadFlow(FILESYSTEM* fs);
   void saveFlow(FILESYSTEM* fs);
+  void loadFlowState(FILESYSTEM* fs);
+  bool saveFlowState(FILESYSTEM* fs);
+  // Set before checkPacket() for a packet the flow guard must not hold (a
+  // verified fleet-channel packet); it stays set until the next call.
+  void setFlowNoHold(bool on) { flow_no_hold = on; }
   uint32_t getBudgetAborts() const { return budget_aborts; }
   uint64_t getAirSavedMs() const { return air_saved_ms; }   // airtime not relayed (drops)
   uint64_t getAirEvaluatedMs() const { return air_evaluated_ms; }

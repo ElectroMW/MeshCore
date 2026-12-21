@@ -72,6 +72,7 @@ void FilterRules::begin(FILESYSTEM* fs) {
   loadSpamNames(fs);
   loadSpamLines(fs);
   loadFlow(fs);
+  loadFlowState(fs);
 
   // pre-provision the well-known Public channel on a fresh node
   if (fresh && findChannel("Public") == NULL) {
@@ -89,6 +90,7 @@ void FilterRules::loop(FILESYSTEM* fs) {
   if (enabled) flow.tick(uptimeSeconds());
   if (flow.takeDirty()) flow_save.markDirty();   // a `filter flow` edit: saved here, never in the handler
   if (flow_save.due()) saveFlow(fs);
+  if (enabled && flow.stateDue(uptimeSeconds())) flow.stateSaved(uptimeSeconds(), saveFlowState(fs));
   if (spam.getMode() != SPAM_MODE_OFF && uptimeSeconds() - spam_names_saved_s >= SPAM_NAMES_SAVE_S) {
     spam_names_saved_s = uptimeSeconds();   // hourly, success or not: a failing disk is not hammered
     saveSpamNames(fs);
@@ -600,6 +602,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   clearContentVerdict();
   if (!enabled) return FILTER_ACT_ALLOW;
   if (type != PAYLOAD_TYPE_GRP_TXT && type != PAYLOAD_TYPE_GRP_DATA) return FILTER_ACT_ALLOW;
+  flow_read_pkt = pkt;   // decrypted here: the flow guard may hold it at the ordinary thresholds
   // An empty store can match nothing, so a fresh node does no content work at
   // all: no parse, no stack buffers, no packet hash for the stash.
   if (num_rules == 0 && spam.getMode() == SPAM_MODE_OFF) return FILTER_ACT_ALLOW;
@@ -1398,8 +1401,15 @@ bool FilterRules::flowHolds(const mesh::Packet* pkt, uint64_t now_millis, uint32
   const uint8_t type = pkt->getPayloadType();
   const bool group = type == PAYLOAD_TYPE_GRP_TXT || type == PAYLOAD_TYPE_GRP_DATA;
   const uint8_t hops = pkt->getPathHashCount();
+  // A group packet nobody decrypted for this node is opaque: held only when
+  // its flow is extreme. The mark is used once, so it cannot outlive its packet
+  // by more than one call.
+  uint8_t flags = may_hold && !flow_no_hold ? FLOW_MAY_HOLD : 0;
+  if (group && flow_read_pkt != pkt) flags |= FLOW_OPAQUE;
+  if (type == PAYLOAD_TYPE_GRP_DATA) flags |= FLOW_DATA;
+  flow_read_pkt = NULL;
   if (flow.observe((uint32_t)(now_millis / 1000), pkt->isRouteFlood(), group, group ? pkt->payload[0] : type, hops,
-                   hops > 0 ? pkt->path[0] : 0, (uint16_t)pkt->getRawLength(), may_hold) != FLOW_TIER_HOLD) return false;
+                   hops > 0 ? pkt->path[0] : 0, (uint16_t)pkt->getRawLength(), flags) != FLOW_TIER_HOLD) return false;
   billSaved(est_air_ms);
   return true;
 }
@@ -1413,9 +1423,9 @@ static bool flowWriteFile(File& f, void* ctx) {
   return f.write(buf, n + 2) == n + 2;
 }
 
-// Reads a flow config into `buf` (FLOW_CFG_MAX + 2 bytes); returns its length without the CRC, 0 if bad.
-static size_t flowReadFile(File& f, uint8_t* buf) {
-  const int got = f.read(buf, FLOW_CFG_MAX + 2);
+// Reads a flow config or saved state into `buf` (`cap` bytes); returns its length without the CRC, 0 if bad.
+static size_t flowReadFile(File& f, uint8_t* buf, size_t cap = FLOW_CFG_MAX + 2) {
+  const int got = f.read(buf, cap);
   if (got < 4) return 0;
   const size_t n = (size_t)got - 2;
   if (crc16_ccitt(buf, n) != (uint16_t)(buf[n] | buf[n + 1] << 8)) return 0;
@@ -1448,6 +1458,28 @@ void FilterRules::saveFlow(FILESYSTEM* fs) {
                        flowValidateFile, NULL, flowValidateFile, NULL);
   if (ok) flow_save.clear();
   else flow_save.retryLater();
+}
+
+void FilterRules::loadFlowState(FILESYSTEM* fs) {
+  File file = fsOpenRead(fs, FLOW_STATE_FILE);
+  if (!file) return;
+  uint8_t buf[FLOW_STATE_MAX + 2];
+  const size_t n = flowReadFile(file, buf, sizeof(buf));
+  file.close();
+  if (n != 0) flow.stateDecode(buf, n);
+}
+
+// Called by loop() when FlowGuard::stateDue(), which also spaces out retries.
+bool FilterRules::saveFlowState(FILESYSTEM* fs) {
+  uint8_t buf[FLOW_STATE_MAX + 2];
+  const size_t n = flow.stateEncode(buf, FLOW_STATE_MAX);
+  const uint16_t crc = crc16_ccitt(buf, n);
+  buf[n] = (uint8_t)crc; buf[n + 1] = (uint8_t)(crc >> 8);
+  File file = fsOpenWrite(fs, FLOW_STATE_FILE);
+  if (!file) return false;
+  const bool ok = file.write(buf, n + 2) == n + 2;
+  file.close();
+  return ok;
 }
 
 // ---------------------------------------------------------------- spam name memory
