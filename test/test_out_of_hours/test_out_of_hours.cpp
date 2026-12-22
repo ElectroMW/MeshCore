@@ -61,20 +61,33 @@ TEST(OutOfHoursTest, AdvertDeadlineWrapsAndNeverUsesTheDisabledSentinel) {
   EXPECT_EQ(OutOfHours::deadline(100, 500), 600u);
 }
 
-TEST(OutOfHoursTest, LongitudeEstimatesAOneTimeUtcWindow) {
-  OutOfHours east;
-  EXPECT_FALSE(east.setFromPosition(0, 0));
-  EXPECT_FALSE(east.setFromPosition(51, 181));
-  ASSERT_TRUE(east.setFromPosition(52, 30));
-  EXPECT_EQ(east.begin, 22);
-  EXPECT_EQ(east.end, 4);
-  EXPECT_FALSE(east.setFromPosition(52, -75));
-  EXPECT_EQ(east.begin, 22);
+TEST(OutOfHoursTest, AutomaticWindowFollowsSeparateCoordinateUpdates) {
+  OutOfHours window;
+  EXPECT_FALSE(window.setFromPosition(0, 0));
+  EXPECT_FALSE(window.setFromPosition(51, 181));
+  ASSERT_TRUE(window.setFromPosition(52, 0));
+  EXPECT_EQ(window.begin, 0);
+  EXPECT_EQ(window.end, 6);
+  ASSERT_TRUE(window.setFromPosition(52, -75));
+  EXPECT_EQ(window.begin, 5);
+  EXPECT_EQ(window.end, 11);
+  ASSERT_TRUE(window.setFromPosition(52, 30));
+  EXPECT_EQ(window.begin, 22);
+  EXPECT_EQ(window.end, 4);
+  EXPECT_FALSE(window.setFromPosition(53, 30));
+  EXPECT_EQ(window.auto_set, 1);
+}
 
-  OutOfHours west;
-  ASSERT_TRUE(west.setFromPosition(40, -75));
-  EXPECT_EQ(west.begin, 5);
-  EXPECT_EQ(west.end, 11);
+TEST(OutOfHoursTest, PositionPreservesManualAndDisabledWindows) {
+  OutOfHours fixed{22, 5, 0};
+  EXPECT_FALSE(fixed.setFromPosition(52, -75));
+  EXPECT_EQ(fixed.begin, 22);
+  EXPECT_EQ(fixed.end, 5);
+
+  OutOfHours disabled{0, 0, 0};
+  EXPECT_FALSE(disabled.setFromPosition(52, -75));
+  EXPECT_EQ(disabled.begin, 0);
+  EXPECT_EQ(disabled.end, 0);
 }
 
 class MemoryStream : public Stream {
