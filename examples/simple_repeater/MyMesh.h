@@ -272,13 +272,6 @@ public:
   MyMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::MillisecondClock& ms, mesh::RNG& rng, mesh::RTCClock& rtc, mesh::MeshTables& tables);
 
   void begin(FILESYSTEM* fs);
-#if WITH_NOC_RECEIVER
-  bool handleNocSerialCommand(const char* cmd, char* reply) {
-    if (!_noc.handleSerialCommand(cmd, reply)) return false;
-    filter.setNocChannelHashEnabled(_noc.channelHashEnabled());
-    return true;
-  }
-#endif
   void sendNodeDiscoverReq();
   const char* getFirmwareVer() override { return FIRMWARE_VERSION; }
   const char* getBuildDate() override { return FIRMWARE_BUILD_DATE; }
@@ -338,7 +331,8 @@ public:
   void saveIdentity(const mesh::LocalIdentity& new_id) override;
   void clearStats() override;
 
-  void handleCommand(uint32_t sender_timestamp, char* command, char* reply);
+  void handleCommand(uint32_t sender_timestamp, char* command, char* reply,
+                     const ClientInfo* client = nullptr, Stream* usb = nullptr);
   void loop();
 
 #if defined(WITH_BRIDGE)

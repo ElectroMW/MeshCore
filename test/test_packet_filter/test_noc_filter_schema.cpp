@@ -354,6 +354,168 @@ TEST_F(NocFilterTest, EntryRelayPacketRuleCanBeUpdatedClearedAndExpired) {
   EXPECT_EQ(verdict(second), FILTER_ACT_ALLOW);
 }
 
+TEST_F(NocFilterTest, UnsupportedRulesAndFutureRecordsDoNotRejectOtherRules) {
+  ASSERT_EQ(send(all({0x13, 0xE3, 5, 0x36, 8, 2, 1, 0})), Result::Applied);
+  ASSERT_EQ(send(all({0xE4, 2, 0x36, 0xFF,
+                      0xE3, 8, 0x36, 8, 2, 1, 0, 0xFF, 1, 7,
+                      0xE3, 8, 0x37, 8, 2, 1, 0, 0x0C, 1, 2}),
+                 Epoch + 1), Result::Applied);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_ALLOW);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_DROP);
+
+  // A malformed field later in the same part must preserve every old rule.
+  EXPECT_EQ(send(all({0xE2, 1, 0x13, 0xE4, 3, 0x00}), Epoch + 2), Result::Rejected);
+  EXPECT_EQ(send(all({0xE2, 1, 0x13, 0xE3, 10, 0x36, 8, 2, 1, 0, 0xFF, 0, 0x14, 1, 0}),
+                 Epoch + 2), Result::Rejected);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_DROP);
+  ASSERT_EQ(send(all({0xE0, 7, 0x38, 1, 1, 1, 0xFE, 1, 7, 0x12}), Epoch + 2), Result::Applied);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);
+}
+
+TEST_F(NocFilterTest, PathChainsHonorAnchorsAndRequireCompleteHashes) {
+  const auto pathRule = [](uint8_t flags) {
+    return all({0xE3, 14, 0x38, 8, 2, 1, 0, 0x0E, 7, flags, 2, 0xA1, 0xA2, 2, 0xB1, 0xB2});
+  };
+  for (uint8_t flags = 0; flags < 4; ++flags) {
+    ASSERT_EQ(send(pathRule(flags), Epoch + flags), Result::Applied);
+    for (uint8_t before = 0; before < 2; ++before) {
+      for (uint8_t after = 0; after < 2; ++after) {
+        auto flood = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ, 10, 2, before + 2 + after);
+        const uint8_t chain[] = {0xA1, 0xA2, 0xB1, 0xB2};
+        memcpy(flood.path + before * 2, chain, sizeof(chain));
+        const bool match = (!(flags & 1) || !before) && (!(flags & 2) || !after);
+        EXPECT_EQ(filter.checkPacket(&flood, millis(), nullptr), match ? FILTER_ACT_DROP : FILTER_ACT_ALLOW);
+      }
+    }
+    auto tooShort = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ, 10, 1, 2);
+    tooShort.path[0] = 0xA1;
+    tooShort.path[1] = 0xB1;
+    EXPECT_EQ(filter.checkPacket(&tooShort, millis(), nullptr), FILTER_ACT_ALLOW);
+  }
+  EXPECT_EQ(send(all({0xE3, 13, 0x38, 8, 2, 1, 0, 0x0B, 1, 0xAA, 0x0E, 3, 0, 1, 0xAA}),
+                 Epoch + 4), Result::Rejected);
+  EXPECT_EQ(send(all({0xE3, 12, 0x38, 8, 2, 1, 0, 0x0B, 2, 0xAA, 0xBB, 0x11, 1, 1}),
+                 Epoch + 4), Result::Rejected);
+  ASSERT_EQ(send(all({0xE3, 12, 0x38, 8, 2, 1, 0, 0x11, 1, 2, 0x0B, 2, 0xAA, 0xBB}),
+                 Epoch + 4), Result::Applied);
+  auto flood = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ, 10, 2, 1);
+  flood.path[0] = 0xAA;
+  flood.path[1] = 0xBB;
+  EXPECT_EQ(filter.checkPacket(&flood, millis(), nullptr), FILTER_ACT_DROP);
+  flood.setPathHashSizeAndCount(3, 1);
+  EXPECT_EQ(filter.checkPacket(&flood, millis(), nullptr), FILTER_ACT_ALLOW);
+}
+
+TEST_F(NocFilterTest, LengthAndRegionMatchInConjunction) {
+  const RegionEntry north{1, 0, 0, "North"};
+  const RegionEntry south{2, 0, 0, "South"};
+  ASSERT_EQ(send(all({0xE3, 16, 0x39, 8, 2, 1, 0, 0x0F, 2, 48, 0xFF,
+                      0x10, 5, 'N', 'o', 'r', 't', 'h'})), Result::Applied);
+  auto flood = makePacket(ROUTE_TYPE_TRANSPORT_FLOOD, PAYLOAD_TYPE_REQ, 48);
+  EXPECT_EQ(filter.checkPacket(&flood, millis(), &north), FILTER_ACT_DROP);
+  EXPECT_EQ(filter.checkPacket(&flood, millis(), &south), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.checkPacket(&flood, millis(), nullptr), FILTER_ACT_ALLOW);
+  flood.payload_len = 47;
+  EXPECT_EQ(filter.checkPacket(&flood, millis(), &north), FILTER_ACT_ALLOW);
+  EXPECT_EQ(send(all({0xE3, 11, 0x39, 8, 2, 1, 0, 0x11, 1, 1, 0x11, 1, 1}),
+                 Epoch + 1), Result::Rejected);
+}
+
+TEST_F(NocFilterTest, ForwardExemptsOnlyThisPublisherAndRespectsLocalRules) {
+  ASSERT_TRUE(receiver.addPublisher(other.key));
+  const auto ordered = [](uint8_t id, uint8_t action, uint8_t order) {
+    return all({0xE3, 11, id, 8, 2, 1, 0, 0x0C, 1, action, 0x0D, 1, order});
+  };
+  ASSERT_EQ(send(ordered(0x32, 0, 0x30)), Result::Applied);
+  ASSERT_EQ(send(ordered(0x31, 1, 0x10), Epoch + 1), Result::Applied);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_ALLOW);
+  ASSERT_EQ(send(ordered(0x32, 0, 0x10), Epoch + 2), Result::Applied);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_ALLOW); // same order, lower rule ID wins
+  ASSERT_EQ(send(ordered(0x32, 0, 0x00), Epoch + 3), Result::Applied);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);
+  ASSERT_EQ(send(ordered(0x32, 0, 0x30), Epoch + 4), Result::Applied);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_ALLOW); // forward arrived first this time
+
+  ASSERT_EQ(send(ordered(0x31, 0, 0x40), Epoch, nullptr, &other), Result::Applied);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);
+  auto* local = filter.addRule();
+  ASSERT_NE(local, nullptr);
+  local->type_mask = FILTER_TYPE_REQ;
+  local->action = FILTER_ACT_FORWARD;
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_FORWARD);
+  local->action = FILTER_ACT_DROP;
+  ASSERT_TRUE(receiver.removePublisher(other.key));
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);
+  EXPECT_EQ(filter.getNumRules(), 1);
+  EXPECT_EQ(local->action, FILTER_ACT_DROP);
+  EXPECT_EQ(send(all({0xE3, 12, 0x31, 8, 2, 1, 0, 0x0C, 1, 1, 4, 2, 60, 0}), Epoch + 5),
+            Result::Rejected);
+  EXPECT_EQ(send(all({0xE3, 14, 0x31, 8, 2, 0x10, 0, 0x0C, 1, 1, 4, 2, 60, 0, 0x0A, 0}), Epoch + 5),
+            Result::Rejected);
+}
+
+TEST_F(NocFilterTest, LeaseEndpointsAndOrderOnlyRenewalKeepCountersAndThrottle) {
+  const auto lease = [](uint8_t units) {
+    return all({0xE3, 8, 0x31, 8, 2, 1, 0, 0x14, 1, units});
+  };
+  for (uint8_t units : {0, 0x61}) EXPECT_EQ(send(lease(units)), Result::Rejected);
+  ASSERT_EQ(send(lease(1)), Result::Applied);
+  g_mock_millis = 15 * 60 * 1000 - 1;
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);
+  ++g_mock_millis;
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_ALLOW);
+  ASSERT_EQ(send(lease(0x60), Epoch + 1), Result::Applied);
+  g_mock_millis += 24 * 60 * 60 * 1000 - 1;
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);
+  ++g_mock_millis;
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_ALLOW);
+
+  const auto throttle = [](uint8_t order, uint8_t units) {
+    return all({0xE3, 15, 0x31, 8, 2, 1, 0, 4, 2, 60, 0, 0x0D, 1, order, 0x14, 1, units});
+  };
+  ASSERT_EQ(send(throttle(0x80, 4), Epoch + 2), Result::Applied);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_ALLOW);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);
+  const auto hits = handler.ruleAt(0)->hits;
+  ASSERT_EQ(send(throttle(0x20, 8), Epoch + 3), Result::Applied);
+  EXPECT_EQ(handler.ruleAt(0)->hits, hits);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);
+}
+
+TEST_F(NocFilterTest, ExactNameAndNodeFieldsAreMatchedOrSkippedByCapability) {
+  ASSERT_NE(filter.addChannel("Public", MESHCORE_PUBLIC_PSK_HEX), nullptr);
+  const auto channel = channelFromStore(filter, filter.indexOfChannel("Public"));
+  ASSERT_EQ(send(all({0xE3, 5, 0x3A, 8, 2, 0x10, 0,
+                      0xE0, 8, 0x37, 1, 1, 1, 3, 2, '^', 'x'})), Result::Applied);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_DROP);
+  ASSERT_EQ(send(all({0xE3, 13, 0x3A, 8, 2, 0x10, 0, 0x13, 6, 1, 4, 0xA1, 0xB2, 0xC3, 0xD4,
+                      0xE0, 11, 0x37, 1, 1, 1, 0x12, 5, 'A', 'l', 'i', 'c', 'e'}), Epoch + 1), Result::Applied);
+  auto advert = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT);
+  auto group = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  const auto verdict = [&](const char* sender) {
+    const auto text = makeGroupText(sender, "xyz");
+    return filter.checkContent(&group, PAYLOAD_TYPE_GRP_TXT, channel, text.data, text.len, nullptr);
+  };
+  EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_ALLOW);
+  const uint8_t prefix[] = {0xA1, 0xB2, 0xC3, 0xD4};
+  memcpy(advert.payload, prefix, sizeof(prefix));
+#ifdef FILTER_EXT_SRCNAME
+  EXPECT_EQ(verdict("Alice"), FILTER_ACT_DROP);
+  EXPECT_EQ(verdict("\xD0\x90" "lice"), FILTER_ACT_DROP); // Cyrillic lookalike
+#else
+  EXPECT_EQ(verdict("Alice"), FILTER_ACT_ALLOW);
+#endif
+#ifdef FILTER_EXT_PEER
+  EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_DROP);
+#else
+  EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_ALLOW);
+#endif
+  EXPECT_EQ(verdict("Alice2"), FILTER_ACT_ALLOW);
+  EXPECT_EQ(send(all({0xE0, 10, 0x37, 1, 1, 1, 2, 1, 'A', 0x12, 1, 'A'}), Epoch + 2), Result::Rejected);
+  EXPECT_EQ(send(all({0xE3, 13, 0x3A, 8, 2, 0x10, 0, 6, 1, 1, 0x13, 3, 1, 1, 1}), Epoch + 2),
+            Result::Rejected);
+}
+
 TEST_F(NocFilterTest, GeneralPacketRuleUsesFloodRouteHopRangeAndUnknownTypeBits) {
   // Request, TXT_MSG, PATH, TRACE and raw type 12. Match 2 or more hops.
   ASSERT_EQ(send(all({0xE3, 9, 0x30, 8, 2, 0x05, 0x13, 5, 2, 2, 0xFF})), Result::Applied);
@@ -401,6 +563,11 @@ TEST_F(NocFilterTest, ThrottlesVerifiedAdvertsPerOriginAndRequestsAsAnAggregate)
   }
   EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_ALLOW);
   EXPECT_EQ(packet(PAYLOAD_TYPE_ANON_REQ), FILTER_ACT_DROP);
+  // Move the request rule ahead of the advert rule in the evaluation order.
+  // The advert budgets still belong to the original advert slot.
+  ASSERT_EQ(send(all({0xE3, 12, 0x32, 8, 2, 0x81, 0, 4, 2, 10, 0, 0x0D, 1, 0x10}),
+                 Epoch + 2), Result::Applied);
+  EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_DROP);
   g_mock_millis += 10000;
   EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_ALLOW);
   EXPECT_EQ(packet(PAYLOAD_TYPE_ANON_REQ), FILTER_ACT_ALLOW);

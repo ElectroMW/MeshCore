@@ -10,6 +10,8 @@
 #include <helpers/IdentityStore.h>
 #include <helpers/NocReceiver.h>
 
+struct ClientInfo;
+
 class NocRepeater {
   static constexpr size_t ChannelNameSize = 32;
   struct Config {
@@ -37,10 +39,11 @@ class NocRepeater {
   bool writeConfig(Config& config);
   bool save(Config& config);
   void updateChannel();
+  void updateConfig(const char* command, char* reply);
 
 public:
   void begin(FILESYSTEM* fs, const uint8_t* localKey);
-  bool handleSerialCommand(const char* command, char* reply);
+  bool handleCommand(const char* command, char* reply, const ClientInfo* client, Stream* usb = nullptr);
   int appendChannels(const uint8_t* hash, mesh::GroupChannel* channels, int limit, int count) const;
   uint32_t onGroupData(const mesh::GroupChannel& channel, const uint8_t* data, size_t len);
   bool channelHashEnabled() const { return _config.channelHash != 0; }
