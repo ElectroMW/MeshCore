@@ -10,6 +10,7 @@ constexpr uint8_t SpamControl = 0xE1;
 constexpr uint8_t Keep = 0xFF;
 constexpr uint8_t ClearRule = 0xE2;
 constexpr uint8_t PacketDrop = 0xE3;
+constexpr uint8_t EntryRelay = 0x0B;
 constexpr const char* ChannelAliases[] = {
   "Public", "#test", "#wardriving", "#ping", "#bot", "#testing", "#weather"
 };
@@ -48,8 +49,8 @@ bool decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
     const size_t length = fields[1];
     fields += 2;
     size -= 2;
-    if (tag == 0 || tag > 10 || (tags & (1u << tag)) || length > size) return false;
-    if (packetRule ? (tag < 4 || tag == 7) : tag > 7) return false;
+    if (tag == 0 || tag > EntryRelay || (tags & (1u << tag)) || length > size) return false;
+    if (tag != EntryRelay && (packetRule ? (tag < 4 || tag == 7) : tag > 7)) return false;
     tags |= 1u << tag;
 
     switch (tag) {
@@ -109,6 +110,16 @@ bool decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
       case 10:
         if (length != 0) return false;
         break;
+      case EntryRelay:
+        if (length < 1 || length > 3) return false;
+        memcpy(rule.path.bytes[0], fields, length);
+        rule.path.len[0] = length;
+        rule.path.count = 1;
+        rule.path.pos = FILTER_PATH_FIRST;
+        // Require enough on-air bytes to compare the whole prefix.
+        rule.hash_size_mask = (0x0Fu << (length - 1)) & 0x0F;
+        rule.route_mask = FILTER_ROUTE_FLOOD;
+        break;
     }
     size -= length;
     fields += length;
@@ -128,7 +139,7 @@ bool decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
   }
   const bool alias = rule.chan_mask != 0, named = match.channel[0] != 0;
   if ((unsigned)alias + (unsigned)named + (unsigned)hash != 1) return false;
-  return hash || rule.sender[0] || rule.text[0] || rule.throttle || rule.hops.flags;
+  return hash || rule.sender[0] || rule.text[0] || rule.throttle || rule.hops.flags || rule.path.count;
 }
 
 struct Update {
@@ -144,6 +155,9 @@ bool sameRule(const FilterRule& a, const FilterRule& b) {
          a.route_mask == b.route_mask && a.chan_flags == b.chan_flags && a.chan_hash == b.chan_hash &&
          a.chan_mask == b.chan_mask && a.throttle == b.throttle &&
          a.hops.lo == b.hops.lo && a.hops.hi == b.hops.hi && a.hops.flags == b.hops.flags &&
+         a.hash_size_mask == b.hash_size_mask && a.path.count == b.path.count && a.path.pos == b.path.pos &&
+         memcmp(a.path.len, b.path.len, sizeof(a.path.len)) == 0 &&
+         memcmp(a.path.bytes, b.path.bytes, sizeof(a.path.bytes)) == 0 &&
          strcmp(a.sender, b.sender) == 0 && strcmp(a.text, b.text) == 0;
 }
 }  // namespace
