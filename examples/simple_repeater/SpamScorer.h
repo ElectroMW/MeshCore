@@ -86,6 +86,25 @@
 #define SPAM_PASS_SCORE    25        // the most a message scores that the model alone may not hold
 #define SPAM_WEEK_W        1024      // line-week sketch: 2 rows of 4-bit counters (1 KB)
 #define SPAM_WEEK_HALF_S   302400UL  // every counter is halved every 3.5 days, so a line fades over about a week
+// Slow repeats: one name posting one sentence (same words, same digits) again
+// and again over days, the link or notice an advert account keeps coming back
+// with. Counted like the line-week count, per name and line; a second sketch
+// counts everything the name sent, so a line is held against a name only when
+// it is a good part of all that name says. RAM only, 1.5 KB.
+#define SPAM_OWN_W         1024      // per name and line: 2 rows of 4-bit counters (1 KB)
+#define SPAM_SENT_W        256       // per name, every message: 2 rows of 8-bit counters (512 B)
+#define SPAM_SLOW_REP      5         // copies by this name in about a week that make the next one a slow repeat...
+#define SPAM_SLOW_SHARE    8         // ...when the line is one in this many, or more, of the name's messages...
+#ifndef SPAM_SLOW_SCORE
+  #define SPAM_SLOW_SCORE  50        // ...and the model scores it this or more
+#endif
+#ifndef SPAM_RAND_SCORE
+  #define SPAM_RAND_SCORE  50        // a lone new generated-looking name is spam on sight when the model scores it this or more
+#endif
+#ifndef SPAM_SLOW_DENSE
+  #define SPAM_SLOW_DENSE  5         // ...and it sent fewer copies than this in the body window: more is a schedule (a bot's banner) or a flood, which other rules judge
+#endif
+#define SPAM_RAND_ODD      2         // odd signs that make a lone name generated-looking, whatever its class changes
 #define SPAM_CONV_VERSION  2         // 2: copies seen since conviction ride in the top byte of "seconds left"
 #define SPAM_CONV_BYTES    (2 + SPAM_CONV_MAX * 8)   // version, 0, then {fp u32, seconds left u24, hits u8}
 #define SPAM_FLAGGED_S     1800      // how long a flagged sender's replies are held
@@ -148,6 +167,7 @@ class SpamScorer {
     bool fast;            // this message is itself a fast resend
     bool visitor;         // a new name in conversation: only a rule can hold it
     bool burst;           // score(): this name sent SPAM_SELF_BURST messages or more in SPAM_W_HUB_S before this one
+    bool slow;            // a slow repeat (SPAM_SLOW_REP, SPAM_SLOW_SHARE)
     int8_t vouch;         // this name's slot in vouch[], -1 = none
   };
   // Everything learned from traffic. On the heap, allocated on first use.
@@ -164,6 +184,8 @@ class SpamScorer {
     // Line-week sketch: how often a sentence (no mentions) was seen over about a
     // week, any name. Count-min, 2 rows of 4-bit saturating counters. RAM only.
     uint8_t week[2][SPAM_WEEK_W / 2];
+    uint8_t own[2][SPAM_OWN_W / 2];            // the same per name and line (words and digits): slow repeats
+    uint8_t sent[2][SPAM_SENT_W];              // messages per name over the same week
     BloomRing<2, SPAM_BLOOM_BITS / 8, SPAM_BLOOM_K> names;   // generations of sender-name hashes
     // Convicted lines: pushed by several names over time; any name posting one
     // later is marked. Days, not hours: kept across ring clears and saved by the
@@ -212,7 +234,7 @@ class SpamScorer {
   bool bloomTest(uint32_t h, uint32_t now_s);
   void bloomSet(uint32_t h);
   void weekClock(uint32_t now_s);     // halve the line-week sketch when due
-  uint8_t lineWeek(uint32_t w32);     // count so far, then add this copy
+  uint8_t lineWeek(uint32_t w32, uint8_t* rows = NULL);   // count so far, then add this copy (rows: the per-name sketch)
 
 public:
   SpamScorer();
@@ -304,8 +326,11 @@ public:
   // A random-looking name: one token of SPAM_RAND_MIN..SPAM_RAND_MAX printable
   // ASCII bytes, not all hex digits (default names are key prefixes), and either
   // no lowercase and only letters, digits and odd symbols, or letters and 2+
-  // digits changing class 3+ times.
-  static bool randomName(const char* s, size_t n, bool strict = false);
+  // digits changing class 3+ times. strict 1 (the on-sight rule): capitals alone
+  // are not enough. strict 2 (a lone new name, SPAM_RAND_SCORE): no lowercase,
+  // any ASCII or Latin-1 sign, and SPAM_RAND_ODD odd signs or a class change at
+  // every second character with no sign or several (one sign: a callsign's suffix).
+  static bool randomName(const char* s, size_t n, uint8_t strict = 0);
   // Look-alike folding (see SpamScorer.cpp): writes at most n bytes to out and returns how many.
   static size_t fold(const char* in, size_t n, char* out);
   // Convicted-line memory for saving: header then SPAM_CONV_MAX 8-byte records.

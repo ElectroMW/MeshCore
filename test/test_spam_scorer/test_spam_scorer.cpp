@@ -701,8 +701,9 @@ TEST(SpamScorer, StateFitsBudget) {
   // (1 KB) + the rules' second word map and letter skeleton (2 KB) + new,
   // fast, mention and visitor bits + name shapes (512 B) + two 4 KB Bloom
   // generations + line-week sketch (1 KB) + flagged senders (128 B) +
-  // convicted lines (1.2 KB) + vouched names
-  EXPECT_LE(SpamScorer::stateBytes(), 18600u);
+  // convicted lines (1.2 KB) + vouched names + the slow-repeat sketches
+  // (1 KB per name and line, 512 B per name)
+  EXPECT_LE(SpamScorer::stateBytes(), 20200u);
 }
 
 TEST(SpamScorer, MemoryIsHeldOnlyWhileSwitchedOn) {
@@ -1368,9 +1369,9 @@ TEST(SpamScorer, OnSightRuleNeedsAGeneratedLookingName) {
   const char* generated[] = { "QX7ZP2AB", "W3*KD9LMQ", "K7Q2M9XR4T", "4WY1OS07", "x7Kq2LmP9w" };
   for (const char* n : shouted) {
     EXPECT_TRUE(SpamScorer::randomName(n, strlen(n))) << n;
-    EXPECT_FALSE(SpamScorer::randomName(n, strlen(n), true)) << n;
+    EXPECT_FALSE(SpamScorer::randomName(n, strlen(n), 1)) << n;
   }
-  for (const char* n : generated) EXPECT_TRUE(SpamScorer::randomName(n, strlen(n), true)) << n;
+  for (const char* n : generated) EXPECT_TRUE(SpamScorer::randomName(n, strlen(n), 1)) << n;
   // Two shouted newcomers through one hub with near copies of a line: not spam on sight.
   SpamScorer s;
   scoreOf(s, 1000, "IGGYMONSTER", "anyone about on the hill this evening for a chat", 0x31);
@@ -1380,4 +1381,124 @@ TEST(SpamScorer, OnSightRuleNeedsAGeneratedLookingName) {
   scoreOf(g, 1000, "QX7ZP2AB", "anyone about on the hill this evening for a chat", 0x31);
   scoreOf(g, 1040, "K7Q2M9XR", "anyone about on the hill this evening for a natter", 0x31);
   EXPECT_TRUE(g.lastFloored());
+}
+
+// A model that says the same of every message: the built-in package with its
+// output weights zeroed and the output bias set. 0.5 scores 62, -5 scores 1.
+static void constantModel(SpamScorer& s, float bias) {
+  uint8_t pkg[sizeof(SPAM_TEST_PKG)];
+  memcpy(pkg, SPAM_TEST_PKG, sizeof(pkg));
+  memset(pkg + SPAM_PKG_HDR + 16 * SPAM_NUM_FEATURES + 4 * SPAM_NUM_FEATURES, 0, 16);   // W2Q
+  memcpy(pkg + sizeof(pkg) - 4, &bias, 4);                                                // B2
+  ASSERT_TRUE(s.useModelPackage(pkg, sizeof(pkg)));
+}
+
+static const char* NOTICE = "Grab the cracked keys for every radio at example dot invalid slash keys 1.3.6";
+
+TEST(SpamScorer, SlowRepeatIsHeldOnceTheModelDoubtsIt) {
+  // One account, one notice, every three hours for days: no burst, no other
+  // name, nothing the flood rules count. The sixth copy and later are held,
+  // and respelling the name with dots or signs does not start the count again.
+  SpamScorer s;
+  s.setMode(SPAM_MODE_DROP);
+  constantModel(s, 0.5f);
+  const char* names[] = { "Promo Tess", "Promo.Tess", "Promo, Tess!" };
+  for (int i = 0; i < 12; i++) {
+    const char* n = names[i / 4];
+    const uint8_t sc = s.score(1000 + i * 10800, 0x2A, 0x11, 4, 80, n, strlen(n), NOTICE, strlen(NOTICE));
+    EXPECT_EQ(s.lastFloored(), i >= SPAM_SLOW_REP) << i;
+    EXPECT_EQ(sc >= 90, i >= SPAM_SLOW_REP) << i;
+  }
+  // A changing sign in front of the notice is no way round it.
+  char marked[120];
+  snprintf(marked, sizeof(marked), "\xE2\x81\xB7%s", NOTICE);
+  s.score(1000 + 12 * 10800, 0x2A, 0x11, 4, 80, "Promo Tess", 10, marked, strlen(marked));
+  EXPECT_TRUE(s.lastFloored());
+  // The same traffic under a model that finds nothing wrong is never held.
+  SpamScorer calm;
+  calm.setMode(SPAM_MODE_DROP);
+  constantModel(calm, -5.0f);
+  for (int i = 0; i < 12; i++) {
+    calm.score(1000 + i * 10800, 0x2A, 0x11, 4, 80, "Promo Tess", 10, NOTICE, strlen(NOTICE));
+    EXPECT_FALSE(calm.lastFloored()) << i;
+  }
+}
+
+TEST(SpamScorer, SlowRepeatLeavesBotsAndTalkersAlone) {
+  char text[120];
+  // A bot's template with new numbers every time is a new line every time.
+  SpamScorer bot;
+  constantModel(bot, 0.5f);
+  for (int i = 0; i < 40; i++) {
+    snprintf(text, sizeof(text), "Seen in the valley after %d hops with a last hop SNR of %d dB", 3 + i % 17, 5 + i);
+    bot.score(1000 + i * 5400, 0x2A, 0x11, 4, 80, "Valley Node", 11, text, strlen(text));
+    EXPECT_FALSE(bot.lastFloored()) << i;
+  }
+  // A regular who says a lot: the notice is under one in SPAM_SLOW_SHARE of what they send.
+  SpamScorer chat;
+  constantModel(chat, 0.5f);
+  uint32_t t = 1000;
+  for (int i = 0; i < 12; i++) {
+    for (int k = 0; k < 10; k++, t += 900) {
+      snprintf(text, sizeof(text), "thought number %d about the antenna on the hill is %d", i * 10 + k, k * 7);
+      chat.score(t, 0x2A, 0x11, 4, 80, "Dave", 4, text, strlen(text));
+    }
+    chat.score(t, 0x2A, 0x11, 4, 80, "Dave", 4, NOTICE, strlen(NOTICE));
+    EXPECT_FALSE(chat.lastFloored()) << i;
+    t += 900;
+  }
+  // Answers to people (a mention) are never counted.
+  SpamScorer ans;
+  constantModel(ans, 0.5f);
+  for (int i = 0; i < 12; i++) {
+    snprintf(text, sizeof(text), "@[Caller %d] %s", i, NOTICE);
+    ans.score(1000 + i * 10800, 0x2A, 0x11, 4, 80, "Helper", 6, text, strlen(text));
+    EXPECT_FALSE(ans.lastFloored()) << i;
+  }
+}
+
+TEST(SpamScorer, SlowRepeatCountsFadeWithTheWeek) {
+  SpamScorer s;
+  constantModel(s, 0.5f);
+  for (int i = 0; i < 5; i++) s.score(1000 + i * 10800, 0x2A, 0x11, 4, 80, "Promo Tess", 10, NOTICE, strlen(NOTICE));
+  // Two halvings later (other traffic keeps the clock moving) the five copies count as one.
+  const char* other = "nothing much happening on the hill this evening";
+  for (int k = 1; k <= 2; k++) s.score(1000 + k * (SPAM_WEEK_HALF_S + 60), 0x2B, 0x11, 4, 60, "Alice", 5, other, strlen(other));
+  const uint32_t t = 1000 + 2 * (SPAM_WEEK_HALF_S + 60) + 600;
+  for (int i = 0; i < 4; i++) {
+    s.score(t + i * 10800, 0x2A, 0x11, 4, 80, "Promo Tess", 10, NOTICE, strlen(NOTICE));
+    EXPECT_FALSE(s.lastFloored()) << i;
+  }
+}
+
+TEST(SpamScorer, LoneGeneratedNameNeedsTheModelsDoubt) {
+  // Invented names in the shape of the single-use ones: capitals, digits and
+  // signs with no pattern. Callsigns with a suffix, device names with a
+  // serial, names with lowercase or emoji are a person's choice.
+  const char* generated[] = { "Q+7T/M42", "8X2)B6T(J", "3/\xC2\xA3H9D%V", "T*)RV$)+", "\xC2\xA3-,K5WQW", "4WY1OS07", "N:K%:TP#" };
+  const char* chosen[] = { "M0ABC-10", "2E0XYZ/P", "K4ZRW_PD", "MSN|RAK3400", "YO73-RC-NODE", "SW16_WADA", "GROCMOBILE#1", "IGGYMONSTER",
+                           "ROBBIE1977", "Esp32S3Wio", "M7XRW\xF0\x9F\x91\xBD", "BEA3661C", "Dave Hill" };
+  for (const char* n : generated) EXPECT_TRUE(SpamScorer::randomName(n, strlen(n), 2)) << n;
+  for (const char* n : chosen) EXPECT_FALSE(SpamScorer::randomName(n, strlen(n), 2)) << n;
+  const char* line = "this is here to stay so push him out or live with it";
+  // Doubted by the model: held on sight, from its first message.
+  SpamScorer s;
+  s.setMode(SPAM_MODE_DROP);
+  constantModel(s, 0.5f);
+  meetRegulars(s);
+  EXPECT_EQ(scoreOf(s, 50000, "Q+7T/M42", line), SPAM_CONV_FLOOR);
+  EXPECT_TRUE(s.lastFloored());
+  // ...but an answer to it is not held: one message is thin evidence.
+  const char* reply = "@[Q+7T/M42] give it a rest";
+  burstOf(s, 50010, "Bob M0ABC");
+  EXPECT_FALSE(s.mentionsFlagged(50100, reply, strlen(reply)));
+  // A callsign with a suffix arriving with the same doubtful score passes.
+  EXPECT_LT(scoreOf(s, 50200, "M0XYZ-10", "evening all first time on here from the hill"), 90);
+  EXPECT_FALSE(s.lastFloored());
+  // The same name under a model that finds nothing wrong passes too.
+  SpamScorer calm;
+  constantModel(calm, -5.0f);
+  meetRegulars(calm);
+  scoreOf(calm, 50000, "Q+7T/M42", line);
+  EXPECT_FALSE(calm.lastFloored());
 }

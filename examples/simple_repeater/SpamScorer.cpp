@@ -111,24 +111,29 @@ uint16_t SpamScorer::bodyHash(const char* text, size_t len) {
   return (uint16_t)((h >> 16) ^ h);
 }
 
-bool SpamScorer::randomName(const char* s, size_t n, bool strict) {
+bool SpamScorer::randomName(const char* s, size_t n, uint8_t strict) {
   if (n < SPAM_RAND_MIN || n > SPAM_RAND_MAX) return false;
-  size_t low = 0, dig = 0, odd = 0, hexd = 0, trans = 0;
+  size_t low = 0, dig = 0, odd = 0, sym = 0, hexd = 0, trans = 0;
   int prev = -1;
   for (size_t i = 0; i < n; i++) {
     const uint8_t b = (uint8_t)s[i];
-    if (b <= 0x20 || b >= 0x7F) return false;
+    if (b <= 0x20 || (b >= 0x7F && (strict < 2 || b >= 0xC4))) return false;   // a lone name may hold Latin-1 signs, nothing wider
     const bool d = isDigit(b);
     const int c = isLetter(b) ? 0 : d ? 1 : 2;
-    if (c == 2 && !oddSymbol(b)) return false;   // '-', '_', '.' and the like: a chosen name
+    if (c == 2 && strict < 2 && !oddSymbol(b)) return false;   // '-', '_', '.' and the like: a chosen name
     if (prev >= 0 && c != prev) trans++;
     prev = c;
     low += b >= 'a' && b <= 'z';
     dig += d;
-    odd += c == 2;
+    sym += c == 2;
+    odd += c == 2 && (b >= 0xC0 || oddSymbol(b));
     hexd += d || ((b & 0xDF) >= 'A' && (b & 0xDF) <= 'F');
   }
   if (hexd == n) return false;
+  // A lone new name: SPAM_RAND_ODD odd signs, or a class change at every second
+  // character. A model name with a serial changes less often, and a callsign
+  // with a suffix has exactly one sign (M0ABC-10), which is never enough.
+  if (strict > 1) return !low && (odd >= SPAM_RAND_ODD || (2 * trans >= n && sym != 1));
   // strict (the spam-on-sight rule): capitals alone are a callsign or a shouted
   // name (IGGYMONSTER, ROBBIE1977), not a generated one
   if (low == 0) return !strict || odd > 0 || (dig > 0 && trans >= 2);
@@ -360,15 +365,19 @@ void SpamScorer::weekClock(uint32_t now_s) {
   if (now_s >= st->week_at) {   // halve every counter: both nibbles of each byte
     for (int r = 0; r < 2; r++)
       for (int i = 0; i < SPAM_WEEK_W / 2; i++) st->week[r][i] = (uint8_t)((st->week[r][i] >> 1) & 0x77);
+    for (size_t i = 0; i < sizeof(st->own); i++) st->own[0][i] = (uint8_t)((st->own[0][i] >> 1) & 0x77);
+    for (size_t i = 0; i < sizeof(st->sent); i++) st->sent[0][i] >>= 1;
     st->week_at = now_s + SPAM_WEEK_HALF_S;
   }
 }
 
-uint8_t SpamScorer::lineWeek(uint32_t w32) {
+static_assert(SPAM_OWN_W == SPAM_WEEK_W, "lineWeek() indexes both sketches alike");
+uint8_t SpamScorer::lineWeek(uint32_t w32, uint8_t* rows) {
+  if (!rows) rows = st->week[0];
   const uint32_t ix[2] = { w32 % SPAM_WEEK_W, (uint32_t)(((uint64_t)w32 * 0x9E3779B1u) >> 12) % SPAM_WEEK_W };
   uint8_t c = 15;
   for (int r = 0; r < 2; r++) {
-    uint8_t& b = st->week[r][ix[r] >> 1];
+    uint8_t& b = rows[r * (SPAM_WEEK_W / 2) + (ix[r] >> 1)];
     const int sh = (ix[r] & 1) * 4;
     const uint8_t v = (uint8_t)((b >> sh) & 0x0F);
     if (v < c) c = v;
@@ -673,6 +682,25 @@ void SpamScorer::observe(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint8
 
   weekClock(now_s);
   const uint8_t line_week = sentence && !mention ? lineWeek(w32) : 0;
+  // Slow repeats. The name is its letters only, so a name respelt with dots or
+  // signs keeps its counts; the line is its words and its digits, so a bot's
+  // template (new numbers every time) never adds up. A name in a burst adds
+  // nothing: the flood rules have it, and it cannot fill the sketch.
+  uint32_t who = 0x811C9DC5u, dg = 0;
+  for (size_t i = 0; i < sender_len; i++)
+    if (isLetter((uint8_t)sender[i])) who = (who ^ ((uint8_t)sender[i] | 0x20)) * 0x01000193u;
+  for (size_t i = 0; i < text_len; i++)
+    if (isDigit((uint8_t)text[i])) dg = dg * 31 + (uint8_t)text[i];
+  uint8_t sent = 255;
+  for (int r = 0; r < 2; r++) {
+    uint8_t& c = st->sent[r][(r ? who >> 16 : who) % SPAM_SENT_W];
+    if (c < sent) sent = c;
+    if (c < 255) c++;
+  }
+  if (sentence && !mention && name1h < SPAM_LEARN_RATE) {
+    const uint8_t own = lineWeek(who ^ w32 ^ (dg * 0x9E3779B1u), st->own[0]);
+    rl.slow = own >= SPAM_SLOW_REP && SPAM_SLOW_SHARE * own >= sent;
+  }
 
   // Fast resend: this name sent this sentence again within SPAM_FAST_S. Short
   // text (tests, bot commands) never counts; replies do, so an @[name] prefix is
@@ -787,7 +815,12 @@ uint8_t SpamScorer::score(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint
   const bool conv = x[20] > 0.5f && (is_new || self_rep);
   // x[26] is above 0 only for a new random-looking name: the second one via a
   // hub in the hour, or one posting a near copy of another new name's sentence.
-  const bool rand = (atLeast(x[26], SPAM_HUB_RAND_FLOOR) || (x[26] > 0.0f && x[29] > 0.0f)) && randomName(sender, sender_len, true);
+  // ...or, when the model too finds the message doubtful, a lone new name that
+  // looks generated (strict 2). Replies to that one are not held: one message
+  // is thin evidence against whoever answers it.
+  const bool alone = is_new && s >= SPAM_RAND_SCORE && randomName(sender, sender_len, 2);
+  const bool rand1 = (atLeast(x[26], SPAM_HUB_RAND_FLOOR) || (x[26] > 0.0f && x[29] > 0.0f)) && randomName(sender, sender_len, 1);
+  const bool rand = rand1 || alone;
   // Campaigns: a line that new names are posting, or that several names keep
   // posting. A roll call or a relayed emergency is neither: its names are
   // mostly established and post it once.
@@ -799,7 +832,7 @@ uint8_t SpamScorer::score(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint
   if (!floored) {
     // One name repeating itself. A first poster that established names relayed
     // is let off this and the model, SPAM_VOUCH_MSGS times.
-    const bool repeat = fast || (atLeast(x[19], SPAM_SELF_FLOOR) && x[24] > 0.0f && burst);
+    const bool repeat = fast || (atLeast(x[19], SPAM_SELF_FLOOR) && x[24] > 0.0f && burst) || (r.slow && s >= SPAM_SLOW_SCORE && !atLeast(x[19], SPAM_SLOW_DENSE));
     Vouch* v = r.vouch >= 0 && st->vouch[r.vouch].left ? &st->vouch[r.vouch] : NULL;
     // The model alone does not hold a visitor; nor a name the repeater knows
     // repeating a line nobody else sends, unless it is in a burst and past
@@ -818,7 +851,7 @@ uint8_t SpamScorer::score(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint
   scored++;
   if (flags(s)) {
     flagged++;
-    if (sender_len && is_new && floored) {   // hold replies to a new sender a rule flagged, for a while (a
+    if (sender_len && is_new && floored && (rand1 || !alone)) {   // hold replies to a new sender a rule flagged, for a while (a
                                              // familiar name can be borrowed to get replies to it held, and
                                              // the model's own call is not sure enough to silence an answer)
       st->recent[st->recent_next].name = fnv1a32((const uint8_t*)sender, sender_len);
