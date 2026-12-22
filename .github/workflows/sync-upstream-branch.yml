@@ -74,10 +74,6 @@ jobs:
             e22p-support|feature/add-default-region-scope-support|out-of-hours-window-updated|feature/ease-login-stall|remote-cli-probe|repeater-admin-recovery)
               merge_source ElectroMW/MeshCore refs/heads/dev
               ;;
-            bbn-brew)
-              merge_source meshcore-dev/MeshCore latest-repeater
-              merge_source dale-ruane/MeshCore refs/heads/spam9b-full-build
-              ;;
             spam9b-full-build|spam-integration)
               mirror_source
               ;;
@@ -95,6 +91,7 @@ jobs:
               ;;
             bbn-brew-dev)
               merge_source ElectroMW/MeshCore refs/heads/bbn-brew
+              merge_source meshcore-dev/MeshCore latest-repeater
               merge_source ElectroMW/MeshCore refs/heads/spam-integration
               merge_source ElectroMW/MeshCore refs/heads/integrate-noc-bbn-brew
               ;;
