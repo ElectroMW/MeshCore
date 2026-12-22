@@ -1,0 +1,109 @@
+name: Sync upstream branch
+
+on:
+  workflow_call:
+    inputs:
+      branch:
+        type: string
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    if: github.repository == 'ElectroMW/MeshCore'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.branch }}
+          fetch-depth: 0
+
+      - name: Merge the configured upstream source
+        shell: bash
+        env:
+          TARGET_BRANCH: ${{ inputs.branch }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          merge_source() {
+            local repo=$1 source_ref=$2 upstream
+            local url="https://github.com/$repo.git"
+            if [[ "$source_ref" == latest-repeater ]]; then
+              source_ref=$(git ls-remote --exit-code --tags --refs "$url" 'refs/tags/repeater-v*' |
+                awk '$2 ~ /^refs\/tags\/repeater-v[0-9]+\.[0-9]+\.[0-9]+$/ { print $2 }' |
+                sort -V | tail -n 1)
+              if [[ -z "$source_ref" ]]; then
+                echo "::error::No stable repeater tag found in $repo."
+                return 1
+              fi
+            fi
+
+            git fetch --no-tags "$url" "$source_ref"
+            upstream=$(git rev-parse 'FETCH_HEAD^{commit}')
+            if git merge-base --is-ancestor "$upstream" HEAD; then
+              echo "$TARGET_BRANCH already contains $repo:${source_ref#refs/*/} ($upstream)."
+              return 0
+            fi
+
+            if ! git merge --no-edit -m "Merge $repo:${source_ref#refs/*/}" "$upstream"; then
+              git diff --name-only --diff-filter=U
+              if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+                git merge --abort
+              fi
+              echo "::error::Could not merge $repo:$source_ref ($upstream) into $TARGET_BRANCH."
+              return 1
+            fi
+          }
+
+          mirror_source() {
+            local ref="refs/heads/$TARGET_BRANCH"
+            git fetch --no-tags https://github.com/dale-ruane/MeshCore.git "$ref"
+            git merge --ff-only FETCH_HEAD
+          }
+
+          original_head=$(git rev-parse HEAD)
+          case "$TARGET_BRANCH" in
+            main)
+              merge_source meshcore-dev/MeshCore refs/heads/main
+              ;;
+            dev)
+              merge_source meshcore-dev/MeshCore refs/heads/dev
+              ;;
+            e22p-support|feature/add-default-region-scope-support|out-of-hours-window-updated|feature/ease-login-stall|remote-cli-probe|repeater-admin-recovery)
+              merge_source ElectroMW/MeshCore refs/heads/dev
+              ;;
+            bbn-brew)
+              merge_source meshcore-dev/MeshCore latest-repeater
+              merge_source dale-ruane/MeshCore refs/heads/spam9b-full-build
+              ;;
+            spam9b-full-build|spam-integration)
+              mirror_source
+              ;;
+            repeater-filter-forwarding-whitelist)
+              merge_source jhuebert/MeshCore refs/heads/repeater-filter
+              ;;
+            repeater-filter-noc-schema-01)
+              merge_source ElectroMW/MeshCore refs/heads/repeater-filter-forwarding-whitelist
+              ;;
+            repeater-filter-noc-schema-02)
+              merge_source ElectroMW/MeshCore refs/heads/repeater-filter-noc-schema-01
+              ;;
+            integrate-noc-bbn-brew)
+              merge_source ElectroMW/MeshCore refs/heads/bbn-brew
+              ;;
+            bbn-brew-dev)
+              merge_source ElectroMW/MeshCore refs/heads/bbn-brew
+              merge_source ElectroMW/MeshCore refs/heads/spam-integration
+              merge_source ElectroMW/MeshCore refs/heads/integrate-noc-bbn-brew
+              ;;
+            *)
+              echo "::error::No sync policy for $TARGET_BRANCH."
+              exit 1
+              ;;
+          esac
+
+          if [[ "$(git rev-parse HEAD)" != "$original_head" ]]; then
+            git push origin "HEAD:refs/heads/$TARGET_BRANCH"
+          fi
