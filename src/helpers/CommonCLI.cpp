@@ -209,6 +209,16 @@ void CommonCLI::savePrefs() {
   _prefs->clearDirty();
 }
 
+void CommonCLI::savePosition() {
+  _prefs->getGpsPrefs()->applyGuardReference(*_sensors);
+  const bool window_changed = _prefs->out_of_hours.setFromPosition(_prefs->node_lat, _prefs->node_lon);
+  savePrefs();
+  if (window_changed) {
+    _callbacks->updateAdvertTimer();
+    _callbacks->updateFloodAdvertTimer();
+  }
+}
+
 uint8_t CommonCLI::buildAdvertData(uint8_t node_type, uint8_t* app_data) {
   if (_prefs->advert_loc_policy == ADVERT_LOC_NONE) {
     AdvertDataBuilder builder(node_type, _prefs->node_name);
@@ -407,8 +417,7 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
     } else if (memcmp(command, "gps setloc", 10) == 0) {
       _prefs->node_lat = _sensors->node_lat;
       _prefs->node_lon = _sensors->node_lon;
-      _prefs->getGpsPrefs()->applyGuardReference(*_sensors);
-      savePrefs();
+      savePosition();
       strcpy(reply, "OK");
     } else if (memcmp(command, "gps advert", 10) == 0) {
       if (strlen(command) == 10) {
@@ -607,13 +616,11 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* rep
     strcpy(reply, _prefs->disable_fwd ? "OK - repeat is now OFF" : "OK - repeat is now ON");
   } else if (memcmp(config, "lat ", 4) == 0) {
     _prefs->node_lat = atof(&config[4]);
-    _prefs->getGpsPrefs()->applyGuardReference(*_sensors);
-    savePrefs();
+    savePosition();
     strcpy(reply, "OK");
   } else if (memcmp(config, "lon ", 4) == 0) {
     _prefs->node_lon = atof(&config[4]);
-    _prefs->getGpsPrefs()->applyGuardReference(*_sensors);
-    savePrefs();
+    savePosition();
     strcpy(reply, "OK");
   } else if (memcmp(config, "flood.max.unscoped ", 19) == 0) {
     uint8_t m = atoi(&config[19]);
