@@ -45,6 +45,12 @@ with local opt-in, one channel tag. An E3 rule selects flooded packet types
 and can also set hop limits or a throttle. E3 advert rules can use a verified
 origin key or independent throttle budgets for verified advert origins.
 Rules for requests and transit direct messages use aggregate throttles.
+Both E0 and E3 accept `0B <length> <prefix>` to match the first relay in a
+flood path. Use one to three bytes in on-air order. A path must have at least
+one entry and its hash width must cover the full prefix. E0 still needs a
+channel selector and E3 still needs a payload-type mask. Older receivers
+reject a part if a target block that matches them contains this tag. Put
+these rules in separate parts when publishing to a mixed fleet.
 See the [schema reference](https://github.com/ElectroMW/meshcore-noc-protocol/blob/main/docs/filter-schemas-v1.md)
 for the exact records.
 
