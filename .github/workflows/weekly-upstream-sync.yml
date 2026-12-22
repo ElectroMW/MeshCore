@@ -25,7 +25,6 @@ jobs:
           - e22p-support
           - feature/add-default-region-scope-support
           - out-of-hours-window-updated
-          - bbn-brew
     steps:
       - uses: actions/checkout@v6
         with:
@@ -42,16 +41,6 @@ jobs:
           merge_source() {
             local repo=$1 source_ref=$2 upstream
             local url="https://github.com/$repo.git"
-            if [[ "$source_ref" == latest-repeater ]]; then
-              source_ref=$(git ls-remote --exit-code --tags --refs "$url" 'refs/tags/repeater-v*' |
-                awk '$2 ~ /^refs\/tags\/repeater-v[0-9]+\.[0-9]+\.[0-9]+$/ { print $2 }' |
-                sort -V | tail -n 1)
-              if [[ -z "$source_ref" ]]; then
-                echo "::error::No stable repeater tag found in $repo."
-                return 1
-              fi
-            fi
-
             git fetch --no-tags "$url" "$source_ref"
             upstream=$(git rev-parse 'FETCH_HEAD^{commit}')
             if git merge-base --is-ancestor "$upstream" HEAD; then
@@ -76,10 +65,6 @@ jobs:
               ;;
             dev|e22p-support|feature/add-default-region-scope-support|out-of-hours-window-updated)
               merge_source meshcore-dev/MeshCore refs/heads/dev
-              ;;
-            bbn-brew)
-              merge_source meshcore-dev/MeshCore latest-repeater
-              merge_source dale-ruane/MeshCore refs/heads/spam9b-full-build
               ;;
             *)
               echo "::error::No sync policy for $TARGET_BRANCH."
