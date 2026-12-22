@@ -66,11 +66,30 @@ FilterRules::FilterRules() : spam_drops(0), spam_reply_held(0), spam_last_head(0
   resetToDefaults();
 }
 
+// Older firmware saved the 8 KB name memory and the lines file through a
+// scratch copy plus a backup: up to three copies, which fill the 28 KB nRF52
+// filesystem so that nothing else (prefs, filter edits) can be written. Seen
+// on a bench XIAO: prefs edits were not saved while the CLI said OK. The
+// memory is loaded by now, so drop the extra copies at boot and give the space
+// back. The single copy left is rewritten by the next scheduled save.
+void FilterRules::freeSpamCopies(FILESYSTEM* fs) {
+  static const char* const files[] = { SPAM_NAMES_FILE, SPAM_LINES_FILE };
+  static const char* const suffixes[] = { PERSIST_TMP_SUFFIX, PERSIST_BAK_SUFFIX };
+  char path[64];
+  for (const char* f : files) {
+    for (const char* sfx : suffixes) {
+      persistPath(path, sizeof(path), f, sfx);
+      if (path[0] && fs->exists(path)) fs->remove(path);
+    }
+  }
+}
+
 void FilterRules::begin(FILESYSTEM* fs) {
   bool fresh = !fs->exists(FILTER_CFG_FILE);
   load(fs);
   loadSpam(fs);
   loadSpamState(fs);
+  freeSpamCopies(fs);
   loadFlow(fs);
   loadFlowState(fs);
 

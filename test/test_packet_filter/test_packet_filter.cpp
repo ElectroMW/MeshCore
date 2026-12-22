@@ -3066,6 +3066,21 @@ TEST_F(FilterTest, FailingSavesBackOffInsteadOfHammeringTheFlash) {
   EXPECT_TRUE(fs.exists(CFG_FILE));
 }
 
+TEST_F(FilterTest, BootFreesSpamScratchAndBackupCopies) {
+  // Older firmware left up to three copies of the 8 KB name memory, filling the
+  // nRF52 filesystem so prefs and filter edits could no longer be written.
+  NativeFS disk;
+  const char* extra[] = { "/spam_names.tmp", "/spam_names.bak", "/spam_lines.tmp", "/spam_lines.bak" };
+  for (const char* f : extra) disk.files[f] = std::vector<uint8_t>(64, 0xAB);
+  disk.files["/spam_names"] = std::vector<uint8_t>(64, 0xCD);
+  disk.files["/other.bak"] = std::vector<uint8_t>(8, 0x11);
+  FilterRules fresh;
+  fresh.begin(&disk);
+  for (const char* f : extra) EXPECT_FALSE(disk.exists(f)) << f;
+  EXPECT_TRUE(disk.exists("/spam_names"));   // the single copy stays
+  EXPECT_TRUE(disk.exists("/other.bak"));    // other configs' backups are not touched
+}
+
 TEST_F(FilterTest, RetryDelaySurvivesAMillisWrap) {
   // stamp an edit just before the 32-bit wrap, then let the delay elapse across
   // it: the retry must still become due exactly once the delay has passed, and
