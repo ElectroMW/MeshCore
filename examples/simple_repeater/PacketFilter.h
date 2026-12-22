@@ -269,9 +269,30 @@ public:
   }
 };
 
+constexpr uint8_t FILTER_FORWARDING_KEYS = 5;
+
+class FilterRuleOverlay {
+public:
+  virtual int ruleCount(uint64_t now) = 0;
+  virtual FilterRule* ruleAt(int index) = 0;
+  virtual void applySpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const = 0;
+  virtual void clearSpamPolicy() = 0;
+  virtual bool matchesChannel(int index, const mesh::GroupChannel& channel) = 0;
+  virtual bool matchesVerifiedOrigin(int index, const uint8_t* advertKey) const = 0;
+  virtual bool admitsAdvert(int index, const uint8_t* advertKey, uint64_t now) = 0;
+
+protected:
+  ~FilterRuleOverlay() = default;
+};
+
 class FilterRules {
   FilterRule rules[FILTER_MAX_RULES];
   int num_rules;
+  FilterRuleOverlay* rule_overlay = nullptr;
+  bool spam_feed = false;
+  LazySave forwarding_save;
+  void loadForwarding(FILESYSTEM* fs);
+  void saveForwarding(FILESYSTEM* fs);
   FilterChannel channels[FILTER_MAX_CHANNELS];
   int num_channels;
   AdvertRateLimiter limiter;   // per-node advert repeat window
@@ -323,6 +344,15 @@ class FilterRules {
   bool (*fits_fn)(void* ctx, const char* file, uint32_t bytes) = nullptr;
   void* fits_ctx = nullptr;
 
+  uint8_t forwarding_keys[FILTER_FORWARDING_KEYS][PUB_KEY_SIZE];
+  uint8_t forwarding_key_count;
+  uint64_t forward_pause_until_ms;
+  const mesh::Packet* verified_forwarding_packet;
+  const mesh::Packet* verified_advert_packet;
+  const mesh::Packet* verified_management_packet;
+  bool noc_channel_hash_enabled = false;
+  bool overlayCanMatch(int index, const mesh::Packet* packet) const;
+
 public:
   FilterRules();
 
@@ -359,6 +389,33 @@ public:
   bool isEnabled() const { return enabled; }
   void setEnabled(bool on);
 
+  // A pause controls transit only. An exception still goes through the
+  // usual route, battery and filter checks.
+  bool setForwardingPaused(bool on, uint32_t now_millis);
+  uint32_t forwardingPauseSeconds(uint32_t now_millis);
+  bool allowsForwardingDuringPause(const mesh::Packet* packet, uint32_t now_millis);
+  // Call only after authenticating the packet to this exact public key.
+  void recordAuthenticatedForwardingSource(const mesh::Packet* packet, const uint8_t* public_key);
+  // Call only for a separately verified, locally trusted management packet.
+  void allowAuthenticatedManagementForward(const mesh::Packet* packet) { verified_management_packet = packet; }
+  bool nocChannelHashEnabled() const { return noc_channel_hash_enabled; }
+  void setNocChannelHashEnabled(bool on) { noc_channel_hash_enabled = on; }
+  void setRuleOverlay(FilterRuleOverlay& overlay) { rule_overlay = &overlay; }
+  void clearAuthenticatedForwardingSource() {
+    verified_forwarding_packet = nullptr;
+    verified_advert_packet = nullptr;
+    verified_management_packet = nullptr;
+  }
+  uint8_t forwardingKeyCount() const { return forwarding_key_count; }
+  const uint8_t* forwardingKey(uint8_t index) const {
+    return index < forwarding_key_count ? forwarding_keys[index] : nullptr;
+  }
+  bool addForwardingKey(const uint8_t* public_key);
+  bool removeForwardingKey(const uint8_t* public_key);
+
+  bool spamFeedEnabled() const { return spam_feed; }
+  void setSpamFeed(bool on);
+  void effectiveSpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const;
   // rule management
   int getNumRules() const { return num_rules; }
   FilterRule* getRule(int idx) { return &rules[idx]; }
@@ -491,6 +548,8 @@ public:
 private:
   // state of a fresh node, and the baseline load() resets to before reading
   void resetToDefaults();
+  bool appendForwardingKey(const uint8_t* key);
+  uint8_t findForwardingKey(const uint8_t* key) const;
   // Airtime telemetry, both RAM-only. `billEvaluated` counts a packet that was
   // looked at exactly once per packet — checkPacket() bills every packet it
   // scans, except one checkContent() already dropped and billed there.

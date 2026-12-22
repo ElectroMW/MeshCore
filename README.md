@@ -316,3 +316,11 @@ Flash as you would stock firmware, then follow
 [MQTT_OBSERVER.md](./MQTT_OBSERVER.md) if you flashed an observer build, or
 [ONLINE_OTA.md](./ONLINE_OTA.md) to update one over WiFi.
 Observer builds ship in the same releases as the plain repeater firmware.
+
+
+## NOC policy feed
+
+BBN Brew can apply signed, temporary NOC filter and Spam9b settings from trusted
+publishers. It can also pause forwarding and allow verified adverts from selected
+keys. Fresh trusted NOC updates can pass the pause while normal routing still
+applies. See the [NOC guide](docs/noc_receiver.md) for setup and packet behavior.

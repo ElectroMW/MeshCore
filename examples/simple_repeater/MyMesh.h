@@ -41,6 +41,10 @@
 #include <helpers/RoutingPolicy.h>
 #include "RateLimiter.h"
 #include "PacketFilter.h"
+#include "NocRepeater.h"
+#if WITH_NOC_RECEIVER
+#include "NocFilterSchema.h"
+#endif
 #include "ModelSync.h"
 #include "BatteryGate.h"
 #include "ResetGuard.h"
@@ -137,6 +141,10 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   uint32_t last_read_time;
   RateLimiter discover_limiter, anon_limiter;
   FilterRules filter;
+#if WITH_NOC_RECEIVER
+  NocRepeater _noc;
+  NocFilterSchema _nocFilters{filter};
+#endif
   BatteryGate battGate;
   ResetLog resetLog;   // abnormal-reset counters, `resets` CLI
   ModelSync msync;             // spam model updates over LoRa (owner-signed, from trusted repeaters)
@@ -311,6 +319,13 @@ public:
   MyMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::MillisecondClock& ms, mesh::RNG& rng, mesh::RTCClock& rtc, mesh::MeshTables& tables);
 
   void begin(FILESYSTEM* fs);
+#if WITH_NOC_RECEIVER
+  bool handleNocSerialCommand(const char* cmd, char* reply) {
+    if (!_noc.handleSerialCommand(cmd, reply)) return false;
+    filter.setNocChannelHashEnabled(_noc.channelHashEnabled());
+    return true;
+  }
+#endif
   void sendNodeDiscoverReq();
   const char* getFirmwareVer() override { return FIRMWARE_VERSION; }
   const char* getBuildDate() override { return FIRMWARE_BUILD_DATE; }
