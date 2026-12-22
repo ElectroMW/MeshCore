@@ -5,6 +5,7 @@
 // only ever see ordinary request/response traffic.
 
 #include "OtaUpdate.h"
+#include "ResetGuard.h"   // resetGuardFeed(): whole-image passes hold the loop
 
 #include <Arduino.h>
 #include <stdlib.h>
@@ -422,8 +423,8 @@ static bool rawQspiWait(uint32_t timeout_ms) {
 }
 
 static bool rawQspiWaitReady() {
-  const uint32_t timeout = millis() + 5000;
-  while (millis() < timeout) {
+  const uint32_t start = millis();
+  while ((uint32_t)(millis() - start) < 5000) {   // elapsed time: safe across the millis() wrap
     const uint32_t status = NRF_QSPI->STATUS;
     if ((status & 0x08) == 0x08 && (status & 0x01000000) == 0) return true;
     delay(1);
@@ -631,13 +632,16 @@ public:
 // OP_END verification (staged) and hashRunningImage() (running).
 static bool hashSlot(OtaSlotIo* io, bool staged, uint32_t start, uint32_t size, uint8_t out[32]) {
   SHA256 sha;
-  uint8_t buf[1024];
+  // static: 1 KB on the 4 KB loop stack left too little under the callers.
+  // Single-threaded, and nothing here re-enters hashSlot().
+  static uint8_t buf[1024];
   uint32_t off = start;
   const uint32_t end = start + size;
   while (off < end) {
     size_t n = end - off < sizeof(buf) ? end - off : sizeof(buf);
     if (staged ? !io->readStaged(off, buf, n) : !io->readSource(off, buf, n)) return false;
     sha.update(buf, n);
+    resetGuardFeed();
     off += n;
   }
   sha.finalize(out, 32);
@@ -1131,6 +1135,7 @@ size_t OtaUpdate::buildFindReport(const uint8_t* body, uint16_t body_len, uint8_
         if (!slotRead(_io, false, nextRead, ahead, want)) {
           refilled = false; break;
         }
+        resetGuardFeed();
         aheadLen = want;
         aheadPos = 0;
         nextRead += want;

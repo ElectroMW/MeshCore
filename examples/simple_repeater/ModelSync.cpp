@@ -2,9 +2,21 @@
 #include "ModelSync.h"
 #include <stdio.h>
 #include <string.h>
+extern "C" {
+#include <sha512.h>   // lib/ed25519: already linked for the signatures
+}
 
 static void put32(uint8_t* p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 static uint32_t get32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+
+static_assert(MS_BEACON_LEN <= 184, "a beacon must fit one packet payload (MAX_PACKET_PAYLOAD)");
+
+// What the beacon carries for one chunk, and what an arriving chunk must match.
+static void chunkHash(const uint8_t* d, size_t n, uint8_t out[MS_HASH]) {
+  uint8_t h[64];
+  sha512(d, n, h);
+  memcpy(out, h, MS_HASH);
+}
 
 uint32_t ModelSync::fnv1a32(const uint8_t* d, size_t n) {
   uint32_t h = 0x811C9DC5u;
@@ -13,8 +25,8 @@ uint32_t ModelSync::fnv1a32(const uint8_t* d, size_t n) {
 }
 
 ModelSync::ModelSync() : io_set(false), pkg_len(0), pkg_id(0), offer_set(false), have_mask(0), stage_ready(false), next_get(0),
-                         get_backoff(MS_GET_BACKOFF_S), next_beacon(0), last_serve(0), beacon_set(false),
-                         serve_set(false), enabled(true), owner_set(false), n_trust(0), blocked_upto(0),
+                         get_backoff(MS_GET_BACKOFF_S), last_get(0), get_set(false), next_beacon(0), last_serve(0),
+                         beacon_set(false), serve_set(false), serve_want(0), enabled(true), owner_set(false), n_trust(0), blocked_upto(0),
                          active_version(0), beacons_sent(0), beacons_heard(0), untrusted(0), installs(0),
                          refused(0), served(0), gets_sent(0), last_result(MS_OK) {
   memset(&io, 0, sizeof(io));
@@ -60,6 +72,7 @@ void ModelSync::setOwner(const uint8_t pub[MS_KEY]) {
 }
 
 ModelSyncResult ModelSync::check(const uint8_t* sp, size_t len) const {
+  if (len >= MS_SIG + 3 && sp[0] == 'S' && sp[1] == 'M' && sp[2] != SPAM_PKG_FMT) return MS_ERR_FORMAT;
   if (len != MS_PKG_MAX || len < MS_SIG) return MS_ERR_SIZE;
   if (!owner_set) return MS_ERR_NO_OWNER;
   const size_t body = len - MS_SIG;
@@ -67,6 +80,7 @@ ModelSyncResult ModelSync::check(const uint8_t* sp, size_t len) const {
     return (body >= 5 && sp[0] == 'S' && sp[1] == 'M' && sp[4] != SpamScorer::featureSet()) ? MS_ERR_FEATSET : MS_ERR_SIZE;
   }
   if (!io_set || !io.verify(sp + body, owner, sp, body)) return MS_ERR_SIGNATURE;
+  if (!SpamScorer::packageValues(sp, body)) return MS_ERR_VALUES;   // never reaches the scorer or the flash
   return MS_OK;
 }
 
@@ -95,9 +109,12 @@ ModelSyncResult ModelSync::offer(const uint8_t* sp, size_t len, uint32_t now_s, 
 }
 
 bool ModelSync::rollback(const uint8_t* prev, size_t len, uint32_t builtin_version) {
+  // The previous package is the one in use after a first rollback: a second
+  // rollback must not install it again, it goes on to the built-in model.
+  const bool same = prev && len >= SPAM_PKG_HDR && SpamScorer::packageVersion(prev) == active_version;
   if (active_version > blocked_upto) blocked_upto = active_version;   // the current model never comes back
   offer_set = false;
-  if (prev && check(prev, len) == MS_OK && SpamScorer::packageVersion(prev) < blocked_upto
+  if (prev && !same && check(prev, len) == MS_OK && SpamScorer::packageVersion(prev) < blocked_upto
       && SpamScorer::packageVersion(prev) > builtin_version && io.install(io.ctx, prev, len)) {
     memcpy(pkg, prev, len);
     pkg_len = (uint16_t)len;
@@ -149,7 +166,9 @@ void ModelSync::onBeacon(uint32_t now_s, const uint8_t* p, size_t len) {
     offer_version = v;
     offer_id = id;
     offer_len = plen;
+    memcpy(offer_hash, p + MS_BEACON_HASHES, sizeof(offer_hash));
     have_mask = 0;
+    get_set = false;
     get_backoff = MS_GET_BACKOFF_S;
     next_get = now_s + io.rand(io.ctx, 5, 60);   // neighbours hearing one beacon do not all ask at once
   }
@@ -161,11 +180,21 @@ void ModelSync::onGet(uint32_t now_s, const uint8_t* p, size_t len) {
   if (len != MS_GET_LEN || pkg_len == 0) return;
   if (memcmp(p + 8, io.self_pub, 4) != 0) return;                 // asking someone else
   if (get32(p + 4) != active_version) return;
-  if (serve_set && now_s - last_serve < MS_SERVE_GAP_S) return;   // chunks just went out: one burst a minute
+  serve_want |= p[12] ? p[12] : 0xFF;
+  serve(now_s);
+}
+
+// One burst a minute, with every chunk asked for since the last one: a GET
+// that arrives just after someone else's is answered in the next burst, not
+// dropped, so repeated GETs from one sender cannot keep another from the model.
+void ModelSync::serve(uint32_t now_s) {
+  if (!serve_want || pkg_len == 0) return;
+  if (serve_set && now_s - last_serve < MS_SERVE_GAP_S) return;
   last_serve = now_s;
   serve_set = true;
   const uint8_t n = chunksFor(pkg_len);
-  const uint8_t want = p[12] ? p[12] : (uint8_t)((1u << n) - 1);
+  const uint8_t want = serve_want;
+  serve_want = 0;
   uint8_t buf[MS_CHUNK_HDR + MS_CHUNK_DATA];
   uint32_t delay = 0;
   for (uint8_t i = 0; i < n; i++) {
@@ -185,16 +214,19 @@ void ModelSync::onGet(uint32_t now_s, const uint8_t* p, size_t len) {
 
 void ModelSync::onChunk(uint32_t now_s, const uint8_t* p, size_t len) {
   if (!offer_set || stage_ready || len < MS_CHUNK_HDR) return;
+  if (!get_set || now_s - last_get > MS_FETCH_S) return;   // not asked for: nothing sent earlier can sit in the stage
   if (get32(p + 4) != offer_version || get32(p + 8) != offer_id) return;
   const uint8_t n = chunksFor(offer_len), i = p[12];
-  if (p[13] != n || i >= n) return;
+  if (p[13] != n || i >= n || (have_mask >> i & 1)) return;
   const uint16_t off = (uint16_t)i * MS_CHUNK_DATA;
   const uint16_t dl = (uint16_t)((offer_len - off) < MS_CHUNK_DATA ? (offer_len - off) : MS_CHUNK_DATA);
   if (len != (size_t)(MS_CHUNK_HDR + dl)) return;
+  uint8_t h[MS_HASH];
+  chunkHash(p + MS_CHUNK_HDR, dl, h);
+  if (memcmp(h, offer_hash + i * MS_HASH, MS_HASH) != 0) return;   // not the holder's chunk: the real one is still wanted
   memcpy(stage + off, p + MS_CHUNK_HDR, dl);
   have_mask |= (uint8_t)(1u << i);
   if (have_mask != (uint8_t)((1u << n) - 1)) return;
-  (void)now_s;
   stage_ready = true;   // loop() checks the signature and installs
 }
 
@@ -206,6 +238,9 @@ void ModelSync::sendBeacon(uint32_t now_s) {
   put32(b + 11, pkg_id);
   memcpy(b + 15, io.self_pub, MS_KEY);
   put32(b + 47, now_s);   // makes each beacon distinct, so the mesh's seen table never swallows it
+  for (uint16_t off = 0; off < pkg_len; off += MS_CHUNK_DATA) {
+    chunkHash(pkg + off, (size_t)(pkg_len - off) < MS_CHUNK_DATA ? (size_t)(pkg_len - off) : MS_CHUNK_DATA, b + MS_BEACON_HASHES + off / MS_CHUNK_DATA * MS_HASH);
+  }
   io.sign(io.ctx, b + MS_BEACON_SIGNED, b, MS_BEACON_SIGNED);
   if (io.send(io.ctx, b, MS_BEACON_LEN, 0)) beacons_sent++;
 }
@@ -215,10 +250,16 @@ void ModelSync::loop(uint32_t now_s) {
   if (stage_ready) {
     stage_ready = false;
     const bool same = fnv1a32(stage, offer_len) == offer_id;   // chunks from one package, intact
-    offer_set = false;
-    if (same) offer(stage, offer_len, now_s);
-    else { refused++; last_result = MS_ERR_SIGNATURE; }
+    have_mask = 0;
+    if (same) {
+      offer_set = false;
+      offer(stage, offer_len, now_s);
+    } else {   // cannot happen with hashed chunks short of a holder's own fault: keep the offer and ask again
+      refused++;
+      last_result = MS_ERR_SIGNATURE;
+    }
   }
+  serve(now_s);
   if (offer_set) {
     if (now_s - offer_t > MS_OFFER_TTL_S) {
       offer_set = false;   // the holder went quiet: wait for the next beacon
@@ -230,6 +271,8 @@ void ModelSync::loop(uint32_t now_s) {
       const uint8_t all = (uint8_t)((1u << chunksFor(offer_len)) - 1);
       g[12] = (uint8_t)(all & ~have_mask);
       if (io.send(io.ctx, g, MS_GET_LEN, 0)) gets_sent++;
+      last_get = now_s;
+      get_set = true;
       next_get = now_s + get_backoff;
       get_backoff = get_backoff * 2 > MS_GET_BACKOFF_MAX_S ? MS_GET_BACKOFF_MAX_S : get_backoff * 2;
     }
@@ -268,7 +311,8 @@ bool ModelSync::loadCfg(const uint8_t* in, size_t len) {
 
 const char* ModelSync::resultText(uint8_t r) {
   static const char* const t[] = { "installed", "wrong size", "no owner key set", "bad signature",
-                                   "built for another feature set", "not newer than the model in use", "install failed" };
+                                   "built for another feature set", "not newer than the model in use", "install failed",
+                                   "old package format", "unusable values" };
   return r < sizeof(t) / sizeof(t[0]) ? t[r] : "?";
 }
 

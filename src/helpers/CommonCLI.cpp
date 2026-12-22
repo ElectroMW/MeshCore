@@ -1,8 +1,8 @@
 #include <Arduino.h>
 #include "CommonCLI.h"
 #include "BbnBrewVersion.h"
+#include "AtomicFile.h"
 #include "PowerProfile.h"
-#include "TxtDataHelpers.h"
 #include "AdvertDataHelpers.h"
 #include "TxtDataHelpers.h"
 #include <RTClib.h>
@@ -31,8 +31,30 @@ static bool isValidName(const char *n) {
 
 static constexpr char OUT_OF_HOURS_PREFS[] = "/bbn-ooh.json";
 
+// prefs.json is replaced through a temporary file on the platforms the fork's
+// repeaters run on (AtomicFile.h): the plain save removes or truncates the
+// file first, so a reset or a full filesystem mid-save lost every pref,
+// the admin password included.
+#if defined(NRF52_PLATFORM) || defined(ESP32)
+  #define PREFS_ATOMIC_SAVE 1
+  #define PREFS_TMP_FILE "/prefs.tmp"
+  static File prefsOpenRead(FILESYSTEM* fs, const char* path) { return fs->open(path); }
+  static File prefsOpenWrite(FILESYSTEM* fs, const char* path) {
+  #if defined(NRF52_PLATFORM)
+    return fs->open(path, FILE_O_WRITE);
+  #else
+    return fs->open(path, "w", true);
+  #endif
+  }
+#endif
+
 void CommonCLI::loadPrefs(FILESYSTEM* fs) {
   bool migrate_binary = false;
+#ifdef PREFS_ATOMIC_SAVE
+  // finish or discard a save that a reset interrupted
+  atomicJsonRecover(fs, "/prefs.json", PREFS_TMP_FILE,
+                    [fs](const char* path) { return prefsOpenRead(fs, path); });
+#endif
   if (fs->exists("/prefs.json")) {
 #if defined(RP2040_PLATFORM)
     File file = fs->open("/prefs.json", "r");
@@ -183,6 +205,18 @@ bool CommonCLI::savePrefs(FILESYSTEM* fs) {
     if (!saved) return false;
   }
 
+#ifdef PREFS_ATOMIC_SAVE
+  // one set of callables for both saves, so their templates are built once
+  auto openRead = [fs](const char* path) { return prefsOpenRead(fs, path); };
+  auto openWrite = [fs](const char* path) { return prefsOpenWrite(fs, path); };
+  auto writeFn = [this](File& file) { return _prefs->saveSerial(file); };
+#if defined(NRF52_PLATFORM)
+  // one write to the directory's flash page instead of six; the temporary
+  // file below is the fallback when the result does not read back complete
+  if (atomicJsonRewrite(fs, "/prefs.json", openRead, openWrite, writeFn)) return true;
+#endif
+  return atomicJsonSave(fs, "/prefs.json", PREFS_TMP_FILE, openRead, openWrite, writeFn);
+#else
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   fs->remove("/prefs.json");
   File file = fs->open("/prefs.json", FILE_O_WRITE);
@@ -197,6 +231,7 @@ bool CommonCLI::savePrefs(FILESYSTEM* fs) {
     return success;
   }
   return false;
+#endif
 }
 
 #define MIN_LOCAL_ADVERT_INTERVAL   60

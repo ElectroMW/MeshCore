@@ -41,10 +41,9 @@
 #include <helpers/RoutingPolicy.h>
 #include "RateLimiter.h"
 #include "PacketFilter.h"
-#include "QosShadow.h"
-#include "RequestScorer.h"
 #include "ModelSync.h"
 #include "BatteryGate.h"
+#include "ResetGuard.h"
 #include "FleetManager.h"
 #include "ChatBot.h"
 #include "MeshClockSync.h"
@@ -139,9 +138,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   RateLimiter discover_limiter, anon_limiter;
   FilterRules filter;
   BatteryGate battGate;
-  QosShadow qos;               // airtime controller: shadow (counts) or active (acts when busy)
-  bool qos_cancelled = false;  // the last transmit was a relay the QoS policy cancelled
-  RequestScorer req;           // flooded request abuse scorer + per-sender budget
+  ResetLog resetLog;   // abnormal-reset counters, `resets` CLI
   ModelSync msync;             // spam model updates over LoRa (owner-signed, from trusted repeaters)
   uint8_t model_io = 0;        // install callback: 0 save files, 1 boot restore (no save), 2 rollback
   uint8_t model_local[MS_PKG_MAX];   // `model put` staging
@@ -149,7 +146,8 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   // File writes and heavy model work never run inside a command handler: a
   // remote-admin command arrives deep in the radio receive path, where the
   // stack is small. Commands mark work here; loop() does it.
-  LazySave qos_cfg_save, model_cfg_save;
+  LazySave model_cfg_save;
+  LazySave prefs_save;
   bool model_pkg_pending = false, model_prev_pending = false;
   bool model_commit_pending = false, model_rollback_pending = false;
   uint8_t model_prev_buf[MS_PKG_MAX];
@@ -158,6 +156,25 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   ChatBot bot;
   MeshClockSync meshClock;
   OtaUpdate ota;
+  // One OTA frame accepted in the receive path and applied by loop(): the
+  // flash writes and whole-image hashes behind OtaUpdate::onFrame() stay out
+  // of onPeerDataRecv() and off its deep stack. A frame that arrives while the
+  // slot is taken is dropped; the client's ask/resume protocol re-sends it.
+  struct OtaPending {
+    bool busy;
+    bool flood;
+    uint8_t frame_len;
+    uint8_t path_len;
+    uint8_t path_hash_size;
+    uint32_t timestamp;
+    ClientInfo* client;
+    uint8_t secret[PUB_KEY_SIZE];
+    uint8_t path[MAX_PATH_SIZE];
+    uint8_t frame[MAX_PACKET_PAYLOAD];
+  } ota_pending = {};
+  bool otaDefer(mesh::Packet* packet, ClientInfo* client, const uint8_t* secret,
+                uint32_t timestamp, const uint8_t* payload, size_t payload_len);
+  void otaService();
   Radio2DeviceImpl radio2_device;
   Radio2 radio2;
   HamMode ham;
@@ -220,10 +237,6 @@ protected:
   void logRx(mesh::Packet* pkt, int len, float score) override;
   void logTx(mesh::Packet* pkt, int len) override;
   void logTxFail(mesh::Packet* pkt, int len) override;
-  void qosCLI(const char* sub, char* reply);
-  void reqCLI(const char* sub, char* reply);
-  bool reqCheck(const mesh::Packet* pkt);
-  static QosClass qosClassOf(uint8_t payload_type);
   void modelBegin(FILESYSTEM* fs);
   void modelCLI(const char* sub, char* reply);
   bool saveModelCfg();
@@ -234,8 +247,6 @@ protected:
   static float modelBusy(void* ctx);
   static uint32_t modelRand(void* ctx, uint32_t lo, uint32_t hi);
   void onRawDataRecv(mesh::Packet* packet) override;
-  void loadQosCfg(FILESYSTEM* fs);
-  bool saveQosCfg();
   // Pick public or private TX power for this one physical transmit. The radio2
   // profile has already been selected by the dispatcher at this point.
   bool onBeforeTransmit(mesh::Packet* pkt) override;
@@ -281,6 +292,12 @@ protected:
   void onControlDataRecv(mesh::Packet* packet) override;
 
   void sendFloodReply(mesh::Packet* packet, unsigned long delay_millis, uint8_t path_hash_size);
+  // The scope decision behind sendFloodReply(), resolved while recv_pkt_region
+  // still describes the request. Fleet replies are sent later, so they capture
+  // this at receipt and hand it back to sendFloodReplyOn().
+  CliReplyScope replyScopeForRecv();
+  void sendFloodReplyOn(const CliReplyScope& reply_scope, mesh::Packet* packet,
+                        uint32_t delay_millis, uint8_t path_hash_size);
 
 public:
   // Boot-time OTA verdict, called from setup() before the radio and mesh start.
@@ -306,16 +323,20 @@ public:
     return _prefs.advert_interval == 0 && _prefs.flood_advert_interval == 0;
   }
 
-  void savePrefs() override {
-    _cli.savePrefs(_fs);
-  }
+  // prefs.json is saved lazily: a burst of `set` commands costs one write.
+  // flushPrefs() writes a pending change now; it runs before any command that
+  // is not a set (so before reboot, poweroff, erase, ota apply) and
+  // before a button power-off.
+  void savePrefs() override { prefs_save.markDirty(); }
+  __attribute__((noinline)) void flushPrefs();
 
   void sendFloodScoped(const TransportKey& scope, mesh::Packet* pkt, uint32_t delay_millis, uint8_t path_hash_size);
 
-  // fleet ack reply route: the node's configured path-hash size, and the
-  // default flood scope when set (unscoped otherwise)
-  void sendFleetReply(mesh::Packet* pkt) {
-    sendFloodScoped(default_scope, pkt, 0, _prefs.path_hash_mode + 1);
+  // fleet ack reply route: the scope captured when the request arrived (the
+  // same policy as every other reply), with the node's configured path-hash
+  // size. The byte-identical retry re-uses the captured scope.
+  void sendFleetReply(mesh::Packet* pkt, const CliReplyScope& reply_scope) {
+    sendFloodReplyOn(reply_scope, pkt, 0, _prefs.path_hash_mode + 1);
   }
 
   // chat bot reply: same scope as the request, jitter already chosen by the bot
@@ -345,7 +366,7 @@ public:
   void formatStatsReply(char *reply) override;
   void formatRadioStatsReply(char *reply) override;
   void formatPacketStatsReply(char *reply) override;
-  void formatSysReply(char *reply);   // `sys`: heap, loop stack, loop load
+  void formatSysReply(char *reply);
   void startRegionsLoad() override;
   bool saveRegions() override;
   void onDefaultRegionChanged(const RegionEntry* r) override;

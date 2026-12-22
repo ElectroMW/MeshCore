@@ -94,6 +94,19 @@ interference. Sensor detection keeps the INA219 driver from taking over an
 INA260 address and lets BME280 and BMP280 sensors reach their own drivers on
 BSEC-enabled builds.
 
+### 🚦 Flow guard
+
+Where the spam scorer judges one message, the flow guard judges the effect on
+the mesh. It counts airtime by where traffic enters (first hop and channel),
+needs no channel keys, and flags a source that takes a quarter of everything
+the repeater hears while running at several times its own usual week. It only
+reports by default; in `hold` mode it stops repeating that source's far
+traffic while the mesh is busy. Local traffic is never held, a hub that is
+always busy is judged against itself, and an operator allowlist exempts the
+hubs and channels you depend on.
+
+→ Full guide: **[FLOW.md](./FLOW.md)**
+
 ### 🔋 Battery gate
 
 A configurable low-battery cut-off: below a set voltage the repeater stops
@@ -102,6 +115,26 @@ recovers it resumes automatically. Debounce + hysteresis keep it from
 flapping, and the admin can check voltage and tune thresholds over the mesh.
 
 → Full guide: **[BATTERY.md](./BATTERY.md)**
+
+### 🛟 Watchdog and reset counter
+
+A repeater nobody can reach has to recover by itself. Every repeater build
+starts a watchdog at boot and feeds it from the main loop: the nRF52 hardware
+watchdog (60 s, paused while the CPU sleeps, so `powersaving` and `radio.rxps`
+cannot trip it) or, on ESP32, a 120 s loop watchdog. An nRF52 HardFault resets
+the node instead of halting it. The node counts the boots that followed a
+watchdog, fault or CPU lockup reset in `/rst_log`:
+
+```text
+resets          ->  resets: boot=normal wdt=2 fault=0 lockup=0
+resets clear    ->  OK - reset counters cleared
+```
+
+`boot=` is why this boot happened. Each counter stops at 99 and a full counter
+is not rewritten, so a node stuck in a reset loop stops writing flash. Limits:
+the nRF52 watchdog cannot be stopped once started and keeps running across a
+soft reset into the bootloader, and because it pauses in sleep it does not
+catch a task that blocks forever with the CPU asleep.
 
 ### ⚡ Power profile
 

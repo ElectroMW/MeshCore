@@ -145,10 +145,12 @@ constexpr size_t kProgressCrcOff = 14;
 constexpr uint32_t kMaxTrialBoots = 3;
 
 // Hardware watchdog (WDT at 0x40010000). Stage0 starts it for a copy job and
-// for the trial boot that follows, and the app feeds it from loop(). It pauses
-// while the CPU sleeps, so event-driven sleep cannot trip it, and catches a
-// spinning hang. A soft reset leaves it running; a power-on, brownout, pin or
-// watchdog reset clears it.
+// for the trial boot that follows; the app starts it in setup() on every boot
+// (ResetGuard.h) and feeds it from loop(). Both use this one configuration,
+// because a running watchdog cannot be reconfigured. It pauses while the CPU
+// sleeps, so event-driven sleep cannot trip it, and catches a spinning hang.
+// A soft reset leaves it running; a power-on, brownout, pin or watchdog reset
+// clears it.
 constexpr uint32_t kWdtBase = 0x40010000;
 constexpr uint32_t kWdtTimeoutS = 60;
 inline volatile uint32_t& wdtReg(uint32_t off) { return *(volatile uint32_t*)(kWdtBase + off); }
@@ -329,6 +331,108 @@ class Journal {
     return write(page, off, rec, sizeof(rec));
   }
 };
+
+// Compact SHA-256 for Stage0, which links no library. Stage0 hashes the image
+// it is about to copy against the digest in the job record, so a staged or
+// backup image that reads back wrong is never written over the app. Byte at a
+// time and small rather than fast. Good for inputs below 512 MB.
+class Sha256Lite {
+ public:
+  Sha256Lite() : total(0) {
+    static const uint32_t iv[8] = {0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+                                   0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u};
+    memcpy(h, iv, sizeof(h));
+  }
+  void update(const uint8_t* data, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+      buf[total++ & 63u] = data[i];
+      if ((total & 63u) == 0) block();
+    }
+  }
+  void finish(uint8_t out[32]) {
+    const uint32_t bits = total * 8u;
+    uint8_t b = 0x80;
+    update(&b, 1);
+    b = 0;
+    while ((total & 63u) != 56u) update(&b, 1);
+    for (int k = 7; k >= 0; k--) {   // 64-bit big-endian length, high half zero
+      b = k < 4 ? (uint8_t)(bits >> (8 * k)) : 0;
+      update(&b, 1);
+    }
+    for (int i = 0; i < 32; i++) out[i] = (uint8_t)(h[i / 4] >> (8 * (3 - i % 4)));
+  }
+
+ private:
+  uint32_t h[8];
+  uint32_t total;
+  uint8_t buf[64];
+
+  static uint32_t rotr(uint32_t x, unsigned n) { return (x >> n) | (x << (32 - n)); }
+  void block() {
+    static const uint32_t k[64] = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u,
+        0x923f82a4u, 0xab1c5ed5u, 0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u,
+        0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u, 0xe49b69c1u, 0xefbe4786u,
+        0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u,
+        0x06ca6351u, 0x14292967u, 0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u,
+        0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u, 0xa2bfe8a1u, 0xa81a664bu,
+        0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au,
+        0x5b9cca4fu, 0x682e6ff3u, 0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u,
+        0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u};
+    uint32_t w[64];
+    for (int i = 0; i < 16; i++) {
+      w[i] = ((uint32_t)buf[4 * i] << 24) | ((uint32_t)buf[4 * i + 1] << 16) |
+             ((uint32_t)buf[4 * i + 2] << 8) | buf[4 * i + 3];
+    }
+    for (int i = 16; i < 64; i++) {
+      const uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+      const uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+      w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t v[8];
+    memcpy(v, h, sizeof(v));
+    // The working variables a..h stay in place and the names rotate one slot
+    // per round instead (no array shift, which the compiler turns into a
+    // memmove call that Stage0 does not link). 64 rounds end back in step.
+    for (unsigned i = 0; i < 64; i++) {
+      uint32_t& va = v[(0u - i) & 7u];
+      const uint32_t vb = v[(1u - i) & 7u], vc = v[(2u - i) & 7u];
+      uint32_t& vd = v[(3u - i) & 7u];
+      const uint32_t ve = v[(4u - i) & 7u], vf = v[(5u - i) & 7u], vg = v[(6u - i) & 7u];
+      uint32_t& vh = v[(7u - i) & 7u];
+      const uint32_t s1 = rotr(ve, 6) ^ rotr(ve, 11) ^ rotr(ve, 25);
+      const uint32_t ch = (ve & vf) ^ (~ve & vg);
+      const uint32_t t1 = vh + s1 + ch + k[i] + w[i];
+      const uint32_t s0 = rotr(va, 2) ^ rotr(va, 13) ^ rotr(va, 22);
+      const uint32_t maj = (va & vb) ^ (va & vc) ^ (vb & vc);
+      vd += t1;
+      vh = t1 + s0 + maj;
+    }
+    for (int i = 0; i < 8; i++) h[i] += v[i];
+  }
+};
+
+// Stage0 job gates, shared with the host tests.
+//
+// A job is "fresh" until its first progress record: nothing has been erased in
+// the app area yet, so a job that cannot be done is cancelled and the app that
+// is there boots. Past that point the app area is partly rewritten and the
+// loader can only retry.
+inline bool jobSizesValid(const JournalTail& tail, uint32_t cap, bool need_old) {
+  if (tail.size_new == 0 || tail.size_new > cap) return false;
+  return !need_old || (tail.size_old != 0 && tail.size_old <= cap);
+}
+
+// Ends a pending job without running it: a confirm record for the image that
+// is installed now, which the job record calls the old one. The app then sees
+// no update in flight (expectedRunning() is false, its boot marker is dropped).
+template <typename J>
+bool cancelJob(J& journal, const JournalTail& tail) {
+  return journal.appendFull(kRecConfirm, 0, 0, 0, tail.size_old, tail.size_new, tail.sha_old,
+                            tail.sha_new);
+}
 
 }  // namespace nrf_ota
 

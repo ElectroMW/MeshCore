@@ -131,13 +131,17 @@ by spaces. Values containing spaces go in double quotes: `text="^RX in place"`.
 | `chan` | channel name(s) | Keyed channel, proven by decryption (see [Channels](#channels-senders-and-message-text)) |
 | `chanhash` | 2 hex digits | On-air channel tag, no key needed (see [chanhash examples](#chanhash)) |
 | `region` | region name(s), `unscoped` (comma-combine) | Flood region the packet arrived in (direct packets never match) |
+| `src` | 1 to 8 node IDs, 2 to 8 hex digits each (comma-combine) | The node a packet is **from**: `req`, `response`, `msg`, `path`, `anonreq` and `advert` packets only (see [src, dst, peer](#src-dst-peer)) |
+| `dst` | as `src` | The node a packet is **to**: `req`, `response`, `msg`, `path` and `anonreq` only |
+| `peer` | as `src` | From **or** to the node: one rule for both directions of a client's traffic |
 | `sender` | pattern | Sender name in group text, e.g. `SpamBot` from `SpamBot: hello` |
+| `srcname` | a name, up to 31 bytes | Sender name in group text, **exactly** this name (no pattern), look-alike spellings included (see [srcname](#srcname)) |
 | `text` | pattern | Message text in group text |
 | `prob` | `1..100` | Match probability: the rule decides only that percentage of the packets its conditions match (see [prob examples](#prob)) |
 | `throttle` | seconds, `1..65535` | Rate gate: the rule decides only the matches that exceed one per N seconds; one per N seconds slips past (see [throttle examples](#throttle)) |
 | `action` | `drop` (default) or `forward` | What to do on a match: `drop` discards the packet, `forward` stops the rule list and lets it through (see [shadow mode](#trying-a-rule-before-enforcing-it-shadow-mode)). Upgrading from firmware that called this `logonly`: such rules now read as `forward`: the stored value is unchanged, only the keyword and display moved. The *rule ordering* around them is not identical on old firmware (see [Upgrading from earlier firmware](#upgrading-from-earlier-firmware)) |
 
-`chan`, `sender`, and `text` are content conditions: they are checked after the
+`chan`, `sender`, `srcname` and `text` are content conditions: they are checked after the
 message is decrypted. Everything else is checked before forwarding and works on
 every packet, including adverts.
 
@@ -300,6 +304,8 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter` | Status line, e.g. `on; rules 1/32; chans 2/32; ratelimit advert 0h; cache 0; limiter 0; aborted 0`: filter on/off, rules used out of 32, channels stored out of 32, advert rate-limit window and live admission count, limiter and regex-abort counters |
 | `filter on` / `filter off` | Enable/disable the whole filter (rules are kept) |
 | `filter add <cond>=<val> ...` | Add a rule (space-separated conditions, see [What you can match on](#what-you-can-match-on)) |
+| `filter insert <idx> <cond>=<val> ...` | Add a rule **at** index `<idx>`: the rules from there on move up one, with their counters. `<idx>` may be one past the last rule (the same as `add`). Reply: `OK - rule <idx> inserted` |
+| `filter replace <idx> <cond>=<val> ...` | Put a new rule in place of rule `<idx>`: enabled, counters at zero, nothing kept from the old rule. Works with a full list. A refused replace leaves the old rule in force. Reply: `OK - rule <idx> replaced` |
 | `filter list [<start-idx>]` | One readable line per rule, e.g. `0: drop advert`; a listing cut for space ends with a `...` line: re-run with the index it implies (see below). State and rule count come from `filter`, per-rule counters from `filter stats` |
 | `filter stats` | Totals: limiter drops, regex aborts, airtime saved, and a per-rule hit count |
 | `filter stats reset` | Zero the counters above (per-rule hits, airtime saved, limiter drops, regex aborts). Rate state is **not** reset: a throttled rule gets no free pass, and advert history is kept |
@@ -316,6 +322,7 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter ratelimit clear` | Empty the advert cache |
 | `filter stats` | Per-rule hit counters, limiter/abort counters, and total saved airtime with percentage (see below) |
 | `filter spam ...` | The spam scorer: mode, threshold, recent flags. See **[SPAM.md](./SPAM.md)** |
+| `filter flow ...` | The flow guard: who is using the airtime, flag or hold. See **[FLOW.md](./FLOW.md)** |
 | anything else | Usage line listing the commands |
 
 Notes:
@@ -489,6 +496,137 @@ filter move 1 0                # Alice's rule ends up at index 0, above the drop
 To preview how much the drop would remove before enforcing it, see
 [shadow mode](#trying-a-rule-before-enforcing-it-shadow-mode).
 
+### Blocking a known bad sender right now
+
+You know who it is and you want it gone from every repeater before the next
+message. Put the rule at index 0 so nothing above it can let the sender
+through first:
+
+```text
+# by the name it uses on channels (exact name, look-alike spellings included):
+filter insert 0 srcname=SpamBot
+
+# by its public key, where a packet shows one (its adverts and its logins):
+filter insert 0 src=5e0102ab type=advert,anonreq
+```
+
+Over the whole fleet this is one message on the fleet channel (see
+[FLEET.md](./FLEET.md#fleet-filter-update)):
+
+```text
+alice: !id 2026-12-22-block-spambot
+filter insert 0 srcname=SpamBot
+filter insert 0 src=5e0102ab type=advert,anonreq
+```
+
+Read [src, dst, peer](#src-dst-peer) before dropping by key without the
+`type=`: direct messages carry **one byte** of the sender's key, so
+`filter insert 0 src=5e0102ab` also drops the private messages, requests and
+path returns of every other node whose key begins with `5e`, about one node in
+256. And a name is whatever the sender types: a `srcname=` drop stops this
+name, not this person.
+
+### Lock a repeater to named clients
+
+A private repeater: it relays for the clients you list and drops everything
+else. You need each client's public key (the companion app shows it; the first
+8 hex digits are enough).
+
+```text
+filter add peer=a1b2c3d4,0f9e8d7c action=forward        # rule 0: from or to one of the clients
+filter add type=ack,multipart len=[4,7] action=forward  # rule 1: ACKs (they name nobody)
+filter add                                              # rule 2: drop everything else
+```
+
+Add the rules in this order: the two `forward` rules change nothing by
+themselves, and the lock closes when the last one is added.
+
+What then works for a listed client, through this repeater:
+
+- **Logging in to this repeater.** A login, a status request or a CLI command
+  addressed to the repeater itself is answered by it and is never filtered
+  (see [What it does](#what-it-does)), with or without these rules. The lock
+  decides who is *relayed*. Who may *log in* is decided by the repeater's
+  passwords, as always.
+- **Its advert** is relayed (`peer=` matches the key an advert starts with).
+- **Logging in to a room server or repeater further on**, and the replies:
+  the login carries the client's key, the reply is addressed to the client.
+- **Private messages, requests and replies in both directions**, by flood and
+  by direct route, and the **path returns** that set the direct route up: each
+  carries the client's ID as its source or its destination.
+- **ACKs.** An ACK is 4 or 6 bytes of checksum and names neither end, so no
+  rule can tell a client's ACK from a stranger's. Rule 1 relays every ACK
+  (`ack`, and the `multipart` form used on direct routes, 5 or 7 bytes) and
+  nothing else of those types. Leave it out and direct-routed messages still
+  arrive but are never confirmed: the sender retries, then falls back to flood.
+
+What a listed client does **not** get from these three rules, and the line
+that adds it (insert them above the catch-all, here at index 2):
+
+```text
+# other nodes' adverts, so the client can discover contacts through this repeater:
+filter insert 2 type=advert action=forward
+
+# a channel, in both directions (a channel message has a name but no address):
+filter insert 2 chan=Public action=forward
+# or only what the client itself writes on it, by name:
+filter insert 2 chan=Public srcname=Alice action=forward
+
+# path traces (a trace names no node, so it is all traces or none):
+filter insert 2 type=trace action=forward
+
+# the fleet channel, or fleet jobs stop being relayed past this repeater.
+# Store the fleet key under a name first: filter chan add ops <fleet-psk-hex>
+filter insert 2 chan=ops action=forward
+```
+
+To add a client later, rewrite the list in place; to remove one, the same:
+
+```text
+filter replace 0 peer=a1b2c3d4,0f9e8d7c,77aa01bc action=forward
+```
+
+A rule holds 8 IDs. For more, insert a second `peer=` rule above the catch-all
+(`filter insert 1 peer=... action=forward`).
+
+How hard the lock is:
+
+- On adverts and logins the whole ID you typed is compared, up to 4 bytes.
+- On private messages, requests, replies and path returns only **one byte**
+  of each node's key is on air. A stranger whose key begins with the same byte
+  as one of your clients is relayed like that client, and so is traffic
+  addressed to such a stranger: about 1 node in 256 per listed client. This is
+  the protocol's addressing, not a setting.
+- None of these fields is proof. A relay cannot check a private message's
+  source byte or a login's key, and a channel name is typed by its sender
+  (adverts are the exception: they are signed and checked before relaying).
+  The lock keeps ordinary traffic off the repeater. It does not stop someone
+  who forges a listed client's ID.
+
+As a fleet job, for the repeaters tagged `siteA` (two messages: one job fits
+about 175 bytes, and the lock should close last):
+
+```text
+alice: !id 2026-12-22-lock-1
+!tags siteA
+filter clear
+filter add peer=a1b2c3d4,0f9e8d7c action=forward
+filter add chan=ops action=forward
+
+alice: !id 2026-12-22-lock-2
+!tags siteA
+!ack
+filter add type=ack,multipart len=[4,7] action=forward
+filter add
+```
+
+This assumes every repeater already holds the fleet key in its filter store as
+`ops` (`filter chan add ops <fleet-psk-hex>`; a `chan=` naming an unknown
+channel is refused). The `chan=ops` rule is what keeps the second job, and
+every later one, travelling through repeaters that are already locked: without it a locked
+repeater still runs the jobs it hears, but stops passing them on. To add a
+client fleet-wide afterwards, send `filter replace 0 peer=...` as its own job.
+
 ### Turning a rule off temporarily
 
 Disable rather than delete, so you can re-enable it later:
@@ -656,6 +794,77 @@ These examples assume `Foo` and `Bar` exist.
 
 `region=*` means **unscoped only**, not "every region". Direct traffic never
 matches any region condition.
+
+### `src`, `dst`, `peer`
+
+Match the node a packet says it is from (`src`), to (`dst`), or either
+(`peer`). A node ID is the start of its public key in hex: 2, 4, 6 or 8 digits.
+List up to 8 IDs separated by commas; any one of them matching is a match.
+
+| Command | What matches |
+|---|---|
+| `filter add src=a1b2c3d4` | Packets from the node whose key begins `a1b2c3d4` |
+| `filter add src=a1b2c3d4 type=advert` | Only that node's adverts |
+| `filter add dst=a1` | Packets addressed to a node whose key begins `a1` |
+| `filter add peer=a1b2c3d4,0f9e8d7c action=forward` | Relay anything from or to either node (the [allowlist](#lock-a-repeater-to-named-clients)) |
+| `filter add src=5e0102ab type=advert,anonreq` | That node's adverts and logins, compared on all 4 bytes |
+
+Exactly which packets carry a node ID a repeater can read:
+
+| `type` | Source (`src`, `peer`) | Destination (`dst`, `peer`) |
+|---|---|---|
+| `advert` | the sender's public key: up to 4 bytes compared. Signed, and checked before relaying | none: never matches `dst=` |
+| `anonreq` (a login, or another first request to a node that does not know the sender yet) | the sender's public key: up to 4 bytes compared | 1 byte |
+| `msg`, `req`, `response`, `path` | 1 byte | 1 byte |
+| `ack`, `multipart`, `trace`, `control`, `raw` | none: never match | none: never match |
+| `txt`, `data` (group traffic) | none: use [`srcname`](#srcname) or `sender` | none |
+
+- **One byte means one byte.** Where only 1 byte is on air, an ID you wrote
+  with more digits is compared by its first byte: `src=a1b2c3d4` matches a
+  private message from *any* node whose key begins `a1`. That is about one
+  node in 256. A `forward` rule lets those neighbours through; a `drop` rule
+  drops them too. Add `type=advert,anonreq` when a drop must hit one node only.
+- **Not proof of identity.** The source byte of a private message and the key
+  in a login are written by the sender and cannot be checked by a relay. Only
+  an advert's key is verified (its signature is checked before it is relayed).
+- One list per rule: a rule takes `src=` **or** `dst=` **or** `peer=`
+  (`Err - one of src=, dst=, peer= per rule`). "From A to B" is not
+  expressible in one rule.
+- These conditions cannot share a rule with `chan=`, `chanhash=`, `sender=`,
+  `srcname=` or `text=`, or with a `type=` list that names none of the types
+  above: such a rule could never match and is refused (`Err - src=/dst=/peer=
+  only match req,response,msg,path,anonreq,advert`).
+- Like every rule, these decide **relaying**. Packets addressed to this
+  repeater itself are answered, not filtered.
+
+### `srcname`
+
+The sender's name in group text, compared whole. Unlike `sender=`, the value
+is a name and not a pattern: no anchors, no escaping, and `.` or `*` in a name
+are just characters.
+
+| Command | What matches |
+|---|---|
+| `filter add srcname=SpamBot` | Name is exactly `SpamBot`: not `SpamBot2`, not `spambot` |
+| `filter add chan=#test srcname=SpamBot` | The same, on `#test` only |
+| `filter add srcname="Bad Bot" text=^ad` | Name exactly `Bad Bot` AND text starting `ad` |
+| `filter add chan=Public srcname=Alice action=forward` | Relay what `Alice` writes on Public |
+
+- **Look-alike spellings are the same name.** Before comparing, the name is
+  folded the way the [spam scorer](./SPAM.md) folds text: Cyrillic and Greek
+  letters that look like Latin ones (inside a word that also has a Latin
+  letter), fullwidth letters and digits, zero-width characters, soft hyphens
+  and combining marks on a letter. So `srcname=Spam` also matches `Sp` + Cyrillic
+  `а` + `m`. The value you type is folded the same way, and `filter list`
+  shows the folded form. Upper and lower case stay different.
+- **A name is spoofable.** It is typed by whoever sends the message. A
+  `srcname=` drop stops a name, and a `srcname=` forward lets through anyone
+  who uses that name.
+- Only decrypted **group text** has a name: the channel must be in the
+  repeater's store (see [Channels](#channels)). Group data, private messages
+  and adverts never match.
+- `srcname=` and `sender=` cannot be combined in one rule (`Err - sender= and
+  srcname= cannot be combined`). The name is at most 31 bytes after folding.
 
 ### `sender`
 
@@ -867,6 +1076,8 @@ is only needed for initial flashing and emergencies.
 | Rules | 32 |
 | Channels in the store | 32 (names up to 15 characters) |
 | Sender pattern length | 31 characters |
+| `srcname` length | 31 bytes |
+| Node IDs per `src=`/`dst=`/`peer=` rule | 8 (1 to 4 bytes each) |
 | Text pattern length | 63 characters |
 | Alternatives per pattern | 8 (`\|`-separated) |
 | Advert rate-limit window | 0–720 hours (0 = off) |
@@ -883,6 +1094,17 @@ is only needed for initial flashing and emergencies.
 - An edit is written to flash about **3 seconds** after you make it (a burst of
   commands costs one write, not one each). Power the repeater off within that
   window and that edit is lost, everything before it is safe.
+- On nRF52 boards the internal filesystem is 28 KB and a staged save needs room
+  for three copies of the config, so a long rule list may not fit even though
+  the rule limit has not been reached (about 25 rules with 8 channels on an
+  otherwise typical node, fewer when the spam scorer's memory files are
+  present). `filter add`, `filter insert`, `filter replace` and `filter chan
+  add` check this before accepting: when the config could no longer be saved
+  they change nothing and reply `Err - storage full: not added, it could not be
+  saved. Delete rules or channels first`. Other platforms have room for the
+  full limits. A rule costs 190 bytes whatever it says; a `src=`/`dst=`/`peer=`
+  list adds 5 bytes plus 5 per ID, so eight clients in one rule (235 bytes)
+  are far cheaper than eight rules (1,600 bytes). `srcname=` adds nothing.
 - Saving is staged, so a crash or power cut mid-write cannot destroy your rules.
   The repeater writes a scratch copy, reads it back to confirm it, keeps your
   previous config as a backup, and only then swaps it in. If the main config ever
@@ -961,17 +1183,34 @@ this section if you write firmware or tooling that touches the file.
   **CRC-16/CCITT-FALSE** (poly 0x1021, init 0xFFFF, little-endian) over the
   188 payload bytes. A record whose CRC fails is rejected, and the rule list
   simply ends at that point: the valid prefix still loads, and later rules
-  keep their indices. Byte 187 of the payload is reserved padding and must be
-  zero.
+  keep their indices. Byte 187 of the payload holds extension bits: `0x01` the
+  rule's node list is matched as a source, `0x02` as a destination (`peer=` is
+  both), `0x04` the sender field holds an exact folded name (`srcname=`)
+  instead of a pattern. It is zero in every rule that uses none of these, and a
+  record with any other bit set is rejected.
 - Channel records are 50 bytes with no CRC; their integrity is covered by the
   bounds-checked header, fixed record lengths and the staged-save readback.
+- **Appended fields** follow the channel records, only when a rule has a node
+  list: `id`, `length`, `length` bytes, then a CRC-16 (same polynomial, **high
+  byte first**) over all of those. Field ids are append-only. Id 1 is one
+  rule's `src=`/`dst=`/`peer=` list: the rule's index, then 5 bytes per ID (a
+  byte count 1 to 4, then 4 ID bytes, unused ones zero). A reader skips ids it
+  does not know and stops at a field that is cut short, fails its CRC or is
+  longer than any it knows. A rule whose list does not come back (a damaged
+  field) keeps an empty list and matches nothing; `filter list` shows it as
+  `src=` with no IDs.
 - **Older configs keep loading.** Records from v3, v4, v5 and v6 are migrated
   one version at a time (v3→v4→…→v7) on load, with the same outcomes those
   versions always produced; the next save rewrites everything as v7 with CRCs.
 - **Downgrading firmware is a reset.** A file written by a newer firmware
   carries a version byte this firmware rejects, so the whole file is discarded
   and the repeater starts from defaults (rules can be re-added or re-flashed
-  forward).
+  forward). `src=`, `dst=`, `peer=` and `srcname=` did not change the version
+  byte: firmware from before them loads the rules up to the first one that
+  uses any of the four and stops there (it refuses a record with byte 187
+  set), so such a rule is never loaded without its condition. On a locked
+  repeater that means the downgraded firmware relays everything until the
+  rules are added again.
 
 ## Writing sender/text patterns
 

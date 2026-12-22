@@ -29,7 +29,9 @@ set rxdelay 3
 is relayed like any group text (flood carries it to every repeater in range of
 the sender) and, on each member it targets, its lines run through the same
 command dispatcher as the serial console: `filter …`, `set …`, `battery …`,
-`reboot`, everything an authenticated admin can type. Each executed line and
+`reboot`, nearly everything an authenticated admin can type (a short
+[denylist](#security-model) keeps identity and admin-access commands out).
+Each executed line and
 its reply are logged to the serial console (`cli[<key>] <line>`), so an
 operator at the console sees exactly what ran.
 
@@ -89,7 +91,8 @@ the jobs and when.
   and armed scripts, and preserves all config.
 - Config persists in `/fleet_cfg` across reboots. Pending acknowledgements,
   armed `!at` scripts and the seen-key table are RAM-only: a reboot forgets
-  them.
+  them. The replay floor (the timestamp of the newest accepted job) persists
+  in `/fleet_seen`, 9 bytes rewritten once per accepted job.
 
 ### Tags: targeting by exact membership
 
@@ -190,9 +193,13 @@ What this means in practice:
   repeat forever; index-based mutations (`filter del 3`, indices shift!) and
   one-shot effects (`reboot`, `start ota`) belong in their own jobs, sent
   deliberately and only once.
-- A captured message replayed after a reboot re-runs. That residual exposure
-  is bounded by the re-runnable-scripts convention above; cross-reboot replay
-  immunity is not a property of this feature. See [Security model](#security-model).
+- **A re-send must be a new message.** Send the job text again from the
+  companion (a new message carries a new timestamp); do not rebroadcast a
+  recorded packet. After a reboot a repeater refuses every job whose message
+  timestamp is not newer than the newest job it accepted before the reboot,
+  and a repeater with a set clock refuses a job whose timestamp is more than
+  6 hours behind it. Both count as `refused`. See
+  [Security model](#security-model).
 
 ## Acknowledgements (`!ack`)
 
@@ -261,9 +268,15 @@ Protocol guarantees, by construction:
    marker. Keep future reply formats key-prefixed for the same reason.
 3. Flood is the only reply route: group texts carry no pubkey, so a repeater
    cannot direct-reply to "alice" (sender-controlled text, not an identity).
-   Every reply floods and is relayed by the fleet, using the repeater's
-   configured path-hash size and its default region scope when one is set
-   (unscoped otherwise).
+   Every reply floods, using the repeater's configured path-hash size and the
+   scope the request arrived on, so an unscoped request gets an unscoped reply
+   (unless this node refuses unscoped flood on its wildcard Region, which makes
+   the request's scope unknown and the default scope apply instead). When the
+   request's scope is unknown (a direct packet, or a transport code that
+   matches no local region) the default region scope is used, or unscoped
+   when none is set. A request Region's transport key is captured at receipt,
+   and the byte-identical retry reuses it; a fallback to the default Region
+   resolves that Region's key when the reply is sent.
 
 **Storm control:** the reply is scheduled at a uniform-random instant in a
 jitter window (default 15 s, node-tunable via `fleet reply <secs>`, 1–600 s)
@@ -414,7 +427,7 @@ Counter meanings:
 | `ran` | Scripts executed since boot |
 | `dup` | Messages refused because their key was already seen (the normal "re-send" case) |
 | `noid` | Messages ignored because line 1 was not `!id …` (ordinary chat on the channel) |
-| `refused` | Scripts refused: queue full, a bad `!id` key, a malformed or unknown `!` directive, a stale/unset-clock/full-store `!at` admission, or an acknowledgement the packet pool kept refusing |
+| `refused` | Scripts refused: queue full, a bad `!id` key, a malformed or unknown `!` directive, a replayed or stale message (see [Security model](#security-model)), a stale/unset-clock/full-store `!at` admission, or an acknowledgement the packet pool kept refusing |
 | `badline` | Command lines skipped at run time for being over-long |
 | `sched` | Armed `!at` scripts (`0/2`) |
 | `ackq` | Acknowledgements queued but not sent yet (`0/2`) |
@@ -519,6 +532,23 @@ filter add chan=#wardriving hops=[2,*] action=forward
 alice: !id 2026-06-13-rule-del
 filter del 2
 ```
+
+To put a rule **above** the ones already there (a block that must win over an
+existing `forward` rule), insert it at its index instead of adding it at the
+end. Index 0 exists on every repeater, whatever else its list holds:
+
+```text
+alice: !id 2026-12-22-block-spambot
+filter insert 0 srcname=SpamBot
+filter insert 0 src=5e0102ab type=advert,anonreq
+```
+
+`filter insert` and `filter replace <idx>` are index-based like `del`: send
+them once. A job that is run again after a reboot inserts the same rule a
+second time, and a `replace` resets the replaced rule's counters. Locking
+repeaters to a list of clients, and keeping the fleet channel relayed while
+they are locked, is a recipe in
+[FILTER.md](./FILTER.md#lock-a-repeater-to-named-clients).
 
 If you are not sure of the index, don't guess: run `filter list` with `!ack`
 and read the replies, or over a normal admin session per node, then send del
@@ -643,6 +673,9 @@ cli[2026-06-12-preset2-cfg] set radio 869.650,62.5,9,5
 | Reply ends with `...` | - | The reply did not fit one packet and was cut there; the text before the marker is everything that fitted. Page on with `filter list <idx+1>` (the first rule after the last complete one) |
 | Reply line ends in `..` | - | That rule is not shown whole: the repeater's listing abbreviated a rule too large for one line (see FILTER.md). `filter get <idx>` shows the rule whole |
 | Whole script refused, `refused` up | - | Unknown `!` directive, bad key characters, or a malformed `!tags`/`!ack`/`!at`/`!delay`; check the exact text |
+| Every job refused on nodes with a synced clock, `refused` up | The sending companion's clock | The message timestamp is more than 6 hours behind the node clock: fix the sender's clock. A node whose own clock is unset or behind refuses nothing on age |
+| Jobs refused after a reboot until much later | - | The node accepted a job stamped in the future (sender clock ahead) before it rebooted; `fleet forget all` over admin drops the replay floor |
+| A line replies `Err - not allowed in a fleet script` | - | The command is on the denylist; run it over a direct admin session or the console |
 | `!at` job never fired | `sched` count; `clock` reply per node | Clock not synced (below the 2025 floor → refused), or the RTC is past it and it fired already; or a reboot wiped the armed job: re-send |
 | `!at` refused, `refused` up | - | Timestamp > 300 s in the past (stale), RTC unset, or the scheduled store was full |
 | Nothing on the fleet channel is ever decrypted | `crowded` counter on the node | Core tries at most **4** candidate keys per on-air channel hash, and the packet filter's channel store is offered first. If the filter's store holds 4 *different* keys on the fleet channel's hash, the fleet key is never tried: the fleet channel goes deaf. The `crowded` counter counts the packets that were never offered to it. Fix it by removing a filter channel (`filter chan del <name>`) that shares the hash, or by using a different fleet PSK |
@@ -690,11 +723,27 @@ so it can't be orphaned from a fleet cutover by its own battery state.
 - **PSK possession = admin.** The channel key is the credential; its MAC gate
   is the only thing between the world and your scripts. Holders of the key are
   equals: there is no per-sender distinction, and tags are not authentication.
+- **Denylist:** a script line can never run `erase`, read or set `prv.key`,
+  `password`, `setperm`, `poweroff` or `shutdown`. Such a line replies
+  `Err - not allowed in a fleet script`, counts as a failed line in the `!ack`
+  summary, and the rest of the script still runs. A key holder can therefore
+  not wipe or steal a node's identity, or change who can log in, through the
+  channel. Everything else an admin can type is still available.
 - **Replay:** a captured message re-sent while the repeater is up no-ops
-  (seen table) and is still relayed. After a reboot the table is empty and the
-  replay re-runs, bounded by the re-runnable-scripts convention. If
-  cross-reboot replay protection matters to you, keep one-shot jobs out of the
-  channel and do them over direct admin.
+  (seen table) and is still relayed. Across a reboot the repeater keeps the
+  message timestamp of the newest job it accepted (`/fleet_seen`, written
+  before the job runs) and refuses any job at or below it, so a recorded
+  `reboot` or other job cannot be played back after the seen table emptied,
+  whether or not the clock is set. A repeater whose clock is set also refuses
+  a job stamped more than 6 hours in its past (room for a late re-send and
+  for clock skew; the floor above applies whatever the age). There is no bound on
+  timestamps in the future, so a node with a wrong or unset clock stays
+  manageable; a job stamped far ahead raises the floor until `fleet forget
+  all` (which, like `fleet chan set` and `fleet chan clear`, drops it).
+  Residual exposure: a recorded job that this repeater never accepted and that
+  is newer than its floor can still be played to it within the 6 hours, or
+  later while its clock is unset. Jobs received within one boot are not
+  ordered against each other, only deduplicated by key.
 - **Leak response:** treat every fleet member as compromised, rotate the PSK
   ([channel rotation](#channel-rotation-psk-response)), and `fleet off` (per
   node, over normal admin) in the meantime.

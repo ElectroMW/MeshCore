@@ -34,20 +34,38 @@
 #include "PersistUtil.h"
 #include "AdvertRateLimiter.h"
 #include "SpamScorer.h"
+#include "FlowGuard.h"
 
 // Spam scorer config: its own small file, so the frozen v7 rule records are
 // untouched. Record: version, mode (SPAM_MODE_*), threshold (1..100).
 #define SPAM_CFG_FILE          "/spam_cfg"
 #define SPAM_NAMES_FILE        "/spam_names"   // scorer name memory, so a reboot does not make regulars look new
-#define SPAM_NAMES_SAVE_S      3600
+// The scorer's memory is 8 KB on a 28 KB filesystem (nRF52), so it is written
+// rarely and as a single copy: an hour after the scorer starts, then every two
+// days if anything was scored. A failed save doubles its wait, 1 h up to 24 h.
+// Every save rewrites the flash page that holds the root directory about five
+// times (compare/round5/lfs): at one save a day, with the flow baselines, that
+// page would reach its rated 10,000 erases in under five years.
+#define SPAM_NAMES_FIRST_S     3600
+#define SPAM_NAMES_SAVE_S      (48UL * 3600UL)
+#define SPAM_NAMES_RETRY_MAX_S (24UL * 3600UL)
 #define SPAM_LINES_FILE        "/spam_lines"   // convicted-line memory (days), saved with the names
 #define SPAM_LAST_N            64     // about a day of drops on a busy repeater (~2.3 KB)
 #define SPAM_CFG_VERSION       1
 #define SPAM_CFG_RECORD_BYTES  3
 
+// Flow guard config (FlowGuard.h): its append-only fields, then a CRC-16.
+#define FLOW_CFG_FILE          "/flow_cfg"
+// Flow guard baselines (FlowGuard::stateEncode), then a CRC-16: at most 123
+// bytes, written in place when FlowGuard::stateDue(): once a day at most. No .tmp and no .bak: a torn write
+// fails the CRC and the guard starts cold.
+#define FLOW_STATE_FILE        "/flow_base"
+
 // actions
 #define FILTER_ACT_ALLOW     0
 #define FILTER_ACT_DROP      1
+#define FILTER_STASH_NO_FLOOD 0x80   // on a stashed verdict only: the scorer read the text and did not flag it,
+                                   // so the flow guard must not hold it (never returned to a caller)
 #define FILTER_ACT_FORWARD   2   // value 2 = the old logonly byte; configs
                                  // load identically across the rename
 
@@ -75,6 +93,22 @@
                               FILTER_TYPE_GRP_DATA | FILTER_TYPE_ANON_REQ | FILTER_TYPE_PATH | \
                               FILTER_TYPE_TRACE | FILTER_TYPE_MULTIPART | FILTER_TYPE_CONTROL | \
                               FILTER_TYPE_RAW)
+
+// Types that name a source node on air (src=, peer=): its 1-byte hash at
+// payload[1] on req/response/msg/path, the leading bytes of its public key at
+// payload[1] on anonreq and at payload[0] on advert. All but advert also name
+// a destination (dst=, peer=): its 1-byte hash at payload[0].
+#define FILTER_TYPE_SRC_MASK (FILTER_TYPE_REQ | FILTER_TYPE_RESPONSE | FILTER_TYPE_TXT_MSG | \
+                              FILTER_TYPE_PATH | FILTER_TYPE_ANON_REQ | FILTER_TYPE_ADVERT)
+
+// FilterRule::ext bits (record byte 187). Firmware older than these refuses a
+// record with the byte set and ends its rule list there, so a rule is never
+// loaded without the condition it was written with.
+#define FILTER_EXT_SRC      0x01   // the node list matches the packet's source
+#define FILTER_EXT_DST      0x02   // the node list matches the packet's destination
+#define FILTER_EXT_PEER     (FILTER_EXT_SRC | FILTER_EXT_DST)
+#define FILTER_EXT_SRCNAME  0x04   // `sender` holds an exact folded name (srcname=), not a pattern
+#define FILTER_EXT_ALL      (FILTER_EXT_PEER | FILTER_EXT_SRCNAME)
 
 // route_mask bits
 #define FILTER_ROUTE_FLOOD   0x01
@@ -153,9 +187,9 @@ struct FilterRule {
                            // any there. Sits in the 2 bytes v6 records left as
                            // unguaranteed tail padding before `hits`: v7 owns
                            // them now, one field plus one reserved byte.
-  // byte 187 (the last before `hits`) is padding, format-guaranteed ZERO in
-  // v7: the writer forces it and the reader refuses a v7 record that has it
-  // set, so a future field can take the byte the way type_mask_hi took 186
+  uint8_t  ext;            // FILTER_EXT_* bits; 0 in every record written before
+                           // them. Byte 187, the last before `hits`: it was
+                           // padding, format-guaranteed zero, kept for this
   uint32_t hits;           // match counter (forward/drop telemetry + validation)
   uint64_t air_ms;         // estimated on-air time (ms) billed by this rule's
                            // DROP decisions; RAM-only stat, after `hits` so it
@@ -166,6 +200,10 @@ struct FilterRule {
                             // repeater's 64-bit monotonic clock (never persisted)
   uint32_t throttle_pass;    // within-budget passes (slipped past the rule)
   bool     throttle_seen;    // a pass has been stamped (first match = free pass)
+  // src=/dst=/peer= node list. Not in the frozen record: saved as an appended
+  // field of the config file (see the persistence notes in PacketFilter.cpp).
+  uint8_t  peer_n;           // entries used; non-zero exactly when ext has a FILTER_EXT_PEER bit
+  uint8_t  peer[FILTER_PEER_MAX][5];   // per entry: byte count 1..4, then the leading ID bytes
 };
 
 // The v7 record layout is frozen: the persisted payload (struct bytes 0..187)
@@ -180,6 +218,8 @@ static_assert(offsetof(FilterRule, throttle) == 184,
               "FilterRule::throttle must stay at 184 (v7 record layout)");
 static_assert(offsetof(FilterRule, type_mask_hi) == 186,
               "FilterRule::type_mask_hi must stay at 186 (v7 record layout)");
+static_assert(offsetof(FilterRule, ext) == 187,
+              "FilterRule::ext must stay at 187 (v7 record layout)");
 static_assert(offsetof(FilterRule, hits) == 188,
               "FilterRule::hits must stay at 188: the v7 payload is frozen at 188 B");
 // FILTER_PATH_HASH_SLOTS sizes FilterRule::path, so it moves every field after
@@ -239,7 +279,15 @@ class FilterRules {
   uint32_t spam_drops;         // packets dropped by the scorer (RAM-only)
   uint32_t spam_reply_held;    // replies to a just-flagged sender: dropped (drop mode) or counted (RAM-only)
   LazySave spam_save;          // spam config dirty flag, written back by loop()
+  FlowGuard flow;              // outcome-based mesh degradation tier
+  const mesh::Packet* flow_read_pkt = NULL;   // the packet checkContent() last saw decrypted: not opaque to the flow guard
+  bool flow_no_hold = false;   // the packet about to be checked is never held by the flow guard
+  bool admin_pkt = false;      // this receive is fleet-channel traffic: not scored, not held by either tier
+  LazySave flow_save;          // flow config dirty flag, written back by loop()
   uint32_t spam_names_saved_s; // uptime of the last name-memory save attempt
+  uint32_t spam_names_wait_s;  // ...and how long after it the next one is due
+  uint32_t spam_names_mark;    // messages scored at the last good save: nothing new, nothing to write
+  bool spam_names_failed;      // the last attempt failed: the wait doubles
   // Recent flagged group texts and held replies, for `filter spam last` (RAM-only;
   // no message text).
   struct SpamFlag {
@@ -268,10 +316,12 @@ class FilterRules {
   struct {                    // verdict stashed by checkContent() for the packet
     const mesh::Packet* pkt;  // currently being relayed; consumed by checkPacket()
     uint8_t hash[MAX_HASH_SIZE];  // pointer + content hash guard against pool reuse
-    uint8_t verdict;          // FILTER_ACT_* (allow included)
+    uint8_t verdict;          // FILTER_ACT_* (allow included), with FILTER_STASH_NO_FLOOD
   } content_verdict;
   bool enabled;
   LazySave save_flag;         // needs save, written back by loop()
+  bool (*fits_fn)(void* ctx, const char* file, uint32_t bytes) = nullptr;
+  void* fits_ctx = nullptr;
 
 public:
   FilterRules();
@@ -283,6 +333,18 @@ public:
   // MyMesh::onRecvPacket() brackets one receive with this so a verdict can never
   // outlive the operation that produced it; checkPacket() also consumes it.
   void clearContentVerdict() { content_verdict.pkt = NULL; }
+  // The end (and the start) of one receive: also forget which packet
+  // checkContent() decrypted. A packet that never reached checkPacket() (path
+  // full, direct route, a policy drop) would otherwise leave the mark for the
+  // next packet handed the same pool slot, and an unreadable group packet
+  // would be judged at the ordinary hold thresholds.
+  void endReceive() { clearContentVerdict(); flow_read_pkt = NULL; admin_pkt = false; }
+  // The packet being received verified under the operator's fleet channel key.
+  // Fleet commands and node replies are short, repetitive and bursty by
+  // nature (the scorer's repeat and rate rules held them): until endReceive()
+  // the scorer does not see this packet and the flow guard does not hold it.
+  // The operator's own filter rules still apply.
+  void setAdminPacket(bool on) { admin_pkt = on; }
 
   // Fold the 32-bit millis() into the 64-bit accumulator and return it. Safe to
   // call as often as the loop runs — each call adds the time since the previous
@@ -320,7 +382,7 @@ public:
   // For a packet whose verdict was stashed by checkContent() (same buffer and
   // content hash): return that verdict without rescanning. Otherwise
   // match packet-level predicates (type/route/region/hops/len/snr/chanhash/
-  // path/hashsize; content rules are skipped) and apply the advert rate
+  // path/hashsize/src/dst/peer; content rules are skipped) and apply the advert rate
   // limiter — it runs unless the verdict is DROP, so it still applies after a
   // forward verdict. `region` is the region the packet arrived in (NULL =
   // direct-routed or unknown transport code). `est_air_ms` is the estimated
@@ -359,13 +421,21 @@ public:
   // under the old rules must not be honoured afterwards. markDirty() is the one
   // place every mutation already passes through.
   void markDirty() { clearContentVerdict(); save_flag.markDirty(); }
+
+  // Storage probe (FsSpace.h), set by the firmware. `filter add` and `filter
+  // chan add` ask it whether the config as it now stands can still be saved,
+  // and refuse the change when it cannot: without it the CLI answered OK for
+  // a rule that every save then failed to write. Unset means "fits".
+  typedef bool (*StorageFitsFn)(void* ctx, const char* file, uint32_t bytes);
+  void setStorageProbe(StorageFitsFn fn, void* ctx) { fits_fn = fn; fits_ctx = ctx; }
+  bool configFitsStorage() const;
   uint32_t getLimiterDrops() const { return limiter.getDrops(); }
 
   // Spam scorer. Scores every decrypted group text while mode != off (and the
   // filter is on), so its history is complete; it decides a packet only when
   // no rule did, so an explicit forward or drop rule always wins. Shadow mode
   // scores and counts but never drops. Config lives in SPAM_CFG_FILE.
-  SpamScorer& spamScorer() { return spam; }   // model sync swaps its weights
+  SpamScorer& spamScorer() { return spam; }   // model sync swaps its weights; the lines file writer reads it
   uint8_t getSpamMode() const { return spam.getMode(); }
   void setSpamMode(uint8_t m) { spam.setMode(m); clearContentVerdict(); spam_save.markDirty(); }
   uint8_t getSpamThreshold() const { return spam.getThreshold(); }
@@ -381,19 +451,31 @@ public:
   void formatSpamLast(char* out, size_t out_len, uint32_t now_s, int skip = 0, bool model_only = false) const;
   uint32_t uptimeSeconds() { return (uint32_t)(uptimeMillis(millis()) / 1000); }
   void loadSpam(FILESYSTEM* fs);
+  void loadSpamState(FILESYSTEM* fs);   // names and lines, once the scorer has memory to hold them
   void loadSpamNames(FILESYSTEM* fs);
   void loadSpamLines(FILESYSTEM* fs);
   bool saveSpamLines(FILESYSTEM* fs);
-  SpamScorer& spamRef() { return spam; }   // for the convicted-line file writer
   uint32_t spamNowS() { return uptimeSeconds(); }
   uint16_t getSpamLines() { return spam.convCount(uptimeSeconds()); }
-  bool saveSpamNames(FILESYSTEM* fs);   // also called by loop() every SPAM_NAMES_SAVE_S
+  void freeSpamCopies(FILESYSTEM* fs);   // boot: drop scratch/backup copies older firmware left
+  bool saveSpamNames(FILESYSTEM* fs);   // also called by loop(), see SPAM_NAMES_SAVE_S
+  uint32_t spamNamesNextSaveS() const { return spam_names_wait_s; }   // seconds from the last attempt to the next
   void spamNamesHeader(uint8_t hdr[SPAM_NAMES_HDR]);
   const uint8_t* spamNamesData() const { return spam.namesData(); }
   bool isSpamWarming() const { return spam.isWarming(); }
   bool spamNamesLoaded() const { return spam.namesLoaded(); }
   uint32_t spamWarmRemaining() { return spam.warmRemaining(uptimeSeconds()); }
   void saveSpam(FILESYSTEM* fs);
+  // Flow guard: sees every packet the filter sees; in hold mode it decides a
+  // packet only when no rule did. The CLI changes RAM only; loop() saves.
+  FlowGuard& flowGuard() { return flow; }
+  void loadFlow(FILESYSTEM* fs);
+  void saveFlow(FILESYSTEM* fs);
+  void loadFlowState(FILESYSTEM* fs);
+  bool saveFlowState(FILESYSTEM* fs);
+  // Set before checkPacket() for a packet the flow guard must not hold (a
+  // verified fleet-channel packet); it stays set until the next call.
+  void setFlowNoHold(bool on) { flow_no_hold = on; }
   uint32_t getBudgetAborts() const { return budget_aborts; }
   uint64_t getAirSavedMs() const { return air_saved_ms; }   // airtime not relayed (drops)
   uint64_t getAirEvaluatedMs() const { return air_evaluated_ms; }
@@ -416,6 +498,10 @@ private:
   void billEvaluated(uint32_t est_air_ms) { air_evaluated_ms += est_air_ms; }
   void billSaved(uint32_t est_air_ms) { air_saved_ms += est_air_ms; }
   bool regexMatches(const char* pattern, const char* subject);
+  // sender= pattern, or the exact folded name of srcname=
+  bool senderMatches(const FilterRule* r, const char* sender);
+  // Feed the flow guard one heard packet; true when it holds the packet (airtime billed).
+  bool flowHolds(const mesh::Packet* pkt, uint64_t now_millis, uint32_t est_air_ms, bool may_hold);
   bool channelMatchesStore(const FilterRule* r, const mesh::GroupChannel& channel) const;
   // match gates + commit, shared by checkPacket()/checkContent(): run the prob
   // roll and the throttle gate; when the rule decides, record the hit, bill

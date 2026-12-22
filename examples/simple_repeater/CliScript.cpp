@@ -45,6 +45,19 @@ static bool validKey(const char* key) {
   return cliValidToken(key, FLEET_CLI_KEY_LEN);
 }
 
+bool cliScriptLineDenied(const char* line) {
+  while (*line == ' ') line++;
+  if (strlen(line) > 4 && line[2] == '|') line += 3;   // companion "xx|" prefix
+  while (*line == ' ') line++;
+  static const char* const kDenied[] = {
+    "erase", "password", "setperm", "poweroff", "shutdown", "get prv.key", "set prv.key",
+  };
+  for (size_t i = 0; i < sizeof(kDenied) / sizeof(kDenied[0]); i++) {
+    if (strncmp(line, kDenied[i], strlen(kDenied[i])) == 0) return true;
+  }
+  return false;
+}
+
 // ---------------------------------------------------------------- directives
 
 // "!delay <ms>": 1..FLEET_DELAY_MAX_MS milliseconds. The pause bounds how long
@@ -200,7 +213,8 @@ CliEnqueue CliScriptRunner::parse(const char* text, CliScriptMeta* meta) {
 }
 
 CliEnqueue CliScriptRunner::enqueue(const char* text, const uint8_t* chan_secret,
-                                    uint8_t chan_hash, uint8_t radio_profile) {
+                                    uint8_t chan_hash, uint8_t radio_profile,
+                                    const CliReplyScope& reply_scope) {
   CliScriptMeta meta;
   CliEnqueue rc = parse(text, &meta);
   if (rc == CLI_ENQUEUE_NO_ID) { noid++; return rc; }
@@ -220,6 +234,7 @@ CliEnqueue CliScriptRunner::enqueue(const char* text, const uint8_t* chan_secret
   slot->ack = meta.ack;
   slot->body_off = meta.body_off;
   slot->radio_profile = radio_profile;
+  slot->reply_scope = reply_scope;
   if (chan_secret != NULL) {
     memcpy(slot->chan_secret, chan_secret, sizeof(slot->chan_secret));
     slot->chan_hash = chan_hash;
@@ -230,7 +245,8 @@ CliEnqueue CliScriptRunner::enqueue(const char* text, const uint8_t* chan_secret
 
 bool CliScriptRunner::enqueueValidated(const char* text, const char* key, uint8_t ack,
                                        uint16_t body_off, const uint8_t* chan_secret,
-                                       uint8_t chan_hash, uint8_t radio_profile) {
+                                       uint8_t chan_hash, uint8_t radio_profile,
+                                       const CliReplyScope& reply_scope) {
   if (pending_count >= FLEET_CLI_QUEUE_DEPTH) return false;
   if (strlen(key) > FLEET_CLI_KEY_LEN) return false;   // defensive; callers pass parsed keys
   CliPendingScript* slot = &pending[pending_count++];
@@ -240,6 +256,7 @@ bool CliScriptRunner::enqueueValidated(const char* text, const char* key, uint8_
   slot->ack = ack;
   slot->body_off = body_off;
   slot->radio_profile = radio_profile;
+  slot->reply_scope = reply_scope;
   if (chan_secret != NULL) {
     memcpy(slot->chan_secret, chan_secret, sizeof(slot->chan_secret));
     slot->chan_hash = chan_hash;
@@ -312,7 +329,10 @@ bool CliScriptRunner::run(CliExecFn fn, void* ctx, CliRunResult* out) {
     // a line the serial CLI could not take whole is skipped, the run continues
     if (strlen(line) >= FLEET_CLI_LINE_MAX) { badline++; continue; }
     reply[0] = 0;
-    fn(ctx, slot->key, line, reply);
+    // a denied command is refused here, at the one place every script line
+    // passes, and reported like any failing line so an !ack names it
+    if (cliScriptLineDenied(line)) snprintf(reply, CLI_REPLY_MAX, "%s", FLEET_DENIED_REPLY);
+    else fn(ctx, slot->key, line, reply);
     slot->ran_count++;
     snprintf(slot->last_reply, sizeof(slot->last_reply), "%s", reply);
     if (cliIsErrorReply(reply) && slot->first_err[0] == 0) {
@@ -341,6 +361,7 @@ bool CliScriptRunner::run(CliExecFn fn, void* ctx, CliRunResult* out) {
     memcpy(out->chan_secret, slot->chan_secret, sizeof(out->chan_secret));
     out->chan_hash = slot->chan_hash;
     out->radio_profile = slot->radio_profile;
+    out->reply_scope = slot->reply_scope;
   }
 
   pending_count--;

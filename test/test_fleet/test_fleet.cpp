@@ -1109,7 +1109,8 @@ static GroupTextPayload makeGroupTextTs(const char* sender, const char* text, ui
 }
 
 static GroupTextPayload makeGroupText(const char* sender, const char* text) {
-  return makeGroupTextTs(sender, text, 12345);
+  // the HookEnv clock: a fresh job (the replay gate refuses a stale one)
+  return makeGroupTextTs(sender, text, 1800000000UL);
 }
 
 // The packet the core hands onGroupDataRecv(): the payload is the channel hash
@@ -1129,10 +1130,11 @@ static mesh::Packet makeGroupPacket(uint8_t type, uint8_t hash, const GroupTextP
 // deliver a decrypted group message to the hook the way MyMesh does
 static void groupRecv(FleetManager& f, uint8_t type, const mesh::GroupChannel& c,
                       const GroupTextPayload& p,
-                      uint8_t radio_profile = RADIO_PROFILE_PRIMARY) {
+                      uint8_t radio_profile = RADIO_PROFILE_PRIMARY,
+                      const CliReplyScope& reply_scope = defaultReplyScope()) {
   mesh::Packet pkt = makeGroupPacket(type, c.hash[0], p);
   pkt.setRxProfile(radio_profile);
-  f.onGroupData(&pkt, type, c, p.data, p.len);
+  f.onGroupData(&pkt, type, c, p.data, p.len, reply_scope);
 }
 
 // replay a neighbour repeater's rebroadcast of a sent packet, arriving at
@@ -1148,6 +1150,7 @@ struct SentReply {
   uint8_t secret[PUB_KEY_SIZE];
   uint8_t hash;                        // channel hash
   uint8_t radio_profile = RADIO_PROFILE_PRIMARY;
+  CliReplyScope reply_scope = defaultReplyScope();
   uint32_t ts = 0;                     // group-text timestamp
   std::string name;                    // the sender name the reply carried
   std::string body;
@@ -1174,13 +1177,14 @@ struct HookEnv {
   static const char* nameFn(void* ctx) { return ((HookEnv*)ctx)->name.c_str(); }
   static bool sendFn(void* ctx, const uint8_t* secret, uint8_t hash, uint32_t ts,
                      const char* sender_name, const char* body, uint8_t radio_profile,
-                     uint8_t* out_pkt_hash) {
+                     const CliReplyScope& reply_scope, uint8_t* out_pkt_hash) {
     auto* e = (HookEnv*)ctx;
     if (e->next_send_fails) { e->next_send_fails = false; return false; }
     if (e->send_failures > 0) { e->send_failures--; return false; }
     SentReply r;
     r.hash = hash;
     r.radio_profile = radio_profile;
+    r.reply_scope = reply_scope;
     r.ts = ts;
     r.name = sender_name;
     r.body = body;
@@ -1218,9 +1222,9 @@ struct FleetHooksTest : public ::testing::Test {
   }
   void TearDown() override { g_mock_millis = 0; }
 
-  void deliver(const char* text) {
+  void deliver(const char* text, const CliReplyScope& reply_scope = defaultReplyScope()) {
     GroupTextPayload p = makeGroupText("alice", text);
-    groupRecv(fleet, PAYLOAD_TYPE_GRP_TXT, chan, p);
+    groupRecv(fleet, PAYLOAD_TYPE_GRP_TXT, chan, p, RADIO_PROFILE_PRIMARY, reply_scope);
   }
   // one runScripts pass, mirroring MyMesh::loop()
   bool pass() { fleet.runScripts(ExecRecorder::fn, &env.rec); return env.rec.lines.size() > 0; }
@@ -1323,6 +1327,119 @@ TEST_F(FleetHooksTest, AckKeepsSecondaryOrigin) {
   fleet.runScripts(ExecRecorder::fn, &env.rec);
   ASSERT_EQ(env.sent.size(), (size_t)1);
   EXPECT_EQ(env.sent[0].radio_profile, RADIO_PROFILE_SECONDARY);
+}
+
+// The reply goes back on the scope the request arrived on: the decision is
+// captured at receipt, because recv_pkt_region only describes the packet in the
+// receive path and the fleet sends later.
+TEST_F(FleetHooksTest, AckCarriesTheRequestScope) {
+  CliReplyScope req;
+  memset(&req, 0, sizeof(req));
+  req.scope = mesh::REPLY_SCOPE_REQUEST;
+  for (size_t i = 0; i < sizeof(req.key); i++) req.key[i] = (uint8_t)(0xA0 + i);
+
+  deliver("!id k1\n!ack\nset a", req);
+  ASSERT_TRUE(pass());
+  g_mock_millis += env.jitter;
+  fleet.runScripts(ExecRecorder::fn, &env.rec);
+  ASSERT_EQ(env.sent.size(), (size_t)1);
+  EXPECT_EQ(env.sent[0].reply_scope.scope, mesh::REPLY_SCOPE_REQUEST);
+  EXPECT_EQ(memcmp(env.sent[0].reply_scope.key, req.key, sizeof(req.key)), 0);
+}
+
+// A requester that chose un-scoped gets an un-scoped reply.
+TEST_F(FleetHooksTest, AckMirrorsAnUnscopedRequest) {
+  CliReplyScope req = defaultReplyScope();
+  req.scope = mesh::REPLY_SCOPE_NONE;
+  deliver("!id k1\n!ack\nset a", req);
+  ASSERT_TRUE(pass());
+  g_mock_millis += env.jitter;
+  fleet.runScripts(ExecRecorder::fn, &env.rec);
+  ASSERT_EQ(env.sent.size(), (size_t)1);
+  EXPECT_EQ(env.sent[0].reply_scope.scope, mesh::REPLY_SCOPE_NONE);
+}
+
+// Each queued script keeps its own captured scope: the second must not inherit
+// the first's, which a live recv_pkt_region read at send time would do.
+TEST_F(FleetHooksTest, EachQueuedScriptKeepsItsOwnScope) {
+  CliReplyScope first;
+  memset(&first, 0, sizeof(first));
+  first.scope = mesh::REPLY_SCOPE_REQUEST;
+  memset(first.key, 0x11, sizeof(first.key));
+  CliReplyScope second = defaultReplyScope();
+  second.scope = mesh::REPLY_SCOPE_NONE;
+
+  deliver("!id k1\n!ack\nset a", first);
+  deliver("!id k2\n!ack\nset b", second);
+  ASSERT_TRUE(pass());   // k1
+  ASSERT_TRUE(pass());   // k2
+  ASSERT_EQ(fleet.getReplyCount(), 2);
+
+  g_mock_millis += env.jitter;
+  fleet.runScripts(ExecRecorder::fn, &env.rec);
+  ASSERT_EQ(env.sent.size(), (size_t)2);
+  EXPECT_EQ(env.sent[0].reply_scope.scope, mesh::REPLY_SCOPE_REQUEST);
+  EXPECT_EQ(memcmp(env.sent[0].reply_scope.key, first.key, sizeof(first.key)), 0);
+  EXPECT_EQ(env.sent[1].reply_scope.scope, mesh::REPLY_SCOPE_NONE);
+}
+
+// An !at job fires long after the request arrived; it keeps the scope too.
+TEST_F(FleetHooksTest, AtJobKeepsTheRequestScope) {
+  CliReplyScope req;
+  memset(&req, 0, sizeof(req));
+  req.scope = mesh::REPLY_SCOPE_REQUEST;
+  memset(req.key, 0x5A, sizeof(req.key));
+
+  deliver("!id k1\n!at 1800000600\n!ack\nset a", req);
+  pass();   // armed only: nothing runs
+  EXPECT_EQ(fleet.getSchedCount(), 1);
+
+  env.clock_now = 1800000600;
+  ASSERT_TRUE(pass());
+  g_mock_millis += env.jitter;
+  fleet.runScripts(ExecRecorder::fn, &env.rec);
+  ASSERT_EQ(env.sent.size(), (size_t)1);
+  EXPECT_EQ(env.sent[0].reply_scope.scope, mesh::REPLY_SCOPE_REQUEST);
+  EXPECT_EQ(memcmp(env.sent[0].reply_scope.key, req.key, sizeof(req.key)), 0);
+}
+
+// A locally originated alert has no request to mirror: the default scope.
+TEST_F(FleetHooksTest, AlertUsesTheDefaultScope) {
+  ASSERT_TRUE(fleet.sendAlert("battery low"));
+  ASSERT_EQ(env.sent.size(), (size_t)1);
+  EXPECT_EQ(env.sent[0].reply_scope.scope, mesh::REPLY_SCOPE_DEFAULT);
+}
+
+// The resolver that turns what the receive path knows into the captured scope.
+// MyMesh is not built in any native environment, so this is the seam that keeps
+// the mapping covered: a scoped request copies its Region key, an unscoped
+// flood mirrors as NONE, and an unknown scope falls back to the default.
+TEST(ReplyScopeForRecv, ScopedRequestCopiesTheRegionKey) {
+  uint8_t key[16];
+  for (size_t i = 0; i < sizeof(key); i++) key[i] = (uint8_t)(0xA0 + i);
+
+  CliReplyScope s = makeReplyScope(true, false, key, true);
+  EXPECT_EQ(s.scope, mesh::REPLY_SCOPE_REQUEST);
+  EXPECT_EQ(memcmp(s.key, key, sizeof(key)), 0);
+}
+
+TEST(ReplyScopeForRecv, UnscopedFloodMirrorsNoneEvenWithADefault) {
+  uint8_t key[16];
+  memset(key, 0x5A, sizeof(key));   // must not be copied: NONE carries no key
+
+  CliReplyScope s = makeReplyScope(false, true, key, true);
+  EXPECT_EQ(s.scope, mesh::REPLY_SCOPE_NONE);
+  for (size_t i = 0; i < sizeof(s.key); i++) EXPECT_EQ(s.key[i], 0) << "byte " << i;
+}
+
+TEST(ReplyScopeForRecv, UnknownScopeFallsBackToTheDefault) {
+  CliReplyScope s = makeReplyScope(false, false, nullptr, true);
+  EXPECT_EQ(s.scope, mesh::REPLY_SCOPE_DEFAULT);
+}
+
+TEST(ReplyScopeForRecv, NoScopeAtAllIsUnscoped) {
+  CliReplyScope s = makeReplyScope(false, false, nullptr, false);
+  EXPECT_EQ(s.scope, mesh::REPLY_SCOPE_NONE);
 }
 
 // The jitter deadline crosses the millis() rollover: the reply is still due
@@ -1580,6 +1697,27 @@ TEST_F(FleetHooksTest, AckRetryIsByteIdentical) {
   env.sent[0].pkt.calculatePacketHash(h0);
   env.sent[1].pkt.calculatePacketHash(h1);
   EXPECT_EQ(memcmp(h0, h1, MAX_HASH_SIZE), 0);
+}
+
+// The byte-identical retry also re-uses the captured reply scope: the retry
+// must retrace the request's path exactly.
+TEST_F(FleetHooksTest, AckRetryKeepsTheRequestScope) {
+  CliReplyScope req;
+  memset(&req, 0, sizeof(req));
+  req.scope = mesh::REPLY_SCOPE_REQUEST;
+  memset(req.key, 0x33, sizeof(req.key));
+
+  deliver("!id k1\n!ack\nset a", req);
+  ASSERT_TRUE(pass());
+  g_mock_millis += env.jitter;
+  fleet.runScripts(ExecRecorder::fn, &env.rec);
+  g_mock_millis += FLEET_ACK_REPEAT_WINDOW_MS;
+  fleet.runScripts(ExecRecorder::fn, &env.rec);
+  ASSERT_EQ(env.sent.size(), (size_t)2);
+  for (const SentReply& r : env.sent) {
+    EXPECT_EQ(r.reply_scope.scope, mesh::REPLY_SCOPE_REQUEST);
+    EXPECT_EQ(memcmp(r.reply_scope.key, req.key, sizeof(req.key)), 0);
+  }
 }
 
 // The repeat-confirmation window crosses the millis() rollover: the resend
@@ -2008,7 +2146,7 @@ TEST_F(FleetHooksTest, CheckForwardExemptsOnlyTheVerifiedFleetPacket) {
   // the core delivers a fleet-channel packet only after its MAC verified, and
   // that packet is the one the battery gate must not see
   mesh::Packet txt = makeGroupPacket(PAYLOAD_TYPE_GRP_TXT, chan.hash[0], p);
-  fleet.onGroupData(&txt, PAYLOAD_TYPE_GRP_TXT, chan, p.data, p.len);
+  fleet.onGroupData(&txt, PAYLOAD_TYPE_GRP_TXT, chan, p.data, p.len, defaultReplyScope());
   EXPECT_FALSE(fleet.checkForward(&txt));
   // the same content relayed with a longer path is still the same packet
   mesh::Packet relayed = txt;
@@ -2017,7 +2155,7 @@ TEST_F(FleetHooksTest, CheckForwardExemptsOnlyTheVerifiedFleetPacket) {
   // GRP_DATA verified under the fleet key is exempt the same way
   GroupTextPayload q = makeGroupText("bob", "data");
   mesh::Packet data = makeGroupPacket(PAYLOAD_TYPE_GRP_DATA, chan.hash[0], q);
-  fleet.onGroupData(&data, PAYLOAD_TYPE_GRP_DATA, chan, q.data, q.len);
+  fleet.onGroupData(&data, PAYLOAD_TYPE_GRP_DATA, chan, q.data, q.len, defaultReplyScope());
   EXPECT_FALSE(fleet.checkForward(&data));
   // any other group packet, even on the same hash byte, defers to the gate
   GroupTextPayload r = makeGroupText("eve", "hello from another channel");
@@ -2042,7 +2180,7 @@ TEST_F(FleetHooksTest, CheckForwardExemptsOnlyTheVerifiedFleetPacket) {
 TEST_F(FleetHooksTest, ForeignChannelWithSameHashKeepsGateApplied) {
   GroupTextPayload p = makeGroupText("bob", "!id f2\nset a");
   mesh::Packet fleet_pkt = makeGroupPacket(PAYLOAD_TYPE_GRP_TXT, chan.hash[0], p);
-  fleet.onGroupData(&fleet_pkt, PAYLOAD_TYPE_GRP_TXT, chan, p.data, p.len);
+  fleet.onGroupData(&fleet_pkt, PAYLOAD_TYPE_GRP_TXT, chan, p.data, p.len, defaultReplyScope());
   ASSERT_FALSE(fleet.checkForward(&fleet_pkt));
 
   mesh::GroupChannel other;
@@ -2051,7 +2189,7 @@ TEST_F(FleetHooksTest, ForeignChannelWithSameHashKeepsGateApplied) {
   other.hash[0] = chan.hash[0];                 // forced collision
   GroupTextPayload o = makeGroupText("eve", "hello");
   mesh::Packet other_pkt = makeGroupPacket(PAYLOAD_TYPE_GRP_TXT, chan.hash[0], o);
-  fleet.onGroupData(&other_pkt, PAYLOAD_TYPE_GRP_TXT, other, o.data, o.len);
+  fleet.onGroupData(&other_pkt, PAYLOAD_TYPE_GRP_TXT, other, o.data, o.len, defaultReplyScope());
   EXPECT_TRUE(fleet.checkForward(&other_pkt));  // gate decides, not exempt
   EXPECT_FALSE(fleet.checkForward(&fleet_pkt)); // the fleet packet still is
 }
@@ -2420,6 +2558,19 @@ TEST_F(FleetHooksTest, FleetOffFromInsideRunningScriptIsSafe) {
   EXPECT_EQ(fleet.getScripts().getPendingCount(), 0);
 }
 
+// The filter asks this before scoring: fleet traffic is never the spam
+// scorer's or the flow guard's to hold, enabled here or not.
+TEST_F(FleetHooksTest, FleetChannelIsRecognisedByItsKeyOnly) {
+  EXPECT_TRUE(fleet.isFleetChannel(chan));
+  mesh::GroupChannel other = chan;
+  other.secret[5] ^= 0x01;   // same on-air hash byte, another key
+  EXPECT_FALSE(fleet.isFleetChannel(other));
+  fleet.setEnabled(false);
+  EXPECT_TRUE(fleet.isFleetChannel(chan));   // `fleet off` here: still the operator's channel to relay
+  FleetManager none;
+  EXPECT_FALSE(none.isFleetChannel(chan));   // no channel configured
+}
+
 TEST_F(FleetHooksTest, ReSendOfCancelledJobStaysConsumed) {
   deliver("!id cx\nset a");
   fleet.setEnabled(false);
@@ -2428,4 +2579,197 @@ TEST_F(FleetHooksTest, ReSendOfCancelledJobStaysConsumed) {
   deliver("!id cx\nset a");               // same key: consumed, not re-run
   EXPECT_EQ(fleet.getScripts().getPendingCount(), 0);
   EXPECT_EQ(fleet.getScripts().getDup(), (uint32_t)1);
+}
+
+// ---------------------------------------------------------------- replay gate
+// (audit A-04) The seen ring is RAM only, so before this gate a job recorded
+// off air ran again after every reboot.
+
+struct FleetReplayTest : public FleetHooksTest {
+  void deliverTs(const char* text, uint32_t ts) {
+    GroupTextPayload p = makeGroupTextTs("alice", text, ts);
+    groupRecv(fleet, PAYLOAD_TYPE_GRP_TXT, chan, p, RADIO_PROFILE_PRIMARY, defaultReplyScope());
+  }
+  // a reboot: a fresh manager over the same filesystem, wired like SetUp()
+  void rebootInto(FleetManager& next) {
+    next.begin(&fs);
+    next.setClock(HookEnv::timeFn, &env);
+    next.setJitter(HookEnv::jitterFn, &env);
+    next.setNameProvider(HookEnv::nameFn, &env);
+    next.setSender(HookEnv::sendFn, &env);
+  }
+  void deliverTo(FleetManager& f, const char* text, uint32_t ts) {
+    GroupTextPayload p = makeGroupTextTs("alice", text, ts);
+    groupRecv(f, PAYLOAD_TYPE_GRP_TXT, chan, p, RADIO_PROFILE_PRIMARY, defaultReplyScope());
+  }
+};
+
+TEST_F(FleetReplayTest, StaleJobRefusedWhenClockIsSet) {
+  deliverTs("!id old\nset a", env.clock_now - FLEET_JOB_STALE_SECS - 1);
+  EXPECT_EQ(fleet.getScripts().getPendingCount(), 0);
+  EXPECT_EQ(fleet.getScripts().getRefused(), (uint32_t)1);
+  EXPECT_FALSE(fleet.getScripts().keySeen("old"));
+  deliverTs("!id edge\nset a", env.clock_now - FLEET_JOB_STALE_SECS);   // inside the window
+  EXPECT_EQ(fleet.getScripts().getPendingCount(), 1);
+}
+
+TEST_F(FleetReplayTest, StaleWindowIsSixHours) {
+  EXPECT_EQ((long)FLEET_JOB_STALE_SECS, 6L * 3600L);
+  deliverTs("!id late\nset a", env.clock_now - 5UL * 3600UL);   // an operator sending it again, hours late
+  EXPECT_EQ(fleet.getScripts().getPendingCount(), 1);
+  EXPECT_EQ(fleet.getScripts().getRefused(), (uint32_t)0);
+}
+
+TEST_F(FleetReplayTest, FloorRefusesInsideTheSixHourWindow) {
+  // accepted before a reboot: the persisted floor refuses it and anything older, however recent
+  flushSave();
+  deliverTs("!id j1\nset a", env.clock_now - 60);
+  fleet.loop(&fs);
+  ASSERT_TRUE(fs.exists("/fleet_seen"));
+  FleetManager next;
+  rebootInto(next);
+  deliverTo(next, "!id j1b\nset a", env.clock_now - 60);    // at the floor
+  deliverTo(next, "!id j0\nset a", env.clock_now - 3600);   // below it, well inside 6 h
+  EXPECT_EQ(next.getScripts().getPendingCount(), 0);
+  EXPECT_EQ(next.getScripts().getRefused(), (uint32_t)2);
+  deliverTo(next, "!id j2\nset a", env.clock_now - 59);     // above it
+  EXPECT_EQ(next.getScripts().getPendingCount(), 1);
+}
+
+TEST_F(FleetReplayTest, SenderClockAheadIsNotRefused) {
+  // no future bound: a node whose clock runs behind must stay manageable
+  deliverTs("!id ahead\nset a", env.clock_now + 86400UL * 400);
+  EXPECT_EQ(fleet.getScripts().getPendingCount(), 1);
+}
+
+TEST_F(FleetReplayTest, UnsetClockAcceptsWhenNothingIsRecorded) {
+  env.clock_now = 0;
+  deliverTs("!id k1\nset a", 1800000000UL);
+  EXPECT_EQ(fleet.getScripts().getPendingCount(), 1);
+}
+
+TEST_F(FleetReplayTest, FloorIsOnDiskBeforeTheJobRuns) {
+  flushSave();   // the config, so the next boot has the channel
+  deliverTs("!id rb\nreboot", 1800000000UL);
+  EXPECT_FALSE(fs.exists("/fleet_seen"));   // nothing written in the receive path
+  fleet.loop(&fs);                          // MyMesh::loop runs this before runScripts
+  ASSERT_TRUE(fs.exists("/fleet_seen"));
+  EXPECT_EQ(fs.files["/fleet_seen"].size(), (size_t)9);
+  EXPECT_FALSE(fs.exists("/fleet_seen.bak"));
+  EXPECT_EQ(fleet.getJobFloor(), (uint32_t)1800000000UL);
+}
+
+TEST_F(FleetReplayTest, ReplayAfterRebootRefusedEvenWithUnsetClock) {
+  flushSave();
+  deliverTs("!id rb\nreboot", 1800000000UL);
+  fleet.loop(&fs);
+  ASSERT_TRUE(pass());
+
+  env.clock_now = 0;   // the RTC lost its time in the reboot
+  FleetManager next;
+  rebootInto(next);
+  EXPECT_FALSE(next.getScripts().keySeen("rb"));   // the ring is empty again
+  deliverTo(next, "!id rb\nreboot", 1800000000UL);        // the recorded packet
+  deliverTo(next, "!id older\nset a", 1799999000UL);      // and an older one
+  EXPECT_EQ(next.getScripts().getPendingCount(), 0);
+  EXPECT_EQ(next.getScripts().getRefused(), (uint32_t)2);
+  deliverTo(next, "!id fresh\nset a", 1800000001UL);      // the operator's next job
+  EXPECT_EQ(next.getScripts().getPendingCount(), 1);
+}
+
+TEST_F(FleetReplayTest, JobsOfOneBootMayArriveOutOfOrder) {
+  deliverTs("!id b\nset b", 1800000005UL);
+  deliverTs("!id a\nset a", 1800000001UL);   // flooded the long way round
+  EXPECT_EQ(fleet.getScripts().getPendingCount(), 2);
+  EXPECT_EQ(fleet.getJobFloor(), (uint32_t)1800000005UL);   // the newest is kept
+}
+
+TEST_F(FleetReplayTest, DuplicateInTheRingStaysADuplicate) {
+  deliverTs("!id k1\nset a", 1800000000UL);
+  deliverTs("!id k1\nset a", 1800000000UL);
+  EXPECT_EQ(fleet.getScripts().getDup(), (uint32_t)1);
+  EXPECT_EQ(fleet.getScripts().getRefused(), (uint32_t)0);
+}
+
+TEST_F(FleetReplayTest, RefusedJobDoesNotMoveTheFloor) {
+  deliverTs("!id k1\n!tags roof\nset a", 1800000100UL);   // not our tag
+  EXPECT_EQ(fleet.getJobFloor(), (uint32_t)0);
+  const size_t writes = fs.write_open_attempts;
+  fleet.loop(&fs);
+  EXPECT_EQ(fs.write_open_attempts, writes);
+}
+
+TEST_F(FleetReplayTest, ForgetAllAndChannelChangeDropTheFloor) {
+  flushSave();
+  deliverTs("!id k1\nset a", 1800000000UL);
+  fleet.loop(&fs);
+  ASSERT_TRUE(fs.exists("/fleet_seen"));
+  EXPECT_EQ(cli(fleet, "forget all"), "OK - seen table cleared");
+  EXPECT_EQ(fleet.getJobFloor(), (uint32_t)0);
+  flushSave();
+  EXPECT_FALSE(fs.exists("/fleet_seen"));
+
+  FleetManager next;
+  rebootInto(next);
+  deliverTo(next, "!id k1\nset a", 1800000000UL);   // deliberately re-armed
+  EXPECT_EQ(next.getScripts().getPendingCount(), 1);
+  ASSERT_TRUE(next.setChannel(psk32hex().c_str()));
+  EXPECT_EQ(next.getJobFloor(), (uint32_t)0);
+}
+
+TEST_F(FleetReplayTest, CorruptFloorFileMeansNoFloor) {
+  flushSave();
+  deliverTs("!id k1\nset a", 1800000000UL);
+  fleet.loop(&fs);
+  fs.files["/fleet_seen"][4] ^= 0x01;
+  FleetManager next;
+  rebootInto(next);
+  EXPECT_EQ(next.getJobFloor(), (uint32_t)0);
+  deliverTo(next, "!id k2\nset a", 1800000000UL);
+  EXPECT_EQ(next.getScripts().getPendingCount(), 1);
+}
+
+TEST_F(FleetReplayTest, FailedFloorWriteIsRetried) {
+  deliverTs("!id k1\nset a", 1800000000UL);
+  fs.fail_open = true;
+  fleet.loop(&fs);
+  EXPECT_FALSE(fs.exists("/fleet_seen"));
+  fs.fail_open = false;
+  fleet.loop(&fs);                 // not hammered: waits out the lazy delay
+  EXPECT_FALSE(fs.exists("/fleet_seen"));
+  flushSave();                     // one failure doubles the wait (LazySave back-off)
+  EXPECT_FALSE(fs.exists("/fleet_seen"));
+  flushSave();
+  EXPECT_TRUE(fs.exists("/fleet_seen"));
+}
+
+// ---------------------------------------------------------------- denylist
+
+TEST(FleetDenyTest, DeniedCommands) {
+  EXPECT_TRUE(cliScriptLineDenied("erase"));
+  EXPECT_TRUE(cliScriptLineDenied("  erase"));
+  EXPECT_TRUE(cliScriptLineDenied("01|erase"));
+  EXPECT_TRUE(cliScriptLineDenied("get prv.key"));
+  EXPECT_TRUE(cliScriptLineDenied("set prv.key 00112233"));
+  EXPECT_TRUE(cliScriptLineDenied("password hunter2"));
+  EXPECT_TRUE(cliScriptLineDenied("setperm 0011 0"));
+  EXPECT_TRUE(cliScriptLineDenied("poweroff"));
+  EXPECT_TRUE(cliScriptLineDenied("shutdown"));
+  EXPECT_FALSE(cliScriptLineDenied("reboot"));
+  EXPECT_FALSE(cliScriptLineDenied("get name"));
+  EXPECT_FALSE(cliScriptLineDenied("set name erase"));
+  EXPECT_FALSE(cliScriptLineDenied("set guest.password x"));
+  EXPECT_FALSE(cliScriptLineDenied("filter add drop type txt"));
+  EXPECT_FALSE(cliScriptLineDenied(""));
+}
+
+TEST_F(FleetReplayTest, DeniedLineNeverReachesTheCliAndIsReported) {
+  deliver("!id d1\n!ack\nset a\nerase\nget prv.key");
+  ASSERT_TRUE(pass());
+  ASSERT_EQ(env.rec.lines.size(), (size_t)1);   // only the allowed line ran
+  EXPECT_EQ(env.rec.lines[0], "set a");
+  g_mock_millis += env.jitter;
+  fleet.runScripts(ExecRecorder::fn, &env.rec);
+  ASSERT_EQ(env.sent.size(), (size_t)1);
+  EXPECT_NE(env.sent[0].body.find(FLEET_DENIED_REPLY), std::string::npos);
 }
