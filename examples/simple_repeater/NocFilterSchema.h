@@ -8,6 +8,8 @@ struct NocRuleMatch {
   uint8_t origin[mesh::noc::PublicKeySize] = {};
   uint16_t originThrottleSeconds = 0;
   bool hasOrigin = false;
+  uint8_t order = 0x80;
+  uint8_t leaseUnits = 4;
 };
 
 class NocFilterSchema final : public mesh::noc::Handler, public FilterRuleOverlay {
@@ -20,6 +22,7 @@ public:
   void publisherRemoved(const uint8_t* publisher) override;
   int ruleCount(uint64_t now) override;
   FilterRule* ruleAt(int index) override;
+  uint16_t publisherBit(int index) const override;
   void applySpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const override;
   void clearSpamPolicy() override;
   bool matchesChannel(int index, const mesh::GroupChannel& channel) override;
@@ -59,6 +62,8 @@ private:
   Slot _slots[MaxRules];
   SpamLease _spam[mesh::noc::MaxPublishers];
   int _ruleCount = 0;
+  uint8_t _ordered[MaxRules];
+  uint16_t _publisherBits[MaxRules];
   AdvertBudget _advertBudgets[16];
 
   void clearAdvertBudgets(size_t slot);

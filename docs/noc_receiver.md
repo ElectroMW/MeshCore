@@ -2,21 +2,33 @@
 
 The repeater can receive signed NOC v1.0.0 Group Data on the public hashtag
 channel `#noc` under pilot application ID `0xFFB7`. It trusts no publishers
-by default. To configure it, use the USB serial console.
+by default. Configure it over USB or through the repeater CLI after logging
+in as an admin over LoRa. Guest, read-only and read-write logins do not grant
+NOC configuration access. NOC feed packets and fleet scripts cannot configure
+the receiver.
 
 | Command | Effect |
 | --- | --- |
-| `noc` | Show the channel, trusted keys and group names |
+| `noc` | Show the channel, key and group counts, channel-tag opt-in and schema handler count. USB also lists the keys and groups |
+| `noc keys [n]` | Read one full public key with its index and total |
+| `noc groups [n]` | Read one full group name with its index and total |
 | `noc trust <public-key>` | Enroll a publisher by full 64-digit hexadecimal public key |
 | `noc untrust <public-key>` | Revoke a publisher and clear its feed policy |
 | `noc join <group name>` / `noc leave <group name>` | Change which named targets can apply rules |
 | `noc channel #name` | Override the public hashtag channel |
 | `noc chanhash on` / `noc chanhash off` | Allow feed rules that match a Group Data or group-text channel tag |
-| `noc reset` | Save an empty enrollment and restore the default channel |
+| `noc reset` | Clear all publisher and group enrollment, restore `#noc` and turn off channel-tag opt-in |
+
+Pages are numbered from 1. Omit the page to read the first entry. Each page
+fits in one LoRa reply, including a full 64-digit key or 63-byte group name.
+A successful `noc trust` reply shows the first and last four bytes of the
+stored key. If a reply is lost, send the command again as a fresh CLI
+message. Repeating a successful trust or join returns `OK - already set`
+and does not write to flash.
 
 Publish strictly increasing, nonzero revisions per publisher. Unix UTC seconds
 work if the publisher keeps the sequence increasing. The repeater uses its
-uptime for the one-hour lease and can apply policy with an unset clock. A part
+uptime for rule leases (one hour by default) and can apply policy with an unset clock. A part
 can apply only once in the current revision. A newer refresh renews the rules
 it carries, and a clear takes effect immediately.
 
@@ -49,12 +61,18 @@ with local opt-in, one channel tag. An E3 rule selects flooded packet types
 and can also set hop limits or a throttle. E3 advert rules can use a verified
 origin key or independent throttle budgets for verified advert origins.
 Rules for requests and transit direct messages use aggregate throttles.
-Both E0 and E3 accept `0B <length> <prefix>` to match the first relay in a
-flood path. Use one to three bytes in on-air order. A path must have at least
-one entry and its hash width must cover the full prefix. E0 still needs a
-channel selector and E3 still needs a payload-type mask. Older receivers
-reject a part if a target block that matches them contains this tag. Put
-these rules in separate parts when publishing to a mixed fleet.
+Both E0 and E3 support first-relay and path-chain matches, payload length,
+region and path width. Rules can set an order and a lease of 15 minutes to
+24 hours. E0 still needs a channel selector and E3 still needs a payload-type
+mask. Unsupported fields skip the rule and clear its previous version from
+the same publisher and schema. Malformed fields reject the matching part.
+This build skips exact sender name and node prefix rules because its local
+filter engine lacks those predicates.
+
+A matching admin rule is final. A feed forward exempts the packet from later
+rules by the same publisher and leaves the owner's controls in force. Feed
+rules never edit the saved local rule table.
+
 See the [schema reference](https://github.com/ElectroMW/meshcore-noc-protocol/blob/main/docs/filter-schemas-v1.md)
 for the exact records.
 

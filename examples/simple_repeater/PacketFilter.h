@@ -235,6 +235,7 @@ class FilterRuleOverlay {
 public:
   virtual int ruleCount(uint64_t now) = 0;
   virtual FilterRule* ruleAt(int index) = 0;
+  virtual uint16_t publisherBit(int index) const = 0;
   virtual void applySpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const = 0;
   virtual void clearSpamPolicy() = 0;
   virtual bool matchesChannel(int index, const mesh::GroupChannel& channel) = 0;
@@ -301,7 +302,9 @@ class FilterRules {
   const mesh::Packet* verified_advert_packet;
   const mesh::Packet* verified_management_packet;
   bool noc_channel_hash_enabled = false;
-  bool overlayCanMatch(int index, const mesh::Packet* packet) const;
+  bool overlayCanMatch(int index, const mesh::Packet* packet, uint16_t exempt) const;
+  bool decideOrderedMatch(FilterRule* rule, PacketHashCache& hash, uint64_t now, uint32_t air_ms,
+                          int overlayIndex, uint16_t& exempt, uint8_t& action);
 
 public:
   FilterRules();

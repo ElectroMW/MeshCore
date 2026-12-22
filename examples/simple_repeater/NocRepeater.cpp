@@ -3,6 +3,7 @@
 #include "CliUtil.h"
 #include "PersistUtil.h"
 #include <helpers/UTF8Helpers.h>
+#include <helpers/ClientACL.h>
 
 namespace {
 constexpr char ConfigPath[] = "/noc_cfg";
@@ -25,13 +26,24 @@ size_t findEntry(const Entry (&entries)[N], size_t count, const Entry& key) {
 }
 
 template <typename Entry, size_t N>
-bool changeEntries(Entry (&entries)[N], uint8_t& count, const Entry& key, bool add) {
+bool changeEntries(Entry (&entries)[N], uint8_t& count, const Entry& key, bool add,
+                   char* reply, const char* full, const char* missing) {
   const size_t index = findEntry(entries, count, key);
   if (add) {
-    if (index != count || count == N) return false;
+    if (index != count) {
+      strcpy(reply, "OK - already set");
+      return true;
+    }
+    if (count == N) {
+      strcpy(reply, full);
+      return false;
+    }
     memcpy(entries[count++], key, sizeof(key));
   } else {
-    if (index == count) return false;
+    if (index == count) {
+      strcpy(reply, missing);
+      return false;
+    }
     if (--count > index) memmove(entries + index, entries + index + 1, (count - index) * sizeof(key));
     memset(entries[count], 0, sizeof(key));
   }
@@ -152,55 +164,113 @@ bool NocRepeater::save(Config& config) {
   return true;
 }
 
-bool NocRepeater::handleSerialCommand(const char* command, char* reply) {
+bool NocRepeater::handleCommand(const char* command, char* reply, const ClientInfo* client, Stream* usb) {
   if (strncmp(command, "noc", 3) != 0 || (command[3] != 0 && command[3] != ' ')) return false;
-  if (command[3] == 0) {
-    Serial.print("NOC channel: ");
-    Serial.println(_config.channel);
-    for (size_t i = 0; i < _config.publishers; ++i) {
-      mesh::Utils::printHex(Serial, _config.keys[i], mesh::noc::PublicKeySize);
-      Serial.println();
+  if (!usb && (!client || !client->isAdmin())) {
+    strcpy(reply, "Err - NOC requires admin login or USB");
+    return true;
+  }
+  const char* sub = command + 3;
+  while (*sub == ' ') ++sub;
+  if (!*sub) {
+    if (usb) {
+      usb->print("NOC channel: ");
+      usb->print(_config.channel);
+      usb->print("\r\n");
+      for (size_t i = 0; i < _config.publishers; ++i) {
+        mesh::Utils::printHex(*usb, _config.keys[i], mesh::noc::PublicKeySize);
+        usb->print("\r\n");
+      }
+      for (size_t i = 0; i < _config.groups; ++i) {
+        usb->print(_config.names[i]);
+        usb->print("\r\n");
+      }
     }
-    for (size_t i = 0; i < _config.groups; ++i) Serial.println(_config.names[i]);
-    snprintf(reply, CLI_REPLY_MAX, "OK - %u schema handlers; channel hash %s",
-             (unsigned)_receiver.handlerCount(), channelHashEnabled() ? "on" : "off");
+    snprintf(reply, CLI_REPLY_MAX, "NOC channel %s; keys %u; groups %u; chanhash %s; schemas %u",
+             _config.channel, (unsigned)_config.publishers, (unsigned)_config.groups,
+             channelHashEnabled() ? "on" : "off", (unsigned)_receiver.handlerCount());
     return true;
   }
 
+  const bool keys = strncmp(sub, "keys", 4) == 0 && (sub[4] == 0 || sub[4] == ' ');
+  const bool groups = strncmp(sub, "groups", 6) == 0 && (sub[6] == 0 || sub[6] == ' ');
+  if (keys || groups) {
+    const char* arg = sub + (keys ? 4 : 6);
+    while (*arg == ' ') ++arg;
+    const unsigned count = keys ? _config.publishers : _config.groups;
+    long page = 1;
+    if (!count) {
+      strcpy(reply, keys ? "NOC has no trusted keys" : "NOC has no groups");
+    } else if (*arg && (!allDigits(arg) || !parseIntRange(arg, 1, count, &page))) {
+      snprintf(reply, CLI_REPLY_MAX, "Err - use noc %s <1-%u>", keys ? "keys" : "groups", count);
+    } else if (keys) {
+      char hex[2 * mesh::noc::PublicKeySize + 1];
+      mesh::Utils::toHex(hex, _config.keys[page - 1], mesh::noc::PublicKeySize);
+      snprintf(reply, CLI_REPLY_MAX, "%ld/%u %s", page, count, hex);
+    } else {
+      snprintf(reply, CLI_REPLY_MAX, "%ld/%u %s", page, count, _config.names[page - 1]);
+    }
+    return true;
+  }
+
+  updateConfig(sub, reply);
+  return true;
+}
+
+void NocRepeater::updateConfig(const char* sub, char* reply) {
   Config next = _config;
-  const char* sub = command + 4;
-  bool changed = false;
+  uint8_t key[mesh::noc::PublicKeySize];
+  bool showKey = false;
+  strcpy(reply, "OK");
   if (strcmp(sub, "reset") == 0) {
     next = Config{};
-    changed = true;
   } else if (strcmp(sub, "chanhash on") == 0 || strcmp(sub, "chanhash off") == 0) {
     next.channelHash = strcmp(sub, "chanhash on") == 0;
-    changed = true;
   } else if (strncmp(sub, "trust ", 6) == 0 || strncmp(sub, "untrust ", 8) == 0) {
     const bool add = sub[0] == 't';
     const char* hex = sub + (add ? 6 : 8);
-    uint8_t key[mesh::noc::PublicKeySize];
     const uint8_t zero[sizeof(key)] = {};
-    if (strlen(hex) == 2 * sizeof(key) && cliDecodeHex(hex, strlen(hex), key, sizeof(key)) &&
-        memcmp(key, zero, sizeof(key)) != 0) {
-      changed = changeEntries(next.keys, next.publishers, key, add);
+    const size_t length = strlen(hex);
+    if (length != 2 * sizeof(key) || cliDecodeHex(hex, length, key, sizeof(key)) != sizeof(key) ||
+        memcmp(key, zero, sizeof(key)) == 0) {
+      strcpy(reply, "Err - expected a nonzero 64-digit hex public key");
+      return;
     }
-  } else if (strncmp(sub, "channel ", 8) == 0 && validText(sub + 8, sizeof(next.channel), true)) {
+    if (!changeEntries(next.keys, next.publishers, key, add, reply, "Err - trusted key list full",
+                       "Err - key is not trusted")) return;
+    showKey = add;
+  } else if (strncmp(sub, "channel ", 8) == 0) {
+    if (!validText(sub + 8, sizeof(next.channel), true)) {
+      strcpy(reply, "Err - expected a public hashtag of 2 to 31 bytes");
+      return;
+    }
     memset(next.channel, 0, sizeof(next.channel));
     strcpy(next.channel, sub + 8);
-    changed = true;
   } else if (strncmp(sub, "join ", 5) == 0 || strncmp(sub, "leave ", 6) == 0) {
     const bool add = sub[0] == 'j';
     const char* group = sub + (add ? 5 : 6);
     char name[mesh::noc::MaxGroupNameSize + 1] = {};
-    if (validText(group, sizeof(name), false)) {
-      strcpy(name, group);
-      changed = changeEntries(next.names, next.groups, name, add);
+    if (!validText(group, sizeof(name), false)) {
+      strcpy(reply, "Err - expected a group name of 1 to 63 UTF-8 bytes");
+      return;
     }
+    strcpy(name, group);
+    if (!changeEntries(next.names, next.groups, name, add, reply, "Err - group list full",
+                       "Err - group is not joined")) return;
+  } else {
+    strcpy(reply, "Err - use noc [keys|groups|trust|untrust|join|leave|channel|chanhash|reset]");
+    return;
   }
-  strcpy(reply, !changed ? "Err - invalid, duplicate, missing or full" :
-                 save(next) ? "OK" : "Err - NOC config write failed");
-  return true;
+
+  if (memcmp(&next, &_config, sizeof(next)) != 0 && !save(next)) {
+    strcpy(reply, "Err - NOC config write failed");
+  } else if (showKey) {
+    char start[9], end[9];
+    mesh::Utils::toHex(start, key, 4);
+    mesh::Utils::toHex(end, key + sizeof(key) - 4, 4);
+    const size_t used = strlen(reply);
+    snprintf(reply + used, CLI_REPLY_MAX - used, " %s...%s", start, end);
+  }
 }
 
 int NocRepeater::appendChannels(const uint8_t* hash, mesh::GroupChannel* channels, int limit, int count) const {

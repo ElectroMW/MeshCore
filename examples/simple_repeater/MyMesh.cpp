@@ -1005,7 +1005,7 @@ void MyMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32
   }
 }
 
-void MyMesh::handleAdminRecovery(AdminRecovery::Action action, const uint8_t* owner,
+void MyMesh::handleAdminRecovery(AdminRecovery::Action action, const ClientInfo* client,
                                  uint32_t sender_timestamp, const char* arg, char* reply) {
   if (region_load_active) {
     strcpy(reply, "Error: finish region loading before admin recovery");
@@ -1019,7 +1019,7 @@ void MyMesh::handleAdminRecovery(AdminRecovery::Action action, const uint8_t* ow
     ++_admin_recovery_counter;
     mesh::Utils::sha256(token, sizeof(token), _admin_recovery_seed, sizeof(_admin_recovery_seed),
                        reinterpret_cast<const uint8_t*>(&_admin_recovery_counter), sizeof(_admin_recovery_counter));
-    const uint8_t* stored = _admin_recovery.prepare(owner, arg, uptime_millis, token);
+    const uint8_t* stored = _admin_recovery.prepare(client->id.pub_key, arg, uptime_millis, token);
     if (stored) {
       strcpy(reply, "Confirm with admin confirm ");
       mesh::Utils::toHex(reply + strlen(reply), stored, sizeof(token));
@@ -1033,13 +1033,13 @@ void MyMesh::handleAdminRecovery(AdminRecovery::Action action, const uint8_t* ow
   if (strlen(arg) != 2 * sizeof(token) ||
       !std::all_of(arg, arg + 2 * sizeof(token), mesh::Utils::isHexChar) ||
       !mesh::Utils::fromHex(token, sizeof(token), arg) ||
-      !_admin_recovery.consume(owner, token, uptime_millis, command)) {
+      !_admin_recovery.consume(client->id.pub_key, token, uptime_millis, command)) {
     strcpy(reply, "Error: invalid, expired or used recovery code");
     return;
   }
 
   // Timestamp zero selects serial-only commands. Recovery always runs as remote CLI.
-  handleCommand(sender_timestamp ? sender_timestamp : 1, command, reply);
+  handleCommand(sender_timestamp ? sender_timestamp : 1, command, reply, client);
 }
 
 void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, const uint8_t *secret,
@@ -1127,13 +1127,13 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
       char *reply = (char *)&temp[5];
       CliTrace::Entry* trace = nullptr;
       if (recovery != AdminRecovery::Action::Normal) {
-        handleAdminRecovery(recovery, client->id.pub_key, sender_timestamp, command + 14, reply);
+        handleAdminRecovery(recovery, client, sender_timestamp, command + 14, reply);
       } else if (is_retry) {
         *reply = 0;
       } else if (strncmp(command, "cli.probe.", 10) == 0) {
         trace = _cli_trace.handle(command + 10, reply);
       } else {
-        handleCommand(sender_timestamp, command, reply);
+        handleCommand(sender_timestamp, command, reply, client);
       }
       int text_len = strlen(reply);
       if (text_len > 0) {
@@ -2208,7 +2208,8 @@ static void formatIsoTime(uint32_t epoch, char* out, size_t cap) {
            dt.hour(), dt.minute(), dt.second());
 }
 
-void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply) {
+void MyMesh::handleCommand(uint32_t sender_timestamp, char* command, char* reply,
+                           const ClientInfo* client, Stream* usb) {
   if (region_load_active) {
     if (StrHelper::isBlank(command)) {  // empty/blank line, signal to terminate 'load' operation
       region_map = temp_map;  // copy over the temp instance as new current map
@@ -2253,6 +2254,16 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     reply += 3;
     command += 3;
   }
+
+#if WITH_NOC_RECEIVER
+  if (_noc.handleCommand(command, reply, client, usb)) {
+    filter.setNocChannelHashEnabled(_noc.channelHashEnabled());
+    return;
+  }
+#else
+  (void)client;
+  (void)usb;
+#endif
 
   // handle ACL related commands
   if (memcmp(command, "setperm ", 8) == 0) {   // format:  setperm {pubkey-hex} {permissions-int8}
