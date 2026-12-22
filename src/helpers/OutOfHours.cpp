@@ -46,10 +46,12 @@ bool OutOfHours::setFromPosition(double latitude, double longitude) {
   }
 
   // Estimate a whole-hour offset from longitude. The default local window is midnight to 06:00.
-  int offset = static_cast<int>(longitude / 15);
-  begin = (24 - offset) % 24;
-  end = (30 - offset) % 24;
-  auto_set = 0;
+  const int offset = static_cast<int>(longitude / 15);
+  const uint8_t start = (24 - offset) % 24;
+  const uint8_t stop = (30 - offset) % 24;
+  if (begin == start && end == stop) return false;
+  begin = start;
+  end = stop;
   return true;
 }
 

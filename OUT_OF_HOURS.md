@@ -34,9 +34,12 @@ regular advert schedule. Setting either hour manually disables automatic setup.
 Automatic setup uses the node's saved longitude, which may come from GPS
 after `gps setloc` on supported builds. It estimates a whole-hour UTC offset
 at 15 degrees per hour and converts midnight to 06:00 local time to UTC.
-A successful estimate runs once. Use `set out_of_hours.auto_set 1` to calculate
-it again from the saved position. When the node has no saved position, the
-setting remains armed for the next startup.
+While automatic mode is enabled, `set lat`, `set lon`, and `gps setloc` update
+the window and reschedule pending periodic adverts when the window changes.
+Use `set out_of_hours.auto_set 1` to enable automatic mode. If the node has no
+saved position, it will calculate the window when a valid position is saved.
+Windows saved by previous builds with automatic setup already completed stay
+fixed until you enable automatic mode again.
 
 Longitude does not determine civil time-zone boundaries or daylight-saving
 time. For an exact local window, convert the intended hours to UTC yourself

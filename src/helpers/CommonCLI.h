@@ -365,6 +365,7 @@ class CommonCLI {
 
   mesh::RTCClock* getRTCClock() { return _rtc; }
   void savePrefs();
+  void savePosition();
   void loadPrefsInt(FILESYSTEM* _fs, const char* filename);
 
   void handleRegionCmd(char* command, char* reply);
