@@ -74,4 +74,10 @@ static_assert(FILTER_ADVERT_HASHES >= 1, "advert limiter needs at least one hash
   #define FILTER_PATH_HASH_SLOTS 4     // path chain hashes per rule (4 B each)
 #endif
 
+#ifndef FILTER_PEER_MAX
+  // Node IDs per src=/dst=/peer= list. RAM-only in the rule and saved as an
+  // appended field (5 B each), so this is a capacity, not a record layout.
+  #define FILTER_PEER_MAX 8
+#endif
+
 #endif // _PACKET_FILTER_CONFIG_H

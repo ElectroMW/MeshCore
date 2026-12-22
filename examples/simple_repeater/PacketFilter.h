@@ -94,6 +94,22 @@
                               FILTER_TYPE_TRACE | FILTER_TYPE_MULTIPART | FILTER_TYPE_CONTROL | \
                               FILTER_TYPE_RAW)
 
+// Types that name a source node on air (src=, peer=): its 1-byte hash at
+// payload[1] on req/response/msg/path, the leading bytes of its public key at
+// payload[1] on anonreq and at payload[0] on advert. All but advert also name
+// a destination (dst=, peer=): its 1-byte hash at payload[0].
+#define FILTER_TYPE_SRC_MASK (FILTER_TYPE_REQ | FILTER_TYPE_RESPONSE | FILTER_TYPE_TXT_MSG | \
+                              FILTER_TYPE_PATH | FILTER_TYPE_ANON_REQ | FILTER_TYPE_ADVERT)
+
+// FilterRule::ext bits (record byte 187). Firmware older than these refuses a
+// record with the byte set and ends its rule list there, so a rule is never
+// loaded without the condition it was written with.
+#define FILTER_EXT_SRC      0x01   // the node list matches the packet's source
+#define FILTER_EXT_DST      0x02   // the node list matches the packet's destination
+#define FILTER_EXT_PEER     (FILTER_EXT_SRC | FILTER_EXT_DST)
+#define FILTER_EXT_SRCNAME  0x04   // `sender` holds an exact folded name (srcname=), not a pattern
+#define FILTER_EXT_ALL      (FILTER_EXT_PEER | FILTER_EXT_SRCNAME)
+
 // route_mask bits
 #define FILTER_ROUTE_FLOOD   0x01
 #define FILTER_ROUTE_DIRECT  0x02
@@ -171,9 +187,9 @@ struct FilterRule {
                            // any there. Sits in the 2 bytes v6 records left as
                            // unguaranteed tail padding before `hits`: v7 owns
                            // them now, one field plus one reserved byte.
-  // byte 187 (the last before `hits`) is padding, format-guaranteed ZERO in
-  // v7: the writer forces it and the reader refuses a v7 record that has it
-  // set, so a future field can take the byte the way type_mask_hi took 186
+  uint8_t  ext;            // FILTER_EXT_* bits; 0 in every record written before
+                           // them. Byte 187, the last before `hits`: it was
+                           // padding, format-guaranteed zero, kept for this
   uint32_t hits;           // match counter (forward/drop telemetry + validation)
   uint64_t air_ms;         // estimated on-air time (ms) billed by this rule's
                            // DROP decisions; RAM-only stat, after `hits` so it
@@ -184,6 +200,10 @@ struct FilterRule {
                             // repeater's 64-bit monotonic clock (never persisted)
   uint32_t throttle_pass;    // within-budget passes (slipped past the rule)
   bool     throttle_seen;    // a pass has been stamped (first match = free pass)
+  // src=/dst=/peer= node list. Not in the frozen record: saved as an appended
+  // field of the config file (see the persistence notes in PacketFilter.cpp).
+  uint8_t  peer_n;           // entries used; non-zero exactly when ext has a FILTER_EXT_PEER bit
+  uint8_t  peer[FILTER_PEER_MAX][5];   // per entry: byte count 1..4, then the leading ID bytes
 };
 
 // The v7 record layout is frozen: the persisted payload (struct bytes 0..187)
@@ -198,6 +218,8 @@ static_assert(offsetof(FilterRule, throttle) == 184,
               "FilterRule::throttle must stay at 184 (v7 record layout)");
 static_assert(offsetof(FilterRule, type_mask_hi) == 186,
               "FilterRule::type_mask_hi must stay at 186 (v7 record layout)");
+static_assert(offsetof(FilterRule, ext) == 187,
+              "FilterRule::ext must stay at 187 (v7 record layout)");
 static_assert(offsetof(FilterRule, hits) == 188,
               "FilterRule::hits must stay at 188: the v7 payload is frozen at 188 B");
 // FILTER_PATH_HASH_SLOTS sizes FilterRule::path, so it moves every field after
@@ -360,7 +382,7 @@ public:
   // For a packet whose verdict was stashed by checkContent() (same buffer and
   // content hash): return that verdict without rescanning. Otherwise
   // match packet-level predicates (type/route/region/hops/len/snr/chanhash/
-  // path/hashsize; content rules are skipped) and apply the advert rate
+  // path/hashsize/src/dst/peer; content rules are skipped) and apply the advert rate
   // limiter — it runs unless the verdict is DROP, so it still applies after a
   // forward verdict. `region` is the region the packet arrived in (NULL =
   // direct-routed or unknown transport code). `est_air_ms` is the estimated
@@ -475,6 +497,8 @@ private:
   void billEvaluated(uint32_t est_air_ms) { air_evaluated_ms += est_air_ms; }
   void billSaved(uint32_t est_air_ms) { air_saved_ms += est_air_ms; }
   bool regexMatches(const char* pattern, const char* subject);
+  // sender= pattern, or the exact folded name of srcname=
+  bool senderMatches(const FilterRule* r, const char* sender);
   // Feed the flow guard one heard packet; true when it holds the packet (airtime billed).
   bool flowHolds(const mesh::Packet* pkt, uint64_t now_millis, uint32_t est_air_ms, bool may_hold);
   bool channelMatchesStore(const FilterRule* r, const mesh::GroupChannel& channel) const;

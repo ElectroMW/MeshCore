@@ -2818,14 +2818,15 @@ static void patchRule0Byte(std::vector<uint8_t>& f, size_t off, uint8_t v) {
   f[7 + 189] = (uint8_t)(crc >> 8);
 }
 
-// The pad byte 187 is format-guaranteed zero in v7: with a VALID CRC a nonzero
-// pad byte must still be refused (the CRC is over the payload including it,
-// so recompute one to isolate the pad check from the CRC check).
-TEST_F(FilterTest, V7RejectsNonzeroPadByte) {
+// Byte 187 was padding, format-guaranteed zero, and now holds the FILTER_EXT_*
+// bits. With a VALID CRC (recomputed here, to isolate the check from the CRC
+// check) a bit this firmware does not know must still be refused: the rule
+// would otherwise load without a condition a later firmware gave it.
+TEST_F(FilterTest, V7RejectsUnknownExtBits) {
   expectOk(filter, "add type=advert");
   filter.save(&fs);
   std::vector<uint8_t> f = fs.files[CFG_FILE];
-  patchRule0Byte(f, 187, 1);
+  patchRule0Byte(f, 187, 0x08);
   NativeFS bad;
   bad.files[CFG_FILE] = f;
   FilterRules restored;
@@ -3950,7 +3951,7 @@ TEST_F(FilterTest, OnOffTogglesAndKeepsConfig) {
 
 TEST_F(FilterTest, UnknownSubcommandPrintsUsage) {
   EXPECT_EQ(cli(filter, "bogus"),
-            "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|spam|flow|stats");
+            "Err - usage: on|off|add|insert|replace|list|get|enable|disable|move|del|clear|chan|ratelimit|spam|flow|stats");
 }
 
 // ---------------------------------------------------------------- filter add: valid parsing
@@ -6074,4 +6075,612 @@ TEST_F(FilterTest, FlowConfigIsSavedByTheLoopNotTheCommand) {
   damaged.begin(&fs);
   EXPECT_EQ(cli(damaged, "flow").substr(0, 10), "flow flag;");   // defaults: never hold by default
   EXPECT_EQ(cli(damaged, "flow allow"), "allow 0/8:");
+}
+
+// ============================================================================
+// src= / dst= / peer= (node lists), srcname=, insert / replace
+// ============================================================================
+
+namespace {
+const uint8_t KEY_A[4] = { 0xA1, 0xB2, 0xC3, 0xD4 };   // the allowlisted client
+const uint8_t KEY_S[4] = { 0x5E, 0x01, 0x02, 0x03 };   // a stranger
+const uint8_t HASH_B = 0xB7;                           // some other node
+
+// req / response / msg / path: dest hash, src hash, then ciphertext
+mesh::Packet makeDatagram(uint8_t route, uint8_t type, uint8_t dst, uint8_t src, uint16_t len = 24) {
+  auto p = makePacket(route, type, len, 1, route == ROUTE_TYPE_FLOOD ? 2 : 1);
+  memset(p.payload, 0xEE, len);
+  p.payload[0] = dst;
+  p.payload[1] = src;
+  return p;
+}
+
+// anonymous request (a login): dest hash, the sender's whole public key, ciphertext
+mesh::Packet makeAnonReq(uint8_t dst, const uint8_t key[4]) {
+  auto p = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ANON_REQ, 60, 1, 1);
+  memset(p.payload, 0xEE, 60);
+  p.payload[0] = dst;
+  memcpy(&p.payload[1], key, 4);
+  return p;
+}
+
+// advert: the sender's public key first
+mesh::Packet makeKeyAdvert(const uint8_t key[4]) {
+  auto p = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT, 110, 1, 1);
+  memset(p.payload, 0xEE, 110);
+  memcpy(p.payload, key, 4);
+  return p;
+}
+
+uint8_t check(FilterRules& filter, const mesh::Packet& p) { return filter.checkPacket(&p, 0, nullptr); }
+
+const uint8_t DATAGRAM_TYPES[] = { PAYLOAD_TYPE_REQ, PAYLOAD_TYPE_RESPONSE, PAYLOAD_TYPE_TXT_MSG, PAYLOAD_TYPE_PATH };
+
+// one appended config field: id, length, bytes, CRC-16 high byte first
+std::vector<uint8_t> cfgField(uint8_t id, std::vector<uint8_t> body) {
+  std::vector<uint8_t> f = { id, (uint8_t)body.size() };
+  f.insert(f.end(), body.begin(), body.end());
+  const uint16_t crc = crc16_ccitt(f.data(), f.size());
+  f.push_back((uint8_t)(crc >> 8));
+  f.push_back((uint8_t)crc);
+  return f;
+}
+}  // namespace
+
+// ---------------------------------------------------------------- src=
+
+TEST_F(FilterTest, SrcMatchesTheSourceHashOfDatagrams) {
+  expectOk(filter, "add src=a1");
+  for (uint8_t type : DATAGRAM_TYPES) {
+    for (uint8_t route : { (uint8_t)ROUTE_TYPE_FLOOD, (uint8_t)ROUTE_TYPE_DIRECT }) {
+      EXPECT_EQ(check(filter, makeDatagram(route, type, HASH_B, 0xA1)), FILTER_ACT_DROP) << (int)type;
+      EXPECT_EQ(check(filter, makeDatagram(route, type, HASH_B, 0xA2)), FILTER_ACT_ALLOW) << (int)type;
+      // the destination byte is not the source
+      EXPECT_EQ(check(filter, makeDatagram(route, type, 0xA1, HASH_B)), FILTER_ACT_ALLOW) << (int)type;
+    }
+  }
+}
+
+// A datagram carries one byte of the source hash: a longer ID is compared by
+// its first byte there, like a path= entry longer than the packet's hash size.
+TEST_F(FilterTest, SrcLongerIdComparesOneByteOnDatagrams) {
+  expectOk(filter, "add src=a1b2c3d4");
+  EXPECT_EQ(check(filter, makeDatagram(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG, HASH_B, 0xA1)), FILTER_ACT_DROP);
+  EXPECT_EQ(check(filter, makeDatagram(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG, HASH_B, 0xB2)), FILTER_ACT_ALLOW);
+}
+
+TEST_F(FilterTest, SrcMatchesTheKeyPrefixOfAnonRequests) {
+  expectOk(filter, "add src=a1b2c3d4");
+  EXPECT_EQ(check(filter, makeAnonReq(HASH_B, KEY_A)), FILTER_ACT_DROP);
+  const uint8_t near[4] = { 0xA1, 0xB2, 0xC3, 0xD5 };   // differs in the fourth byte only
+  EXPECT_EQ(check(filter, makeAnonReq(HASH_B, near)), FILTER_ACT_ALLOW);
+  EXPECT_EQ(check(filter, makeAnonReq(0xA1, KEY_S)), FILTER_ACT_ALLOW);   // addressed to a1, not from it
+
+  expectOk(filter, "replace 0 src=a1b2");   // a shorter ID is a shorter prefix
+  EXPECT_EQ(check(filter, makeAnonReq(HASH_B, near)), FILTER_ACT_DROP);
+  const uint8_t far[4] = { 0xA1, 0xB3, 0xC3, 0xD4 };
+  EXPECT_EQ(check(filter, makeAnonReq(HASH_B, far)), FILTER_ACT_ALLOW);
+}
+
+TEST_F(FilterTest, SrcMatchesTheKeyPrefixOfAdverts) {
+  expectOk(filter, "add src=a1b2c3d4");
+  EXPECT_EQ(check(filter, makeKeyAdvert(KEY_A)), FILTER_ACT_DROP);
+  const uint8_t near[4] = { 0xA1, 0xB2, 0xC3, 0x00 };
+  EXPECT_EQ(check(filter, makeKeyAdvert(near)), FILTER_ACT_ALLOW);
+  auto shifted = makeKeyAdvert(KEY_S);   // the bytes at offset 1 are not an advert's key
+  memcpy(&shifted.payload[1], KEY_A, 4);
+  EXPECT_EQ(check(filter, shifted), FILTER_ACT_ALLOW);
+}
+
+// No source in the clear: an ACK is a checksum, a group packet starts with its
+// channel hash, and trace, multipart, control and raw carry no node hash.
+TEST_F(FilterTest, SrcNeverMatchesTypesWithoutASource) {
+  expectOk(filter, "add peer=ee");   // every payload byte below is 0xEE
+  for (uint8_t type : { PAYLOAD_TYPE_ACK, PAYLOAD_TYPE_GRP_TXT, PAYLOAD_TYPE_GRP_DATA, PAYLOAD_TYPE_TRACE,
+                        PAYLOAD_TYPE_MULTIPART, PAYLOAD_TYPE_CONTROL, PAYLOAD_TYPE_RAW_CUSTOM }) {
+    EXPECT_EQ(check(filter, makeDatagram(ROUTE_TYPE_FLOOD, type, 0xEE, 0xEE)), FILTER_ACT_ALLOW) << (int)type;
+    EXPECT_EQ(check(filter, makeDatagram(ROUTE_TYPE_DIRECT, type, 0xEE, 0xEE)), FILTER_ACT_ALLOW) << (int)type;
+  }
+  EXPECT_EQ(filter.getRule(0)->hits, 0u);
+  // and a packet too short to hold its addresses matches nothing
+  EXPECT_EQ(check(filter, makeDatagram(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG, 0xEE, 0xEE, 4)), FILTER_ACT_ALLOW);
+  EXPECT_EQ(check(filter, makeDatagram(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG, 0xEE, 0xEE, 5)), FILTER_ACT_DROP);
+}
+
+TEST_F(FilterTest, SrcListMatchesAnyOfItsIds) {
+  expectOk(filter, "add src=a1,b7c0,5e010203 type=msg,advert");
+  EXPECT_EQ(check(filter, makeDatagram(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG, 0x01, 0xA1)), FILTER_ACT_DROP);
+  EXPECT_EQ(check(filter, makeDatagram(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG, 0x01, 0xB7)), FILTER_ACT_DROP);
+  EXPECT_EQ(check(filter, makeKeyAdvert(KEY_S)), FILTER_ACT_DROP);
+  EXPECT_EQ(check(filter, makeDatagram(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG, 0x01, 0xC0)), FILTER_ACT_ALLOW);
+  // type= still narrows it
+  EXPECT_EQ(check(filter, makeDatagram(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ, 0x01, 0xA1)), FILTER_ACT_ALLOW);
+}
+
+// ---------------------------------------------------------------- dst= / peer=
+
+TEST_F(FilterTest, DstMatchesTheDestinationHash) {
+  expectOk(filter, "add dst=a1b2c3d4");
+  for (uint8_t type : DATAGRAM_TYPES) {
+    EXPECT_EQ(check(filter, makeDatagram(ROUTE_TYPE_DIRECT, type, 0xA1, HASH_B)), FILTER_ACT_DROP) << (int)type;
+    EXPECT_EQ(check(filter, makeDatagram(ROUTE_TYPE_DIRECT, type, HASH_B, 0xA1)), FILTER_ACT_ALLOW) << (int)type;
+  }
+  EXPECT_EQ(check(filter, makeAnonReq(0xA1, KEY_S)), FILTER_ACT_DROP);
+  EXPECT_EQ(check(filter, makeAnonReq(HASH_B, KEY_A)), FILTER_ACT_ALLOW);   // from the node, not to it
+  EXPECT_EQ(check(filter, makeKeyAdvert(KEY_A)), FILTER_ACT_ALLOW);         // an advert has no destination
+}
+
+TEST_F(FilterTest, PeerMatchesSourceOrDestination) {
+  expectOk(filter, "add peer=a1b2c3d4");
+  EXPECT_EQ(check(filter, makeDatagram(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG, 0xA1, HASH_B)), FILTER_ACT_DROP);
+  EXPECT_EQ(check(filter, makeDatagram(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG, HASH_B, 0xA1)), FILTER_ACT_DROP);
+  EXPECT_EQ(check(filter, makeAnonReq(HASH_B, KEY_A)), FILTER_ACT_DROP);
+  EXPECT_EQ(check(filter, makeAnonReq(0xA1, KEY_S)), FILTER_ACT_DROP);
+  EXPECT_EQ(check(filter, makeKeyAdvert(KEY_A)), FILTER_ACT_DROP);
+  EXPECT_EQ(check(filter, makeDatagram(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG, HASH_B, 0x5E)), FILTER_ACT_ALLOW);
+  EXPECT_EQ(check(filter, makeKeyAdvert(KEY_S)), FILTER_ACT_ALLOW);
+}
+
+// ---------------------------------------------------------------- node list CLI
+
+TEST_F(FilterTest, NodeListIsShownTheWayItWasTyped) {
+  expectOk(filter, "add src=a1,B7c0 action=forward");
+  expectOk(filter, "add dst=5e010203 route=direct");
+  expectOk(filter, "add peer=0a type=msg");
+  EXPECT_EQ(cli(filter, "list"), "0: forward src=A1,B7C0\n1: drop route=direct dst=5E010203\n2: drop type=msg peer=0A");
+  EXPECT_EQ(cli(filter, "get 0"), "forward src=A1,B7C0 hits=0 air=0s");
+  expectOk(filter, "replace 0 src=01,02,03,04,05,06,07,08");   // a full list
+  EXPECT_EQ(cli(filter, "get 0"), "drop src=01,02,03,04,05,06,07,08 hits=0 air=0s");
+  expectOk(filter, "replace 0 src=11 src=22");                 // the same key again replaces its list
+  EXPECT_EQ(cli(filter, "get 0"), "drop src=22 hits=0 air=0s");
+}
+
+TEST_F(FilterTest, NodeListRejectsWhatItCannotMatch) {
+  const char* const bad = "Err - src takes 1..8 IDs of 2..8 hex chars";
+  EXPECT_EQ(cli(filter, "add src="), bad);
+  EXPECT_EQ(cli(filter, "add src=a"), bad);            // half a byte
+  EXPECT_EQ(cli(filter, "add src=a1b"), bad);
+  EXPECT_EQ(cli(filter, "add src=a1b2c3d4e5"), bad);   // five bytes
+  EXPECT_EQ(cli(filter, "add src=zz"), bad);
+  EXPECT_EQ(cli(filter, "add src=a1,"), bad);
+  EXPECT_EQ(cli(filter, "add src=a1,,b2"), bad);
+  EXPECT_EQ(cli(filter, "add src=01,02,03,04,05,06,07,08,09"), bad);   // nine IDs
+  EXPECT_EQ(cli(filter, "add dst=Alice"), "Err - dst takes 1..8 IDs of 2..8 hex chars");
+  EXPECT_EQ(cli(filter, "add peer=xy"), "Err - peer takes 1..8 IDs of 2..8 hex chars");
+  // one list per rule: "from a1 to b2" is not silently read as one of the two
+  EXPECT_EQ(cli(filter, "add src=a1 dst=b2"), "Err - one of src=, dst=, peer= per rule");
+  EXPECT_EQ(cli(filter, "add peer=a1 src=a1"), "Err - one of src=, dst=, peer= per rule");
+  // conditions that can never hold together
+  const char* const never = "Err - src=/dst=/peer= only match req,response,msg,path,anonreq,advert";
+  EXPECT_EQ(cli(filter, "add src=a1 type=txt"), never);
+  EXPECT_EQ(cli(filter, "add dst=a1 type=ack,trace"), never);
+  EXPECT_EQ(cli(filter, "add src=a1 chanhash=11"), never);
+  EXPECT_EQ(cli(filter, "add src=a1 chan=Public"), never);
+  EXPECT_EQ(cli(filter, "add src=a1 sender=Bob"), never);
+  EXPECT_EQ(cli(filter, "add src=a1 srcname=Bob"), never);
+  EXPECT_EQ(cli(filter, "add src=a1 chan=#fresh"), never);
+  EXPECT_EQ(filter.findChannel("#fresh"), nullptr);    // and the refusal took its channel back out
+  EXPECT_EQ(filter.getNumRules(), 0);
+  EXPECT_EQ(cli(filter, "add src=a1 type=txt,msg"), "OK - rule 0 added");   // one usable type is enough
+}
+
+// ---------------------------------------------------------------- srcname=
+
+TEST_F(FilterTest, SrcNameIsExactAndCaseSensitive) {
+  expectOk(filter, "add chan=Public srcname=Spam");
+  mesh::Packet pkt;
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "Spam", "buy"), FILTER_ACT_DROP);
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "spam", "buy"), FILTER_ACT_ALLOW);
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "Spammer", "buy"), FILTER_ACT_ALLOW);   // not a pattern:
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "NoSpam", "buy"), FILTER_ACT_ALLOW);    // no part matches
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "Sp.m", "buy"), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.getRule(0)->hits, 1u);
+  // a name of pattern characters is a name
+  expectOk(filter, "replace 0 srcname=^S.*$");
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "^S.*$", "x"), FILTER_ACT_DROP);
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "Spam", "x"), FILTER_ACT_ALLOW);
+}
+
+// The spam scorer's look-alike folding, applied to the name on both sides.
+TEST_F(FilterTest, SrcNameFoldsLookAlikes) {
+  expectOk(filter, "add srcname=Spam");
+  mesh::Packet pkt;
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "Sp\xD0\xB0m", "x"), FILTER_ACT_DROP);        // Cyrillic a
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "Sp\xE2\x80\x8B" "am", "x"), FILTER_ACT_DROP);   // zero-width space
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "\xEF\xBC\xB3pam", "x"), FILTER_ACT_DROP);    // fullwidth S
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "Sp\xC3\xA4m", "x"), FILTER_ACT_ALLOW);       // a-umlaut is another letter
+  // and the rule may be typed in the dressed-up spelling
+  expectOk(filter, "replace 0 srcname=Sp\xD0\xB0m");
+  EXPECT_EQ(cli(filter, "list"), "0: drop srcname=Spam");
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "Spam", "x"), FILTER_ACT_DROP);
+}
+
+TEST_F(FilterTest, SrcNameCombinesWithChanAndText) {
+  expectOk(filter, "chan add #foo");
+  expectOk(filter, "add chan=#foo srcname=\"Bad Bot\" text=^ad");
+  EXPECT_EQ(cli(filter, "list"), "0: drop chan=#foo srcname=\"Bad Bot\" text=^ad");
+  mesh::Packet pkt;
+  EXPECT_EQ(contentCheck(filter, pkt, "#foo", "Bad Bot", "ad 1"), FILTER_ACT_DROP);
+  EXPECT_EQ(contentCheck(filter, pkt, "#foo", "Bad Bot", "hello"), FILTER_ACT_ALLOW);
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "Bad Bot", "ad 1"), FILTER_ACT_ALLOW);
+  EXPECT_EQ(contentCheck(filter, pkt, "#foo", "Bad", "ad 1"), FILTER_ACT_ALLOW);
+}
+
+// A name is content: nothing but decrypted group text has one.
+TEST_F(FilterTest, SrcNameOnlyMatchesDecryptedGroupText) {
+  expectOk(filter, "add srcname=Spam");
+  EXPECT_EQ(check(filter, makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT)), FILTER_ACT_ALLOW);   // not decrypted here
+  EXPECT_EQ(check(filter, makeDatagram(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG, 1, 2)), FILTER_ACT_ALLOW);
+  auto payload = makeGroupText("Spam", "x");
+  auto data = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_DATA, payload.len);
+  auto chan = channelFromStore(filter, 0);
+  EXPECT_EQ(filter.checkContent(&data, PAYLOAD_TYPE_GRP_DATA, chan, payload.data, payload.len, nullptr),
+            FILTER_ACT_ALLOW);
+  EXPECT_EQ(cli(filter, "add srcname=Spam type=advert"), "Err - sender=/text=/chan= only match group traffic");
+}
+
+TEST_F(FilterTest, SrcNameRejectsBadValues) {
+  EXPECT_EQ(cli(filter, "add srcname="), "Err - srcname takes a name of 1..31 bytes");
+  EXPECT_EQ(cli(filter, std::string("add srcname=" + std::string(32, 'n')).c_str()),
+            "Err - srcname takes a name of 1..31 bytes");
+  EXPECT_EQ(cli(filter, std::string("add srcname=" + std::string(120, 'n')).c_str()),
+            "Err - srcname takes a name of 1..31 bytes");
+  EXPECT_EQ(cli(filter, "add srcname=\xE2\x80\x8B"), "Err - srcname takes a name of 1..31 bytes");   // folds to nothing
+  EXPECT_EQ(cli(filter, std::string("add srcname=" + std::string(31, 'n')).c_str()), "OK - rule 0 added");
+  // sender= and srcname= are two readings of one stored name
+  EXPECT_EQ(cli(filter, "add sender=^Bob srcname=Bob"), "Err - sender= and srcname= cannot be combined");
+  EXPECT_EQ(cli(filter, "add srcname=Bob sender=^Bob"), "Err - sender= and srcname= cannot be combined");
+  EXPECT_EQ(cli(filter, "add srcname=Bob srcname=Rob"), "OK - rule 1 added");
+  EXPECT_EQ(cli(filter, "get 1"), "drop srcname=Rob hits=0 air=0s");
+  // a sender= pattern is still a pattern
+  expectOk(filter, "add sender=^Bo");
+  mesh::Packet pkt;
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "Bobby", "x"), FILTER_ACT_DROP);
+  EXPECT_EQ(filter.getRule(2)->hits, 1u);
+}
+
+// ---------------------------------------------------------------- persistence
+
+TEST_F(FilterTest, NodeListAndSrcNamePersist) {
+  expectOk(filter, "add type=advert");
+  expectOk(filter, "add peer=a1b2c3d4,b7 action=forward");
+  expectOk(filter, "add chan=Public srcname=Alice action=forward");
+  expectOk(filter, "add dst=5e01");
+  filter.save(&fs);
+  EXPECT_EQ(fs.files[CFG_FILE][0], CFG_VERSION);   // no version bump: the rule records are v7
+  // header, four records, one channel, then one field per list: id, length,
+  // rule index, 5 bytes per ID, CRC
+  EXPECT_EQ(fs.files[CFG_FILE].size(), 7u + 4 * 190 + 50 + (5 + 2 * 5) + (5 + 1 * 5));
+
+  FilterRules restored;
+  restored.begin(&fs);
+  EXPECT_EQ(cli(restored, "list"),
+            "0: drop type=advert\n1: forward peer=A1B2C3D4,B7\n2: forward chan=Public srcname=Alice\n3: drop dst=5E01");
+  EXPECT_EQ(check(restored, makeAnonReq(HASH_B, KEY_A)), FILTER_ACT_FORWARD);
+  EXPECT_EQ(check(restored, makeDatagram(ROUTE_TYPE_DIRECT, PAYLOAD_TYPE_TXT_MSG, 0x5E, 0x09)), FILTER_ACT_DROP);
+  mesh::Packet pkt;
+  EXPECT_EQ(contentCheck(restored, pkt, "Public", "Alice", "hi"), FILTER_ACT_FORWARD);
+  EXPECT_EQ(contentCheck(restored, pkt, "Public", "Alice2", "hi"), FILTER_ACT_ALLOW);
+
+  // deleting the rules that had lists takes their fields out of the file again
+  expectOk(restored, "del 3");
+  expectOk(restored, "del 1");
+  restored.save(&fs);
+  EXPECT_EQ(fs.files[CFG_FILE].size(), 7u + 2 * 190 + 50);
+}
+
+// A config that uses none of the new conditions is the file it always was.
+TEST_F(FilterTest, ConfigWithoutNodeListsHasNoAppendedFields) {
+  expectOk(filter, "add type=advert");
+  expectOk(filter, "add chan=Public sender=^Bob");
+  filter.save(&fs);
+  EXPECT_EQ(fs.files[CFG_FILE].size(), 7u + 2 * 190 + 50);
+  EXPECT_EQ(fs.files[CFG_FILE][7 + 187], 0);
+  EXPECT_EQ(fs.files[CFG_FILE][7 + 190 + 187], 0);
+}
+
+// The list lives in an appended field. When the field is missing or damaged
+// the rule keeps an empty list and matches nothing: it never becomes a rule
+// for every sender (which for `src=<spammer>` would be "drop everything").
+TEST_F(FilterTest, RuleWhoseNodeListIsLostMatchesNothing) {
+  expectOk(filter, "add src=a1");
+  expectOk(filter, "add type=advert");
+  filter.save(&fs);
+  const std::vector<uint8_t> good = fs.files[CFG_FILE];
+  const size_t fields_at = 7 + 2 * 190 + 50;
+  ASSERT_EQ(good.size(), fields_at + 10);
+  const auto src_a1 = makeDatagram(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG, HASH_B, 0xA1);
+
+  for (int damage = 0; damage < 4; damage++) {
+    std::vector<uint8_t> f = good;
+    if (damage == 0) f.resize(fields_at);            // field never written
+    if (damage == 1) f.resize(good.size() - 1);      // cut short
+    if (damage == 2) f[fields_at + 4] ^= 0x01;       // bit rot in an ID: the CRC fails
+    if (damage == 3) f[fields_at + 1] = 200;         // a length no field of this firmware has
+    NativeFS bad;
+    bad.files[CFG_FILE] = f;
+    FilterRules restored;
+    restored.begin(&bad);
+    ASSERT_EQ(restored.getNumRules(), 2) << damage;   // later rules keep their indices
+    EXPECT_EQ(cli(restored, "list"), "0: drop src=\n1: drop type=advert") << damage;
+    EXPECT_EQ(check(restored, src_a1), FILTER_ACT_ALLOW) << damage;
+    EXPECT_EQ(check(restored, makeDatagram(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG, 0, 0)), FILTER_ACT_ALLOW) << damage;
+    EXPECT_EQ(check(restored, makeKeyAdvert(KEY_S)), FILTER_ACT_DROP) << damage;
+  }
+}
+
+TEST_F(FilterTest, AppendedFieldsAreValidatedAndUnknownOnesSkipped) {
+  expectOk(filter, "add src=a1");
+  expectOk(filter, "add type=advert");
+  filter.save(&fs);
+  std::vector<uint8_t> base = fs.files[CFG_FILE];
+  base.resize(7 + 2 * 190 + 50);   // records only
+  const auto src_a1 = makeDatagram(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG, HASH_B, 0xA1);
+  const auto src_c9 = makeDatagram(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG, HASH_B, 0xC9);
+  auto load = [&](std::vector<std::vector<uint8_t>> fields, FilterRules& into) {
+    NativeFS f;
+    f.files[CFG_FILE] = base;
+    for (auto& fld : fields) f.files[CFG_FILE].insert(f.files[CFG_FILE].end(), fld.begin(), fld.end());
+    into.begin(&f);
+  };
+  {   // a field from a later firmware comes first: skipped, the list after it still loads
+    FilterRules r;
+    load({ cfgField(77, { 1, 2, 3 }), cfgField(1, { 0, 1, 0xC9, 0, 0, 0 }) }, r);
+    EXPECT_EQ(cli(r, "list"), "0: drop src=C9\n1: drop type=advert");
+    EXPECT_EQ(check(r, src_c9), FILTER_ACT_DROP);
+    EXPECT_EQ(check(r, src_a1), FILTER_ACT_ALLOW);
+  }
+  const std::vector<std::vector<uint8_t>> refused = {
+    { 0, 0, 0xC9, 0, 0, 0 },            // an ID of no bytes would match every sender
+    { 0, 5, 0xC9, 0, 0, 0 },            // an ID longer than its storage
+    { 0, 1, 0xC9, 0, 0 },               // not whole entries
+    { 0 },                              // no entry at all
+    { 1, 1, 0xC9, 0, 0, 0 },            // rule 1 has no src=/dst=/peer=
+    { 2, 1, 0xC9, 0, 0, 0 },            // no such rule
+  };
+  for (size_t i = 0; i < refused.size(); i++) {
+    FilterRules r;
+    load({ cfgField(1, refused[i]) }, r);
+    EXPECT_EQ(cli(r, "list"), "0: drop src=\n1: drop type=advert") << i;
+    EXPECT_EQ(check(r, src_c9), FILTER_ACT_ALLOW) << i;
+  }
+}
+
+// Byte 187 says a node list belongs to the rule. Set by hand with no field in
+// the file, the rule loads with its empty list, like any rule whose list is lost.
+TEST_F(FilterTest, ExtBitWithoutItsFieldLoadsAnEmptyList) {
+  expectOk(filter, "add type=msg");
+  filter.save(&fs);
+  std::vector<uint8_t> f = fs.files[CFG_FILE];
+  patchRule0Byte(f, 187, FILTER_EXT_SRC);
+  NativeFS hand;
+  hand.files[CFG_FILE] = f;
+  FilterRules restored;
+  restored.begin(&hand);
+  ASSERT_EQ(restored.getNumRules(), 1);
+  EXPECT_EQ(cli(restored, "list"), "0: drop type=msg src=");
+  EXPECT_EQ(check(restored, makeDatagram(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG, 1, 2)), FILTER_ACT_ALLOW);
+  // an exact-name bit with no name stored is refused: it would read as "any sender"
+  patchRule0Byte(f, 187, FILTER_EXT_SRCNAME);
+  hand.files[CFG_FILE] = f;
+  FilterRules refused;
+  refused.begin(&hand);
+  EXPECT_EQ(refused.getNumRules(), 0);
+}
+
+// ---------------------------------------------------------------- insert / replace
+
+TEST_F(FilterTest, InsertPutsTheRuleAtItsIndex) {
+  expectOk(filter, "add hops=11");
+  expectOk(filter, "add hops=22");
+  filter.getRule(0)->hits = 5;
+  filter.getRule(1)->hits = 7;
+  EXPECT_EQ(cli(filter, "insert 0 srcname=Spam"), "OK - rule 0 inserted");
+  EXPECT_EQ(cli(filter, "list"), "0: drop srcname=Spam\n1: drop hops=[11,11]\n2: drop hops=[22,22]");
+  EXPECT_EQ(filter.getRule(0)->hits, 0u);
+  EXPECT_EQ(filter.getRule(1)->hits, 5u);   // counters travel with the rules that moved up
+  EXPECT_EQ(filter.getRule(2)->hits, 7u);
+  EXPECT_EQ(cli(filter, "insert 2 src=a1 action=forward"), "OK - rule 2 inserted");
+  EXPECT_EQ(cli(filter, "insert 4 type=ack"), "OK - rule 4 inserted");   // one past the end is `add`
+  EXPECT_EQ(cli(filter, "list"),
+            "0: drop srcname=Spam\n1: drop hops=[11,11]\n2: forward src=A1\n3: drop hops=[22,22]\n4: drop type=ack");
+}
+
+TEST_F(FilterTest, InsertRefusedChangesNothing) {
+  expectOk(filter, "add hops=11");
+  EXPECT_EQ(cli(filter, "insert"), "Err - rule index required");
+  EXPECT_EQ(cli(filter, "insert src=a1"), "Err - rule index required");
+  EXPECT_EQ(cli(filter, "insert 2 src=a1"), "Err - no such rule");
+  EXPECT_EQ(cli(filter, "insert 0x0 src=a1"), "Err - no such rule");
+  EXPECT_EQ(cli(filter, "insert 0 src=zz"), "Err - src takes 1..8 IDs of 2..8 hex chars");
+  EXPECT_EQ(cli(filter, "insert 0 chan=#fresh bogus=1"), "Err - unknown param 'bogus'");
+  EXPECT_EQ(filter.findChannel("#fresh"), nullptr);
+  EXPECT_EQ(cli(filter, "list"), "0: drop hops=[11,11]");
+  filter.clearRules();
+  for (int i = 0; i < FILTER_MAX_RULES; i++) expectOk(filter, "add type=advert");
+  EXPECT_EQ(cli(filter, "insert 0 src=a1"), "Err - rule list full");
+  EXPECT_EQ(filter.getNumRules(), FILTER_MAX_RULES);
+}
+
+TEST_F(FilterTest, ReplaceSwapsARuleInPlace) {
+  expectOk(filter, "add hops=11");
+  expectOk(filter, "add hops=22 throttle=60");
+  expectOk(filter, "add hops=33");
+  expectOk(filter, "disable 1");
+  filter.getRule(1)->hits = 9;
+  EXPECT_EQ(cli(filter, "replace 1 src=a1 action=forward"), "OK - rule 1 replaced");
+  EXPECT_EQ(cli(filter, "list"), "0: drop hops=[11,11]\n1: forward src=A1\n2: drop hops=[33,33]");
+  EXPECT_EQ(cli(filter, "get 1"), "forward src=A1 hits=0 air=0s");   // a fresh rule: enabled, counters at zero
+  // nothing of the old rule is left behind, a node list included
+  EXPECT_EQ(cli(filter, "replace 1 type=advert"), "OK - rule 1 replaced");
+  EXPECT_EQ(cli(filter, "get 1"), "drop type=advert hits=0 air=0s");
+  EXPECT_EQ(check(filter, makeKeyAdvert(KEY_S)), FILTER_ACT_DROP);
+  EXPECT_EQ(filter.getNumRules(), 3);
+}
+
+TEST_F(FilterTest, ReplaceRefusedLeavesTheOldRule) {
+  expectOk(filter, "add src=a1 action=forward");
+  filter.getRule(0)->hits = 4;
+  EXPECT_EQ(cli(filter, "replace"), "Err - rule index required");
+  EXPECT_EQ(cli(filter, "replace 1 type=advert"), "Err - no such rule");
+  EXPECT_EQ(cli(filter, "replace 0 src=a1 dst=b2"), "Err - one of src=, dst=, peer= per rule");
+  EXPECT_EQ(cli(filter, "replace 0 chan=#fresh src=a1"),
+            "Err - src=/dst=/peer= only match req,response,msg,path,anonreq,advert");
+  EXPECT_EQ(filter.findChannel("#fresh"), nullptr);
+  EXPECT_EQ(cli(filter, "get 0"), "forward src=A1 hits=4 air=0s");
+  EXPECT_EQ(check(filter, makeDatagram(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG, HASH_B, 0xA1)), FILTER_ACT_FORWARD);
+}
+
+TEST_F(FilterTest, ReplaceWorksWithAFullList) {
+  for (int i = 0; i < FILTER_MAX_RULES; i++) expectOk(filter, "add type=advert");
+  EXPECT_EQ(cli(filter, "replace 31 peer=a1 action=forward"), "OK - rule 31 replaced");
+  EXPECT_EQ(cli(filter, "get 31"), "forward peer=A1 hits=0 air=0s");
+  EXPECT_EQ(filter.getNumRules(), FILTER_MAX_RULES);
+}
+
+// A verdict stashed for a group packet under the old rules must not survive an
+// insert or a replace (markDirty() forgets it).
+TEST_F(FilterTest, InsertAndReplaceForgetAStashedVerdict) {
+  expectOk(filter, "add srcname=Spam");
+  mesh::Packet pkt;
+  ASSERT_EQ(contentCheck(filter, pkt, "Public", "Spam", "x"), FILTER_ACT_DROP);
+  expectOk(filter, "replace 0 srcname=Other");
+  EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr), FILTER_ACT_ALLOW);
+  ASSERT_EQ(contentCheck(filter, pkt, "Public", "Other", "x"), FILTER_ACT_DROP);
+  expectOk(filter, "insert 0 type=ack");
+  expectOk(filter, "del 1");
+  EXPECT_EQ(filter.checkPacket(&pkt, 0, nullptr), FILTER_ACT_ALLOW);
+}
+
+// Remote admin: the handlers change RAM only, the loop writes the file later.
+TEST_F(FilterTest, InsertAndReplaceSaveLazilyAndPersist) {
+  g_mock_millis += LAZY_SAVE_DELAY_MS;
+  filter.loop(&fs);   // SetUp's edits are on disk
+  const size_t writes = fs.write_open_attempts;
+  expectOk(filter, "add type=advert");
+  expectOk(filter, "insert 0 src=a1b2c3d4");
+  expectOk(filter, "replace 1 srcname=Spam");
+  filter.loop(&fs);
+  EXPECT_EQ(fs.write_open_attempts, writes);   // neither the handlers nor the loop, yet
+  g_mock_millis += LAZY_SAVE_DELAY_MS;
+  filter.loop(&fs);
+  EXPECT_GT(fs.write_open_attempts, writes);
+
+  FilterRules rebooted;
+  rebooted.begin(&fs);
+  EXPECT_EQ(cli(rebooted, "list"), "0: drop src=A1B2C3D4\n1: drop srcname=Spam");
+}
+
+// ---------------------------------------------------------------- storage
+
+TEST(FilterStorageProbe, NodeListsCountTowardsTheSavedSize) {
+  NativeFS fs;
+  FilterRules filter;
+  FakeStorage store;
+  filter.setStorageProbe(FakeStorage::fits, &store);
+  ASSERT_EQ(cli(filter, "add src=a1,b2,c3"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add srcname=Spam"), "OK - rule 1 added");   // a name costs nothing extra
+  ASSERT_EQ(cli(filter, "insert 0 peer=01020304"), "OK - rule 0 inserted");
+  filter.save(&fs);
+  EXPECT_EQ(store.last_bytes, (uint32_t)fs.files["/filter_cfg"].size());
+  EXPECT_EQ(store.last_bytes, cfgBytes(3, 0) + (5 + 3 * 5) + (5 + 1 * 5));
+}
+
+TEST(FilterStorageProbe, InsertAndReplaceAreRefusedWhenTheyCouldNotBeSaved) {
+  FilterRules filter;
+  FakeStorage store;
+  filter.setStorageProbe(FakeStorage::fits, &store);
+  ASSERT_EQ(cli(filter, "add type=advert"), "OK - rule 0 added");
+  ASSERT_EQ(cli(filter, "add src=a1"), "OK - rule 1 added");
+  store.limit = cfgBytes(2, 0) + 10;   // exactly what is stored now
+  EXPECT_EQ(cli(filter, "insert 0 type=ack"), kStorageFull);
+  EXPECT_EQ(cli(filter, "insert 0 chan=#new"), kStorageFull);
+  EXPECT_EQ(cli(filter, "replace 1 src=a1,b2"), kStorageFull);        // a longer list is a larger file
+  EXPECT_EQ(cli(filter, "replace 0 src=a1"), kStorageFull);
+  EXPECT_EQ(cli(filter, "replace 0 chan=#new"), kStorageFull);        // so is a new channel
+  EXPECT_EQ(filter.getNumChannels(), 0);
+  EXPECT_EQ(cli(filter, "list"), "0: drop type=advert\n1: drop src=A1");
+  // the same size or smaller is always accepted
+  EXPECT_EQ(cli(filter, "replace 1 dst=b2"), "OK - rule 1 replaced");
+  EXPECT_EQ(cli(filter, "replace 1 type=msg"), "OK - rule 1 replaced");
+  EXPECT_EQ(cli(filter, "replace 0 src=a1"), "OK - rule 0 replaced");   // the room rule 1 gave back
+  EXPECT_EQ(cli(filter, "replace 0 src=a1,b2"), kStorageFull);
+}
+
+// ---------------------------------------------------------------- the allowlist recipe (FILTER.md)
+//
+// A repeater locked to one client: everything is dropped unless it is from or
+// to the client, or an ACK (which names nobody). What is checked here is every
+// relay decision the repeater is asked for along the way. Packets addressed to
+// the repeater itself (the client logging in to it, its replies) never reach
+// the filter: Mesh::onRecvPacket() answers them before any forwarding hook.
+TEST_F(FilterTest, AllowlistRecipeEndToEnd) {
+  expectOk(filter, "add peer=a1b2c3d4 action=forward");
+  expectOk(filter, "add type=ack,multipart len=[4,7] action=forward");
+  expectOk(filter, "add chan=Public srcname=Alice action=forward");
+  expectOk(filter, "add");   // everything else
+  ASSERT_EQ(cli(filter, "list"),
+            "0: forward peer=A1B2C3D4\n1: forward type=ack,multipart len=[4,7]\n"
+            "2: forward chan=Public srcname=Alice\n3: drop");
+  const uint8_t A = 0xA1, S = 0x5E, B = HASH_B;
+  const uint8_t FLOOD = ROUTE_TYPE_FLOOD, DIRECT = ROUTE_TYPE_DIRECT;
+
+  // the client announces itself; a stranger's advert goes nowhere
+  EXPECT_EQ(check(filter, makeKeyAdvert(KEY_A)), FILTER_ACT_FORWARD);
+  EXPECT_EQ(check(filter, makeKeyAdvert(KEY_S)), FILTER_ACT_DROP);
+
+  // the client logs in to a room server or repeater behind this one, and is answered
+  EXPECT_EQ(check(filter, makeAnonReq(B, KEY_A)), FILTER_ACT_FORWARD);
+  EXPECT_EQ(check(filter, makeDatagram(FLOOD, PAYLOAD_TYPE_RESPONSE, A, B)), FILTER_ACT_FORWARD);
+  // the path comes back, then requests and replies run direct through this repeater
+  EXPECT_EQ(check(filter, makeDatagram(FLOOD, PAYLOAD_TYPE_PATH, A, B)), FILTER_ACT_FORWARD);
+  EXPECT_EQ(check(filter, makeDatagram(DIRECT, PAYLOAD_TYPE_PATH, B, A)), FILTER_ACT_FORWARD);
+  EXPECT_EQ(check(filter, makeDatagram(DIRECT, PAYLOAD_TYPE_REQ, B, A)), FILTER_ACT_FORWARD);
+  EXPECT_EQ(check(filter, makeDatagram(DIRECT, PAYLOAD_TYPE_RESPONSE, A, B)), FILTER_ACT_FORWARD);
+
+  // a message out by flood, the path return that carries its ACK, then direct
+  // messages with ACKs of either length, single and multipart
+  EXPECT_EQ(check(filter, makeDatagram(FLOOD, PAYLOAD_TYPE_TXT_MSG, B, A)), FILTER_ACT_FORWARD);
+  EXPECT_EQ(check(filter, makeDatagram(FLOOD, PAYLOAD_TYPE_PATH, A, B, 40)), FILTER_ACT_FORWARD);
+  EXPECT_EQ(check(filter, makeDatagram(DIRECT, PAYLOAD_TYPE_TXT_MSG, B, A)), FILTER_ACT_FORWARD);
+  EXPECT_EQ(check(filter, makeDatagram(DIRECT, PAYLOAD_TYPE_TXT_MSG, A, B)), FILTER_ACT_FORWARD);
+  for (uint16_t len : { 4, 6 }) {
+    EXPECT_EQ(check(filter, makePacket(DIRECT, PAYLOAD_TYPE_ACK, len, 1, 1)), FILTER_ACT_FORWARD) << len;
+    EXPECT_EQ(check(filter, makePacket(FLOOD, PAYLOAD_TYPE_ACK, len, 1, 1)), FILTER_ACT_FORWARD) << len;
+    EXPECT_EQ(check(filter, makePacket(DIRECT, PAYLOAD_TYPE_MULTIPART, len + 1, 1, 1)), FILTER_ACT_FORWARD) << len;
+  }
+
+  // the client's channel messages, by name (which anyone can claim)
+  mesh::Packet grp;
+  EXPECT_EQ(contentCheck(filter, grp, "Public", "Alice", "hello"), FILTER_ACT_FORWARD);
+  EXPECT_EQ(filter.checkPacket(&grp, 0, nullptr), FILTER_ACT_FORWARD);
+
+  // everyone else: logins, messages both ways, requests, paths, chatter, traces
+  EXPECT_EQ(check(filter, makeAnonReq(B, KEY_S)), FILTER_ACT_DROP);
+  const uint8_t almost[4] = { 0xA1, 0xB2, 0xC3, 0x00 };   // shares three key bytes with the client
+  EXPECT_EQ(check(filter, makeAnonReq(B, almost)), FILTER_ACT_DROP);
+  EXPECT_EQ(check(filter, makeKeyAdvert(almost)), FILTER_ACT_DROP);
+  for (uint8_t type : DATAGRAM_TYPES) {
+    EXPECT_EQ(check(filter, makeDatagram(FLOOD, type, B, S)), FILTER_ACT_DROP) << (int)type;
+    EXPECT_EQ(check(filter, makeDatagram(DIRECT, type, S, B)), FILTER_ACT_DROP) << (int)type;
+  }
+  EXPECT_EQ(contentCheck(filter, grp, "Public", "Mallory", "hello"), FILTER_ACT_DROP);
+  EXPECT_EQ(check(filter, makePacket(FLOOD, PAYLOAD_TYPE_GRP_TXT, 40, 1, 1)), FILTER_ACT_DROP);   // a channel it has no key for
+  EXPECT_EQ(check(filter, makePacket(DIRECT, PAYLOAD_TYPE_TRACE, 20, 1, 1)), FILTER_ACT_DROP);
+  EXPECT_EQ(check(filter, makePacket(DIRECT, PAYLOAD_TYPE_MULTIPART, 40, 1, 1)), FILTER_ACT_DROP);   // not an ACK's size
+  EXPECT_EQ(check(filter, makePacket(FLOOD, PAYLOAD_TYPE_ACK, 20, 1, 1)), FILTER_ACT_DROP);
+
+  // what one hash byte cannot tell apart: a stranger whose key starts with the
+  // client's first byte passes on datagrams (documented in FILTER.md)
+  EXPECT_EQ(check(filter, makeDatagram(FLOOD, PAYLOAD_TYPE_TXT_MSG, B, 0xA1)), FILTER_ACT_FORWARD);
+
+  // a second client is one more ID in the same rule, and survives a reboot
+  expectOk(filter, "replace 0 peer=a1b2c3d4,5e010203 action=forward");
+  EXPECT_EQ(check(filter, makeAnonReq(B, KEY_S)), FILTER_ACT_FORWARD);
+  filter.save(&fs);
+  FilterRules rebooted;
+  rebooted.begin(&fs);
+  EXPECT_EQ(check(rebooted, makeAnonReq(B, KEY_S)), FILTER_ACT_FORWARD);
+  EXPECT_EQ(check(rebooted, makeDatagram(FLOOD, PAYLOAD_TYPE_TXT_MSG, B, 0x77)), FILTER_ACT_DROP);
+  EXPECT_EQ(check(rebooted, makePacket(DIRECT, PAYLOAD_TYPE_ACK, 6, 1, 1)), FILTER_ACT_FORWARD);
 }

@@ -533,6 +533,23 @@ alice: !id 2026-06-13-rule-del
 filter del 2
 ```
 
+To put a rule **above** the ones already there (a block that must win over an
+existing `forward` rule), insert it at its index instead of adding it at the
+end. Index 0 exists on every repeater, whatever else its list holds:
+
+```text
+alice: !id 2026-12-22-block-spambot
+filter insert 0 srcname=SpamBot
+filter insert 0 src=5e0102ab type=advert,anonreq
+```
+
+`filter insert` and `filter replace <idx>` are index-based like `del`: send
+them once. A job that is run again after a reboot inserts the same rule a
+second time, and a `replace` resets the replaced rule's counters. Locking
+repeaters to a list of clients, and keeping the fleet channel relayed while
+they are locked, is a recipe in
+[FILTER.md](./FILTER.md#lock-a-repeater-to-named-clients).
+
 If you are not sure of the index, don't guess: run `filter list` with `!ack`
 and read the replies, or over a normal admin session per node, then send del
 jobs addressed to the cohorts whose layout you know. A mis-addressed `del`

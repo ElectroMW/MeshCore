@@ -148,12 +148,18 @@ void FilterRules::resetStats() {
 
 // ---------------------------------------------------------------- rule management
 
-FilterRule* FilterRules::addRule() {
-  if (num_rules >= FILTER_MAX_RULES) return NULL;
-  FilterRule* r = &rules[num_rules++];
+// A fresh rule: no conditions, no counters, enabled, drop. Shared by addRule()
+// and the CLI's `replace` candidate.
+static void initRule(FilterRule* r) {
   memset(r, 0, sizeof(FilterRule));
   r->enabled = true;
   r->action = FILTER_ACT_DROP;
+}
+
+FilterRule* FilterRules::addRule() {
+  if (num_rules >= FILTER_MAX_RULES) return NULL;
+  FilterRule* r = &rules[num_rules++];
+  initRule(r);
   markDirty();
   return r;
 }
@@ -434,6 +440,25 @@ static uint16_t ruleTypeMask(const FilterRule* r) {
   return (uint16_t)r->type_mask | ((uint16_t)r->type_mask_hi << 8);
 }
 
+// src=/dst=/peer=: is one of the rule's node IDs the packet's source or
+// destination? Only the types of FILTER_TYPE_SRC_MASK name a node in the clear.
+// A datagram carries ONE byte of each hash, so there a longer ID is compared
+// by its first byte; an advert or an anonymous request carries the sender's
+// whole public key, and up to four bytes are compared. An advert has no
+// destination. The shortest of these packets is far longer than 5 bytes.
+static bool peerMatches(const FilterRule* r, const mesh::Packet* pkt, uint8_t payload_type) {
+  if (!(FILTER_TYPE_SRC_MASK & (1 << payload_type)) || pkt->payload_len < 5) return false;
+  const bool advert = payload_type == PAYLOAD_TYPE_ADVERT;
+  const uint8_t* src = &pkt->payload[advert ? 0 : 1];
+  const uint8_t src_n = (advert || payload_type == PAYLOAD_TYPE_ANON_REQ) ? 4 : 1;
+  for (uint8_t i = 0; i < r->peer_n; i++) {
+    const uint8_t* id = r->peer[i];   // byte count, then the bytes
+    if ((r->ext & FILTER_EXT_SRC) && memcmp(src, &id[1], id[0] < src_n ? id[0] : src_n) == 0) return true;
+    if ((r->ext & FILTER_EXT_DST) && !advert && id[1] == pkt->payload[0]) return true;
+  }
+  return false;
+}
+
 // Evaluate the packet-level predicates of one rule (shared by both phases).
 static bool ruleMatchesPacket(const FilterRule* r, const mesh::Packet* pkt, uint8_t payload_type,
                               const RegionEntry* region) {
@@ -469,6 +494,8 @@ static bool ruleMatchesPacket(const FilterRule* r, const mesh::Packet* pkt, uint
   }
 
   if (r->path.count > 0 && !pathMatches(r, pkt)) return false;
+
+  if ((r->ext & FILTER_EXT_PEER) && !peerMatches(r, pkt, payload_type)) return false;
 
   return true;
 }
@@ -611,6 +638,17 @@ bool FilterRules::regexMatches(const char* pattern, const char* subject) {
   return false;
 }
 
+// srcname= compares the sender name as the spam scorer's look-alike folding
+// leaves it (the stored name was folded when the rule was written), so a name
+// respelt with Cyrillic or fullwidth letters or zero-width characters is the
+// same name. Exact and case-sensitive after that.
+bool FilterRules::senderMatches(const FilterRule* r, const char* sender) {
+  if (!(r->ext & FILTER_EXT_SRCNAME)) return regexMatches(r->sender, sender);
+  char name[MAX_PACKET_PAYLOAD + 1];   // fold() never writes more than it reads
+  name[SpamScorer::fold(sender, strlen(sender), name)] = 0;
+  return strcmp(name, r->sender) == 0;
+}
+
 uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::GroupChannel& channel,
                                   const uint8_t* data, size_t len, const RegionEntry* region,
                                   uint32_t est_air_ms) {
@@ -649,7 +687,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
     if (!ruleMatchesPacket(r, pkt, type, region)) continue;
     uint8_t cp = contentPredicates(r);
     if ((cp & FILTER_CONTENT_CHAN) && !channelMatchesStore(r, channel)) continue;
-    if ((cp & FILTER_CONTENT_SENDER) && (!parsed || !has_sender || !regexMatches(r->sender, sender))) continue;
+    if ((cp & FILTER_CONTENT_SENDER) && (!parsed || !has_sender || !senderMatches(r, sender))) continue;
     if ((cp & FILTER_CONTENT_TEXT) && (!parsed || !has_text || !regexMatches(r->text, text))) continue;
     if (decideMatch(r, pkt_hash, now, est_air_ms, verdict)) {   // first match wins
       rule_decided = true;
@@ -718,6 +756,21 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
 // pointers) and structs are memset(0) before use, so a raw write/read is
 // deterministic on a given platform; the version byte guards against layout
 // drift.
+//
+// Appended fields follow the channel records, for what the frozen rule record
+// has no room for: {id, length, bytes, CRC-16 over all three, high byte first}
+// each, written only when there is something to say, so a config that uses
+// none of them is byte for byte what it always was. Ids are append only: never
+// reused or renumbered. A reader skips an id it does not know, and stops at a
+// field that is cut short, fails its CRC or is longer than any it knows.
+#define FILTER_FLD_PEERS  1   // a rule's src=/dst=/peer= list: rule index, then FilterRule::peer entries
+#define FILTER_FLD_MAX    (1 + FILTER_PEER_MAX * 5)
+
+// One copy of the CRC loop for this file's four users (the compiler unrolls
+// it to over 200 bytes, and would clone it again for the fixed record length).
+__attribute__((noinline, noclone)) static uint16_t filterCrc(const uint8_t* data, size_t len) {
+  return crc16_ccitt(data, len);
+}
 
 // Stepwise record migration: one named function per version pair, applied in
 // order until the record is v7-shaped. No direct vN->v7 shortcuts. Each step
@@ -839,6 +892,9 @@ static bool validRule(const FilterRule* r) {
   if (memchr(r->regions, 0, sizeof(r->regions)) == NULL) return false;
 
   if (r->prob > 100) return false;                       // 0 = unset = 100 %
+  if (r->ext & ~FILTER_EXT_ALL) return false;
+  // an exact name that is empty would read back as "any sender"
+  if ((r->ext & FILTER_EXT_SRCNAME) && r->sender[0] == 0) return false;
   return true;
 }
 
@@ -913,12 +969,10 @@ static bool parseConfigFile(File& file, FilterRule* rules_out, FilterChannel* ch
       // one named step per version pair, all the way to v7 shape
       for (uint8_t v = ver; v < 7; v++) RULE_MIGRATIONS[v - 3](raw);
     } else {
-      // v7 integrity: the pad byte is format-guaranteed zero, and the CRC-16
-      // closes the record. A mismatch is a torn/corrupted record: reject it
-      // (bad_rule), never salvage it.
-      if (raw[187] != 0) { bad_rule = true; continue; }
+      // v7 integrity: the CRC-16 closes the record. A mismatch is a
+      // torn/corrupted record: reject it (bad_rule), never salvage it.
       uint16_t stored_crc = (uint16_t)(raw[188] | ((uint16_t)raw[189] << 8));
-      if (crc16_ccitt(raw, FILTER_RULE_V7_PAYLOAD) != stored_crc) { bad_rule = true; continue; }
+      if (filterCrc(raw, FILTER_RULE_V7_PAYLOAD) != stored_crc) { bad_rule = true; continue; }
     }
     FilterRule probe;
     memset(&probe, 0, sizeof(probe));   // RAM-only stats/state stay zero
@@ -938,6 +992,22 @@ static bool parseConfigFile(File& file, FilterRule* rules_out, FilterChannel* ch
     if (!validChannel(&probe)) break;
     if (chans_out) chans_out[i] = probe;
     out_nc++;
+  }
+
+  // Appended fields, when the channel records ended where the header said. A
+  // src=/dst=/peer= rule whose list does not come back here keeps an empty
+  // one: it matches nothing, it never turns into a rule for every sender.
+  uint8_t fld[2 + FILTER_FLD_MAX + 2];
+  while (out_nc == nc && file.read(fld, 2) == 2) {
+    const size_t n = fld[1];
+    if (n > FILTER_FLD_MAX || file.read(&fld[2], n + 2) != n + 2 || filterCrc(fld, n + 4) != 0) break;
+    const uint8_t idx = fld[2];
+    bool ok = fld[0] == FILTER_FLD_PEERS && rules_out != NULL && n > 1 && (n - 1) % 5 == 0 &&
+              idx < out_nr && (rules_out[idx].ext & FILTER_EXT_PEER);
+    for (size_t k = 3; ok && k < n + 2; k += 5) ok = fld[k] >= 1 && fld[k] <= 4;
+    if (!ok) continue;   // another firmware's field, or not a list this one could have written
+    rules_out[idx].peer_n = (uint8_t)((n - 1) / 5);
+    memcpy(rules_out[idx].peer, &fld[3], n - 1);
   }
   return true;
 }
@@ -965,18 +1035,30 @@ static bool filterWriteFile(File& f, void* ctx) {
   uint16_t rl_hours = filter.getAdvertRatelimit();
   if (f.write((uint8_t*)&rl_hours, 2) != 2) return false;
   for (int i = 0; i < filter.getNumRules(); i++) {
-    // one v7 record: payload bytes 0..187 (pad byte forced to its
-    // format-guaranteed zero) followed by the CRC-16 over the payload
+    // one v7 record: payload bytes 0..187 followed by the CRC-16 over the payload
     uint8_t rec[FILTER_RULE_V7_BYTES];
     memcpy(rec, filter.getRule(i), FILTER_RULE_V7_PAYLOAD);
-    rec[187] = 0;
-    uint16_t crc = crc16_ccitt(rec, FILTER_RULE_V7_PAYLOAD);
+    uint16_t crc = filterCrc(rec, FILTER_RULE_V7_PAYLOAD);
     rec[188] = (uint8_t)(crc & 0xFF);
     rec[189] = (uint8_t)(crc >> 8);
     if (f.write(rec, FILTER_RULE_V7_BYTES) != FILTER_RULE_V7_BYTES) return false;
   }
   for (int i = 0; i < filter.getNumChannels(); i++) {
     if (f.write((const uint8_t*)filter.getChannel(i), FILTER_CHAN_PERSIST_BYTES) != FILTER_CHAN_PERSIST_BYTES) return false;
+  }
+  for (int i = 0; i < filter.getNumRules(); i++) {
+    const FilterRule* r = filter.getRule(i);
+    if (r->peer_n == 0) continue;
+    uint8_t fld[2 + FILTER_FLD_MAX + 2];
+    const size_t n = 3 + (size_t)r->peer_n * 5;   // id, length, rule index, entries
+    fld[0] = FILTER_FLD_PEERS;
+    fld[1] = (uint8_t)(n - 2);
+    fld[2] = (uint8_t)i;
+    memcpy(&fld[3], r->peer, n - 3);
+    const uint16_t crc = filterCrc(fld, n);
+    fld[n] = (uint8_t)(crc >> 8);
+    fld[n + 1] = (uint8_t)crc;
+    if (f.write(fld, n + 2) != n + 2) return false;
   }
   return true;
 }
@@ -1040,11 +1122,14 @@ void FilterRules::load(FILESYSTEM* fs) {
 }
 
 // The size filterWriteFile() writes for the config as it stands: header,
-// ratelimit, rule records, channel records.
+// ratelimit, rule records, channel records, node-list fields.
 bool FilterRules::configFitsStorage() const {
   if (fits_fn == nullptr) return true;
-  const uint32_t bytes = 7 + (uint32_t)num_rules * FILTER_RULE_V7_BYTES +
-                         (uint32_t)num_channels * FILTER_CHAN_PERSIST_BYTES;
+  uint32_t bytes = 7 + (uint32_t)num_rules * FILTER_RULE_V7_BYTES +
+                   (uint32_t)num_channels * FILTER_CHAN_PERSIST_BYTES;
+  for (int i = 0; i < num_rules; i++) {
+    if (rules[i].peer_n) bytes += 5 + (uint32_t)rules[i].peer_n * 5;
+  }
   return fits_fn(fits_ctx, FILTER_CFG_FILE, bytes);
 }
 
@@ -1152,8 +1237,9 @@ static void formatInterval(const Interval& iv, char* dest, size_t sz, IvUnit uni
 // hex hash: 2..8 hex chars -> up to `max_bytes` leading bytes of a repeater
 // pubkey hash (1 for chanhash, 4 for a path entry). `max_bytes` is the caller's
 // storage size: a longer value is refused rather than written past it.
-static bool parseHexHash(const char* s, uint8_t* out, size_t max_bytes, uint8_t* out_len) {
-  size_t n = strlen(s);
+// `n` is the value's length: it need not end at a NUL (one ID of a comma list).
+__attribute__((noinline))   // one copy of the decoder for chanhash=, path= and the node lists
+static bool parseHexHash(const char* s, size_t n, uint8_t* out, size_t max_bytes, uint8_t* out_len) {
   if (n < 2 || n > 8 || (n & 1) || n / 2 > max_bytes) return false;
   if (!cliDecodeHex(s, n, out, max_bytes)) return false;
   *out_len = (uint8_t)(n / 2);
@@ -1186,7 +1272,7 @@ static bool parsePath(const char* tok, FilterRule* r) {
   while ((seg = strsep(&sp, ">")) != NULL) {
     if (r->path.count >= FILTER_PATH_HASH_SLOTS) return false;
     uint8_t len;
-    if (!parseHexHash(seg, r->path.bytes[r->path.count],
+    if (!parseHexHash(seg, strlen(seg), r->path.bytes[r->path.count],
                       sizeof(r->path.bytes[r->path.count]), &len)) return false;
     r->path.len[r->path.count] = len;
     r->path.count++;
@@ -1264,7 +1350,7 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
   }
   if (strcmp(key, "chanhash") == 0) {
     uint8_t len;
-    if (!parseHexHash(val, &r->chan_hash, sizeof(r->chan_hash), &len)) {
+    if (!parseHexHash(val, strlen(val), &r->chan_hash, sizeof(r->chan_hash), &len)) {
       strcpy(reply, "Err - chanhash must be 2 hex chars");
       return false;
     }
@@ -1355,9 +1441,61 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
     r->hash_size_mask = mask;   // a repeated hsize= replaces the earlier list
     return true;
   }
+  const uint8_t role = strcmp(key, "src") == 0 ? FILTER_EXT_SRC
+                       : strcmp(key, "dst") == 0 ? FILTER_EXT_DST
+                       : strcmp(key, "peer") == 0 ? FILTER_EXT_PEER : 0;
+  if (role) {
+    // the three share one list, so a rule takes one of them (repeating the
+    // same key replaces its list)
+    if ((r->ext & FILTER_EXT_PEER) && (r->ext & FILTER_EXT_PEER) != role) {
+      strcpy(reply, "Err - one of src=, dst=, peer= per rule");
+      return false;
+    }
+    // decoded off to the side: a refused entry leaves the rule's list alone
+    uint8_t list[FILTER_PEER_MAX][5];
+    memset(list, 0, sizeof(list));
+    uint8_t n = 0;
+    for (const char* np = val;;) {
+      const char* comma = strchr(np, ',');
+      const size_t len = comma ? (size_t)(comma - np) : strlen(np);
+      if (n >= FILTER_PEER_MAX || !parseHexHash(np, len, &list[n][1], 4, &list[n][0])) {
+        snprintf(reply, CLI_REPLY_MAX, "Err - %s takes 1..%d IDs of 2..8 hex chars", key, FILTER_PEER_MAX);
+        return false;
+      }
+      n++;
+      if (comma == NULL) break;
+      np = comma + 1;
+    }
+    memcpy(r->peer, list, sizeof(list));
+    r->peer_n = n;
+    r->ext = (uint8_t)((r->ext & ~FILTER_EXT_PEER) | role);
+    return true;
+  }
+  if (strcmp(key, "srcname") == 0) {
+    // stored folded, the way senderMatches() folds the name it compares with
+    char name[3 * FILTER_SENDER_PATTERN_LEN];
+    const size_t len = strlen(val);
+    const size_t n = len < sizeof(name) ? SpamScorer::fold(val, len, name) : 0;
+    if (n == 0 || n >= FILTER_SENDER_PATTERN_LEN) {
+      strcpy(reply, "Err - srcname takes a name of 1..31 bytes");
+      return false;
+    }
+    if (r->sender[0] && !(r->ext & FILTER_EXT_SRCNAME)) {
+      strcpy(reply, "Err - sender= and srcname= cannot be combined");
+      return false;
+    }
+    memset(r->sender, 0, sizeof(r->sender));
+    memcpy(r->sender, name, n);
+    r->ext |= FILTER_EXT_SRCNAME;
+    return true;
+  }
   if (strcmp(key, "sender") == 0 || strcmp(key, "text") == 0) {
     if (val[0] == 0) { strcpy(reply, "Err - empty regex"); return false; }   // matches everything
     const bool is_sender = (strcmp(key, "sender") == 0);
+    if (is_sender && (r->ext & FILTER_EXT_SRCNAME)) {   // they share the rule's sender storage
+      strcpy(reply, "Err - sender= and srcname= cannot be combined");
+      return false;
+    }
     return setPattern(is_sender ? r->sender : r->text,
                       is_sender ? FILTER_SENDER_PATTERN_LEN : FILTER_TEXT_PATTERN_LEN,
                       val, key, reply);
@@ -1797,55 +1935,80 @@ static void cliChanDel(FilterRules& filter, char* params, char* reply) {
   snprintf(reply, CLI_REPLY_MAX, "OK - chan %s deleted", name);
 }
 
-// Undo a rejected `filter add`: the half-built rule plus any channel `chan=`
-// auto-provisioned while parsing. A stored '#' key is not inert — it makes the
-// repeater a decryption candidate for that channel — so it must not outlive a
-// failed add. Auto-provisioned names are appended, so dropping the tail is safe.
-static void rollbackAdd(FilterRules& filter, int idx, int chans_before) {
-  filter.delRule(idx);
-  for (int i = filter.getNumChannels(); i > chans_before; i--) filter.delChannel(i - 1);
-}
-
-static void cliAdd(FilterRules& filter, RegionMap* regions, char* params, char* reply) {
-  FilterRule* r = filter.addRule();
-  if (r == NULL) { strcpy(reply, "Err - rule list full"); return; }
-  int idx = filter.getNumRules() - 1;
-  int chans_before = filter.getNumChannels();
-
-  char* p = params;
+// Parse the remaining key=value conditions into `r`, then check that they can
+// match something together. On a refusal the reason is in `reply`.
+static bool parseRule(FilterRules& filter, FilterRule* r, RegionMap* regions, char* p, char* reply) {
   char* tok;
   while ((tok = nextToken(&p)) != NULL) {
     char* eq = strchr(tok, '=');
     if (eq == NULL) {
       snprintf(reply, CLI_REPLY_MAX, "Err - expected key=value, got '%s'", tok);
-      rollbackAdd(filter, idx, chans_before);
-      return;
+      return false;
     }
     *eq = 0;
-    if (!addRuleParam(filter, r, regions, tok, eq + 1, reply)) {
-      rollbackAdd(filter, idx, chans_before);
-      return;
-    }
+    if (!addRuleParam(filter, r, regions, tok, eq + 1, reply)) return false;
   }
   const uint16_t type_all = ruleTypeMask(r);
   // sender=/text=/chan= can only ever be decided on decrypted group traffic;
   // a rule narrowed to other payload types would sit deferred forever and
   // never match (the packet-level phase skips content rules). Fire only when
   // the user explicitly named types: an unset type= stays a wildcard.
-  if (contentPredicates(r) != FILTER_CONTENT_NONE && type_all != 0 &&
-      !(type_all & (FILTER_TYPE_GRP_TXT | FILTER_TYPE_GRP_DATA))) {
+  const bool content = contentPredicates(r) != FILTER_CONTENT_NONE;
+  if (content && type_all != 0 && !(type_all & (FILTER_TYPE_GRP_TXT | FILTER_TYPE_GRP_DATA))) {
     strcpy(reply, "Err - sender=/text=/chan= only match group traffic");
-    rollbackAdd(filter, idx, chans_before);
-    return;
+    return false;
   }
-  // A rule the filesystem cannot hold would live in RAM only and vanish at
-  // the next reboot while every save retry fails: refuse it, do not answer OK.
-  if (!filter.configFitsStorage()) {
-    rollbackAdd(filter, idx, chans_before);
+  // A node list reads the addresses of FILTER_TYPE_SRC_MASK packets, so it can
+  // never match beside a group-only condition or a type list naming none of them.
+  if ((r->ext & FILTER_EXT_PEER) &&
+      (content || (r->chan_flags & FILTER_CHANFLG_HASH_SET) || (type_all != 0 && !(type_all & FILTER_TYPE_SRC_MASK)))) {
+    strcpy(reply, "Err - src=/dst=/peer= only match req,response,msg,path,anonreq,advert");
+    return false;
+  }
+  return true;
+}
+
+// The one way a rule gets into the list: built off to the side from the
+// conditions at `p`, then appended (`replace` < 0) or put in place of rule
+// `replace`, which needs no free slot. Returns the rule's index, or -1 with
+// the reason in `reply` and the rule list and channel store as they were: the
+// channels a refused `chan=` auto-provisioned are taken back out (a stored '#'
+// key is not inert, it makes the repeater a decryption candidate for that
+// channel; auto-provisioned names are appended, so dropping the tail is safe).
+static int storeRule(FilterRules& filter, RegionMap* regions, char* p, char* reply, int replace = -1) {
+  const int chans_before = filter.getNumChannels();
+  int idx = -1;
+  if (replace < 0 && filter.getNumRules() >= FILTER_MAX_RULES) {
+    strcpy(reply, "Err - rule list full");
+    return idx;
+  }
+  FilterRule cand;
+  initRule(&cand);
+  if (parseRule(filter, &cand, regions, p, reply)) {
+    idx = replace;
+    if (replace < 0) {
+      idx = filter.getNumRules();
+      filter.addRule();
+    }
+    FilterRule* r = filter.getRule(idx);
+    // A rule the filesystem cannot hold would live in RAM only and vanish at
+    // the next reboot while every save retry fails: refuse it, do not answer
+    // OK. The node list's length is all of a rule that the saved size depends
+    // on, so the question is asked with it in place and the old rule intact.
+    const uint8_t old_n = r->peer_n;
+    r->peer_n = cand.peer_n;
+    if (filter.configFitsStorage()) {
+      *r = cand;
+      filter.markDirty();
+      return idx;
+    }
+    r->peer_n = old_n;
+    if (replace < 0) filter.delRule(idx);
+    idx = -1;
     snprintf(reply, CLI_REPLY_MAX, "%s", FILTER_STORAGE_FULL);
-    return;
   }
-  snprintf(reply, CLI_REPLY_MAX, "OK - rule %d added", idx);
+  for (int i = filter.getNumChannels(); i > chans_before; i--) filter.delChannel(i - 1);
+  return idx;
 }
 
 // Room held back on a `filter list` page so a trailing "\n..." continuation
@@ -1966,6 +2129,16 @@ static bool formatRuleBody(FilterRules& filter, const FilterRule* r, CliBuf& buf
     }
     if (!addField(buf, field)) return abbreviateRuleBody(buf);
   }
+  if (r->ext & FILTER_EXT_PEER) {
+    static const char* const PEER_KEY[] = { "src", "dst", "peer" };
+    int n = 0;   // at most 6 + FILTER_PEER_MAX * 9 chars: always fits `field`
+    appendField(field, sizeof(field), &n, " %s=", PEER_KEY[(r->ext & FILTER_EXT_PEER) - 1]);
+    for (uint8_t i = 0; i < r->peer_n; i++) {
+      if (i) appendField(field, sizeof(field), &n, ",");
+      for (uint8_t b = 0; b < r->peer[i][0]; b++) appendField(field, sizeof(field), &n, "%02X", r->peer[i][1 + b]);
+    }
+    if (!addField(buf, field)) return abbreviateRuleBody(buf);
+  }
   if (r->chan_flags & FILTER_CHANFLG_MASK_SET) {
     // quote the whole value when a referenced name contains a space: nextToken
     // keeps it one token and the comma list still splits the names apart.
@@ -1999,8 +2172,8 @@ static bool formatRuleBody(FilterRules& filter, const FilterRule* r, CliBuf& buf
     if (!addField(buf, field)) return abbreviateRuleBody(buf);
   }
   if (r->sender[0]) {
-    if (strchr(r->sender, ' ')) snprintf(field, sizeof(field), " sender=\"%s\"", r->sender);
-    else snprintf(field, sizeof(field), " sender=%s", r->sender);
+    snprintf(field, sizeof(field), strchr(r->sender, ' ') ? " %s=\"%s\"" : " %s=%s",
+             (r->ext & FILTER_EXT_SRCNAME) ? "srcname" : "sender", r->sender);
     if (!addField(buf, field)) return abbreviateRuleBody(buf);
   }
   if (r->text[0]) {
@@ -2087,16 +2260,33 @@ static void cliStats(FilterRules& filter, char* reply) {
   }
 }
 
-static bool cliRuleIdx(FilterRules& filter, char* arg, int& idx, char* reply) {
+// `past`: 1 also accepts the index one past the last rule (insert at the end).
+static bool cliRuleIdx(FilterRules& filter, char* arg, int& idx, char* reply, int past = 0) {
   if (arg == NULL || arg[0] < '0' || arg[0] > '9') { strcpy(reply, "Err - rule index required"); return false; }
   char* end;
   long v = strtol(arg, &end, 10);   // full token must be consumed ("0x10" is not an index)
-  if (*end != 0 || v < 0 || v >= filter.getNumRules()) { strcpy(reply, "Err - no such rule"); return false; }
+  if (*end != 0 || v < 0 || v >= filter.getNumRules() + past) { strcpy(reply, "Err - no such rule"); return false; }
   idx = (int)v;
   return true;
 }
 
-#define FILTER_USAGE "Err - usage: on|off|add|list|get|enable|disable|move|del|clear|chan|ratelimit|spam|flow|stats"
+// `add`, `insert <idx>` and `replace <idx>`, each followed by conditions.
+// insert: the new rule ends up AT <idx> and the rules from there on move up
+// one, with their counters and rate state. replace: a fresh rule (enabled,
+// counters at zero) takes the place of rule <idx>; a refusal leaves the old
+// rule in force.
+static void cliStore(FilterRules& filter, RegionMap* regions, const char* cmd, char* p, char* reply) {
+  const bool replace = cmd[0] == 'r';
+  int idx = -1;
+  if (cmd[0] != 'a' && !cliRuleIdx(filter, nextToken(&p), idx, reply, replace ? 0 : 1)) return;
+  const int at = storeRule(filter, regions, p, reply, replace ? idx : -1);
+  if (at < 0) return;
+  if (idx < 0) idx = at;
+  filter.moveRule(at, idx);   // insert: appended, then moved (a no-op for add and replace)
+  snprintf(reply, CLI_REPLY_MAX, "OK - rule %d %s%s", idx, cmd, replace ? "d" : "ed");
+}
+
+#define FILTER_USAGE "Err - usage: on|off|add|insert|replace|list|get|enable|disable|move|del|clear|chan|ratelimit|spam|flow|stats"
 #define SPAM_USAGE "Err - usage: spam [off|shadow|drop|threshold <1-100>|last [model] [<skip>]|reset]"
 
 void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap* regions) {
@@ -2141,8 +2331,8 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
     } else {
       strcpy(reply, "Err - usage: chan list [<start-idx>]|add <name> [<psk-hex>]|del <name>");
     }
-  } else if (strcmp(cmd, "add") == 0) {
-    cliAdd(filter, regions, p, reply);
+  } else if (strcmp(cmd, "add") == 0 || strcmp(cmd, "insert") == 0 || strcmp(cmd, "replace") == 0) {
+    cliStore(filter, regions, cmd, p, reply);
   } else if (strcmp(cmd, "list") == 0) {
     char* tok = nextToken(&p);
     int start = 0;

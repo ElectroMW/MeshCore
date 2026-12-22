@@ -1,3 +1,11 @@
+- **Filter: match who a packet is from or to, and edit rules in place.**
+  `src=`, `dst=` and `peer=` take up to 8 node IDs (public key prefixes) and
+  match adverts, logins, private messages, requests, replies and path returns;
+  `srcname=` matches a group-text sender name exactly, look-alike spellings
+  included. `filter insert <idx> ...` and `filter replace <idx> ...` place a
+  rule at an index or swap one in place. Together they block a known sender
+  fleet-wide in one job, or lock a repeater to a list of clients. Existing
+  configs load unchanged. See [FILTER.md](./FILTER.md#lock-a-repeater-to-named-clients).
 - **Fleet replies follow the scope the request arrived on.** An `!ack` reply,
   including one from an `!at` job, now floods on the same region scope as the
   message that asked for it instead of always using the default region. An
