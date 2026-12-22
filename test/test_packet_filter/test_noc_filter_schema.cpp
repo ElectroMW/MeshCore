@@ -310,6 +310,91 @@ TEST_F(NocFilterTest, NamedChannelAndHashRulesUseSeparateMatchingPaths) {
   EXPECT_EQ(filter.checkPacket(&group, millis(), nullptr), FILTER_ACT_ALLOW);
 }
 
+TEST_F(NocFilterTest, EntryRelayGroupRuleMatchesOnlyFirstFloodHopOnSelectedChannel) {
+  ASSERT_NE(filter.addChannel("Public", MESHCORE_PUBLIC_PSK_HEX), nullptr);
+  ASSERT_NE(filter.addChannel("#test", nullptr), nullptr);
+  const auto publicChannel = channelFromStore(filter, filter.indexOfChannel("Public"));
+  const auto otherChannel = channelFromStore(filter, filter.indexOfChannel("#test"));
+  const auto text = makeGroupText("Alice", "notice");
+  auto group = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, 64, 1, 3);
+  const auto verdict = [&](const mesh::GroupChannel& channel) {
+    filter.clearContentVerdict();
+    return filter.checkContent(&group, PAYLOAD_TYPE_GRP_TXT, channel, text.data, text.len, nullptr);
+  };
+
+  ASSERT_EQ(send(all({0xE0, 7, 0x36, 1, 1, 1, 0x0B, 1, 0x08})), Result::Applied);
+  group.path[0] = 0x08;
+  EXPECT_EQ(verdict(publicChannel), FILTER_ACT_DROP);
+  EXPECT_EQ(verdict(otherChannel), FILTER_ACT_ALLOW);
+  group.path[0] = 0xDD;
+  group.path[1] = 0x08;
+  EXPECT_EQ(verdict(publicChannel), FILTER_ACT_ALLOW);
+
+  group.path[0] = 0x08;
+  group.setPathHashSizeAndCount(1, 0);
+  EXPECT_EQ(verdict(publicChannel), FILTER_ACT_ALLOW);
+  group = makePacket(ROUTE_TYPE_DIRECT, PAYLOAD_TYPE_GRP_TXT, 64, 1, 1);
+  group.path[0] = 0x08;
+  EXPECT_EQ(verdict(publicChannel), FILTER_ACT_ALLOW);
+
+  group = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, 64, 2, 2);
+  group.path[0] = 0x08;
+  group.path[1] = 0x7F;
+  EXPECT_EQ(verdict(publicChannel), FILTER_ACT_DROP);
+  ASSERT_EQ(send(all({0xE0, 8, 0x36, 1, 1, 1, 0x0B, 2, 0x08, 0x7F}), Epoch + 1), Result::Applied);
+  EXPECT_EQ(verdict(publicChannel), FILTER_ACT_DROP);
+  group.path[1] = 0x80;
+  EXPECT_EQ(verdict(publicChannel), FILTER_ACT_ALLOW);
+  group.setPathHashSizeAndCount(1, 2);
+  EXPECT_EQ(verdict(publicChannel), FILTER_ACT_ALLOW);
+}
+
+TEST_F(NocFilterTest, SchemaTwoAcceptsGroupAndPacketEntryRelayRules) {
+  const auto rules = all({0xE0, 7, 0x36, 1, 1, 1, 0x0B, 1, 0x08,
+                          0xE3, 8, 0x37, 8, 2, 1, 0, 0x0B, 1, 0x08});
+  ASSERT_EQ(send(rules, Epoch, nullptr, nullptr, 2), Result::Applied);
+  auto request = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ, 64, 1, 1);
+  request.path[0] = 0x08;
+  EXPECT_EQ(filter.checkPacket(&request, millis(), nullptr), FILTER_ACT_DROP);
+}
+
+TEST_F(NocFilterTest, EntryRelayRejectsMalformedFieldsAndStillRequiresChannelOrType) {
+  EXPECT_EQ(send(all({0xE0, 6, 0x36, 1, 1, 1, 0x0B, 0})), Result::Rejected);
+  EXPECT_EQ(send(all({0xE0, 10, 0x36, 1, 1, 1, 0x0B, 4, 1, 2, 3, 4})), Result::Rejected);
+  EXPECT_EQ(send(all({0xE0, 10, 0x36, 1, 1, 1, 0x0B, 1, 0x08, 0x0B, 1, 0x09})), Result::Rejected);
+  EXPECT_EQ(send(all({0xE0, 4, 0x36, 0x0B, 1, 0x08})), Result::Rejected);
+  EXPECT_EQ(send(all({0xE3, 4, 0x36, 0x0B, 1, 0x08})), Result::Rejected);
+  EXPECT_EQ(send(all({0x13})), Result::Applied);
+}
+
+TEST_F(NocFilterTest, EntryRelayPacketRuleCanBeUpdatedClearedAndExpired) {
+  auto first = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ, 64, 3, 1);
+  auto second = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ, 64, 4, 1);
+  first.path[0] = second.path[0] = 0x08;
+  first.path[1] = second.path[1] = 0x7F;
+  first.path[2] = 0xAA;
+  second.path[2] = 0xBB;
+  auto advert = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT, 64, 3, 1);
+  memcpy(advert.path, first.path, 3);
+  const auto verdict = [&](const mesh::Packet& packet) {
+    return filter.checkPacket(&packet, millis(), nullptr);
+  };
+  const auto entryAA = all({0xE3, 10, 0x36, 8, 2, 1, 0, 0x0B, 3, 0x08, 0x7F, 0xAA});
+  const auto entryBB = all({0xE3, 10, 0x36, 8, 2, 1, 0, 0x0B, 3, 0x08, 0x7F, 0xBB});
+  ASSERT_EQ(send(entryAA), Result::Applied);
+  EXPECT_EQ(verdict(first), FILTER_ACT_DROP);
+  EXPECT_EQ(verdict(second), FILTER_ACT_ALLOW);
+  EXPECT_EQ(verdict(advert), FILTER_ACT_ALLOW);
+  ASSERT_EQ(send(entryBB, Epoch + 1), Result::Applied);
+  EXPECT_EQ(verdict(first), FILTER_ACT_ALLOW);
+  EXPECT_EQ(verdict(second), FILTER_ACT_DROP);
+  ASSERT_EQ(send(all({0xE2, 1, 0x36}), Epoch + 2), Result::Applied);
+  EXPECT_EQ(verdict(second), FILTER_ACT_ALLOW);
+  ASSERT_EQ(send(entryBB, Epoch + 3), Result::Applied);
+  g_mock_millis += mesh::noc::LeaseMillis;
+  EXPECT_EQ(verdict(second), FILTER_ACT_ALLOW);
+}
+
 TEST_F(NocFilterTest, GeneralPacketRuleUsesFloodRouteHopRangeAndUnknownTypeBits) {
   // Request, TXT_MSG, PATH, TRACE and raw type 12. Match 2 or more hops.
   ASSERT_EQ(send(all({0xE3, 9, 0x30, 8, 2, 0x05, 0x13, 5, 2, 2, 0xFF})), Result::Applied);
