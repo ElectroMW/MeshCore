@@ -209,6 +209,7 @@ void loop() {
       userBtnDownAt = millis();
     } else if ((unsigned long)(millis() - userBtnDownAt) >= USER_BTN_HOLD_OFF_MILLIS) {
       Serial.println("Powering off...");
+      the_mesh.flushPrefs();
       board.powerOff();  // does not return
     }
   } else {

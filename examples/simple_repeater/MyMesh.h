@@ -140,6 +140,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   // remote-admin command arrives deep in the radio receive path, where the
   // stack is small. Commands mark work here; loop() does it.
   LazySave model_cfg_save;
+  LazySave prefs_save;
   bool model_pkg_pending = false, model_prev_pending = false;
   bool model_commit_pending = false, model_rollback_pending = false;
   uint8_t model_prev_buf[MS_PKG_MAX];
@@ -315,9 +316,12 @@ public:
     return _prefs.advert_interval == 0 && _prefs.flood_advert_interval == 0;
   }
 
-  void savePrefs() override {
-    _cli.savePrefs(_fs);
-  }
+  // prefs.json is saved lazily: a burst of `set` commands costs one write.
+  // flushPrefs() writes a pending change now; it runs before any command that
+  // is not a set (so before reboot, poweroff, erase, ota apply) and
+  // before a button power-off.
+  void savePrefs() override { prefs_save.markDirty(); }
+  __attribute__((noinline)) void flushPrefs();
 
   void sendFloodScoped(const TransportKey& scope, mesh::Packet* pkt, uint32_t delay_millis, uint8_t path_hash_size);
 

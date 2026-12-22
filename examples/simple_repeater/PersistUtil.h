@@ -150,6 +150,54 @@ inline void persistPath(char* dst, size_t sz, const char* name, const char* suff
 typedef bool (*PersistWriteFn)(File& f, void* ctx);
 typedef bool (*PersistValidateFn)(File& f, void* ctx);
 
+#if defined(NRF52_PLATFORM)
+// Write a file over itself from the start. LittleFS puts the new blocks beside
+// the old ones and changes the directory entry once, on close, so a power cut
+// leaves the whole old file or the whole new one, and the directory's flash
+// page is written once instead of once per remove, create, close and rename.
+// A write that runs out of space is not committed.
+// Records shorter than the file leave its old tail behind them: that mixture is
+// removed and the file written afresh (three more directory writes, only when a
+// config shrinks). saveStaged() keeps a good copy in the other file meanwhile.
+inline bool fsRewriteWhole(FILESYSTEM* fs, const char* name, PersistWriteFn writeFn, void* ctx) {
+  for (uint8_t pass = 0; pass < 2; pass++) {
+    File f = fs->open(name, FILE_O_WRITE);   // existing or new
+    if (!f) break;
+    const bool ok = f.seek(0) && writeFn(f, ctx);
+    const bool whole = f.position() >= f.size();
+    f.close();
+    if (!ok) break;
+    if (whole) return true;
+    fs->remove(name);
+  }
+  return false;
+}
+
+struct PersistCopySrc { FILESYSTEM* fs; const char* name; };
+inline bool persistCopyWrite(File& dst, void* ctx) {
+  PersistCopySrc* c = (PersistCopySrc*)ctx;
+  File src = fsOpenRead(c->fs, c->name);
+  if (!src) return false;
+  uint8_t buf[64];
+  bool ok = true;
+  for (;;) {
+    const int n = src.read(buf, sizeof(buf));
+    if (n <= 0) break;
+    if (dst.write(buf, n) != (size_t)n) { ok = false; break; }
+  }
+  src.close();
+  return ok;
+}
+
+inline bool persistUsable(FILESYSTEM* fs, const char* name, PersistValidateFn fn, void* ctx) {
+  File check = fsOpenRead(fs, name);
+  if (!check) return false;
+  const bool ok = fn(check, ctx);
+  check.close();
+  return ok;
+}
+#endif
+
 // Save `name` as a staged transaction. Returns true only once the new canonical
 // file is committed AND read back as valid; on any failure the caller must keep
 // its dirty flag and retry later. Either the complete old config or the complete
@@ -159,6 +207,9 @@ typedef bool (*PersistValidateFn)(File& f, void* ctx);
 // exactly what we just wrote; `usableFn` only asks whether an existing file is a
 // config this firmware could load at all — used for the canonical and backup, so
 // a stale-but-valid config is never mistaken for an unusable one.
+#if defined(NRF52_PLATFORM)
+__attribute__((noinline))   // one shared copy: inlined into every config's save() it costs 4 KB
+#endif
 inline bool saveStaged(FILESYSTEM* fs, const char* name,
                        PersistWriteFn writeFn, void* write_ctx,
                        PersistValidateFn writebackFn, void* writeback_ctx,
@@ -167,6 +218,25 @@ inline bool saveStaged(FILESYSTEM* fs, const char* name,
   persistPath(tmp, sizeof(tmp), name, PERSIST_TMP_SUFFIX);
   persistPath(bak, sizeof(bak), name, PERSIST_BAK_SUFFIX);
 
+#if defined(NRF52_PLATFORM)
+  // nRF52 (LittleFS, 28 KB, no wear levelling of directory blocks): no scratch
+  // file and no renames. The good canonical is copied over the backup, then the
+  // new records are written over the canonical; each is one directory write and
+  // each leaves its file whole, old or new, if power drops. The canonical is
+  // never absent, and the backup is the previous good config as before.
+  fs->remove(tmp);   // left by older firmware
+  // Nothing good on disk yet (a first save): the new records go to the backup
+  // instead, so a power cut while the canonical is created finds them there.
+  const bool good = fs->exists(name) && persistUsable(fs, name, usableFn, usable_ctx);
+  if (good || !fs->exists(bak)) {
+    PersistCopySrc src = { fs, name };
+    if (!fsRewriteWhole(fs, bak, good ? persistCopyWrite : writeFn, good ? (void*)&src : write_ctx) ||
+        !persistUsable(fs, bak, good ? usableFn : writebackFn, good ? usable_ctx : writeback_ctx)) return false;
+  }
+  // A canonical that fails the read-back is retried by the caller; until then
+  // a boot loads the backup.
+  return fsRewriteWhole(fs, name, writeFn, write_ctx) && persistUsable(fs, name, writebackFn, writeback_ctx);
+#else
   // 1. write the scratch file. fsOpenWrite() recreates it, which the platforms
   //    that append to an existing file require.
   File f = fsOpenWrite(fs, tmp);
@@ -207,6 +277,7 @@ inline bool saveStaged(FILESYSTEM* fs, const char* name,
   // 4. promote. The backup is still valid if this fails.
   if (!fs->rename(tmp, name)) return false;
   return true;
+#endif
 }
 
 // Which file a load took its config from, so the caller can mark a repair save.

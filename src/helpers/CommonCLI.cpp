@@ -167,10 +167,16 @@ void CommonCLI::loadPrefsInt(FILESYSTEM* fs, const char* filename) {  // Legacy 
 
 bool CommonCLI::savePrefs(FILESYSTEM* fs) {
 #ifdef PREFS_ATOMIC_SAVE
-  return atomicJsonSave(fs, "/prefs.json", PREFS_TMP_FILE,
-                        [fs](const char* path) { return prefsOpenRead(fs, path); },
-                        [fs](const char* path) { return prefsOpenWrite(fs, path); },
-                        [this](File& file) { return _prefs->saveSerial(file); });
+  // one set of callables for both saves, so their templates are built once
+  auto openRead = [fs](const char* path) { return prefsOpenRead(fs, path); };
+  auto openWrite = [fs](const char* path) { return prefsOpenWrite(fs, path); };
+  auto writeFn = [this](File& file) { return _prefs->saveSerial(file); };
+#if defined(NRF52_PLATFORM)
+  // one write to the directory's flash page instead of six; the temporary
+  // file below is the fallback when the result does not read back complete
+  if (atomicJsonRewrite(fs, "/prefs.json", openRead, openWrite, writeFn)) return true;
+#endif
+  return atomicJsonSave(fs, "/prefs.json", PREFS_TMP_FILE, openRead, openWrite, writeFn);
 #else
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   fs->remove("/prefs.json");

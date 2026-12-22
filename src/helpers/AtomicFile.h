@@ -92,6 +92,28 @@ bool atomicJsonSave(FS* fs, const char* path, const char* tmp, OpenRead openRead
   return fs->rename(tmp, path);
 }
 
+// In-place save for a copy-on-write filesystem (LittleFS on nRF52): the file is
+// written over from the start, and a shorter object is padded with spaces to
+// the old length (the loader and the completeness check ignore them, and the
+// old tail never shows). The filesystem puts
+// the new blocks beside the old ones and changes the directory entry once, on
+// close, so a reset leaves the whole old file or the whole new one, and a write
+// that runs out of space is not committed. It costs one write to the
+// directory's flash page where the temporary-file swap costs six. Returns
+// false when the result does not read back complete: the caller then replaces
+// it with atomicJsonSave(), which also makes the first save. `openWrite(path)`
+// returns the existing file open for writing (seek(), position(), size()).
+template <typename FS, typename OpenRead, typename OpenWrite, typename WriteFn>
+bool atomicJsonRewrite(FS* fs, const char* path, OpenRead openRead, OpenWrite openWrite, WriteFn writeFn) {
+  if (!fs->exists(path)) return false;   // a first save goes through the temporary: never an empty file
+  auto f = openWrite(path);
+  if (!f) return false;
+  bool ok = f.seek(0) && writeFn(f);
+  while (ok && f.position() < f.size()) ok = f.write((uint8_t)' ') == 1;
+  f.close();
+  return ok && atomicJsonFileComplete(fs, path, openRead);
+}
+
 // Call once at boot before loading <path>.
 template <typename FS, typename OpenRead>
 void atomicJsonRecover(FS* fs, const char* path, const char* tmp, OpenRead openRead) {

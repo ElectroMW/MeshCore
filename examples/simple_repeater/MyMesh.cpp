@@ -2007,7 +2007,15 @@ static void formatIsoTime(uint32_t epoch, char* out, size_t cap) {
            dt.hour(), dt.minute(), dt.second());
 }
 
+void MyMesh::flushPrefs() {
+  if (!prefs_save.isDirty()) return;
+  if (_cli.savePrefs(_fs)) prefs_save.clear();
+  else prefs_save.retryLater();
+}
+
 void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply) {
+  // a pending prefs save must be on disk before anything that can restart the node
+  if (memcmp(command, "set ", 4) != 0) flushPrefs();
   if (region_load_active) {
     if (StrHelper::isBlank(command)) {  // empty/blank line, signal to terminate 'load' operation
       region_map = temp_map;  // copy over the temp instance as new current map
@@ -2207,6 +2215,7 @@ void MyMesh::loop() {
   // One sample per interval, not one per packet.
   battGate.loop(_fs, board);
   batteryAlerts(battGate, fleet);
+  if (prefs_save.due()) flushPrefs();
   // OTA boot health check (only active right after a freshly-applied boot)
   ota.loop();
 #ifdef WITH_MQTT_OBSERVER
@@ -2352,5 +2361,6 @@ bool MyMesh::hasPendingWork() const {
   if (mqttObserver.needsAwake()) return true;
   if (onlineOta.needsAwake()) return true;
 #endif
+  if (prefs_save.isDirty()) return true;   // a `set` waits a few seconds for its save: stay awake for it
   return _mgr->getOutboundTotal() > 0;
 }
