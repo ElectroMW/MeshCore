@@ -1083,7 +1083,7 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
       if (is_retry) {
         *reply = 0;
       } else {
-        handleCommand(sender_timestamp, command, reply);
+        handleCommand(sender_timestamp, command, reply, client);
       }
       int text_len = strlen(reply);
       if (text_len > 0) {
@@ -1757,7 +1757,8 @@ static void formatIsoTime(uint32_t epoch, char* out, size_t cap) {
            dt.hour(), dt.minute(), dt.second());
 }
 
-void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply) {
+void MyMesh::handleCommand(uint32_t sender_timestamp, char* command, char* reply,
+                           const ClientInfo* client, Stream* usb) {
   if (region_load_active) {
     if (StrHelper::isBlank(command)) {  // empty/blank line, signal to terminate 'load' operation
       region_map = temp_map;  // copy over the temp instance as new current map
@@ -1799,6 +1800,16 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     reply += 3;
     command += 3;
   }
+
+#if WITH_NOC_RECEIVER
+  if (_noc.handleCommand(command, reply, client, usb)) {
+    filter.setNocChannelHashEnabled(_noc.channelHashEnabled());
+    return;
+  }
+#else
+  (void)client;
+  (void)usb;
+#endif
 
   // handle ACL related commands
   if (memcmp(command, "setperm ", 8) == 0) {   // format:  setperm {pubkey-hex} {permissions-int8}
