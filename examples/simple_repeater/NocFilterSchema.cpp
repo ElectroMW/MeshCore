@@ -282,7 +282,10 @@ void NocFilterSchema::begin() {
   _filter.setRuleOverlay(*this);
 }
 
-bool NocFilterSchema::supports(uint8_t schema, uint8_t version) const { return schema == 1 && version == 1; }
+bool NocFilterSchema::supports(uint8_t schema, uint8_t version) const {
+  // A schema ID fixes record semantics. Later nonzero versions only add records or TLVs.
+  return schema == 1 && version != 0;
+}
 
 bool NocFilterSchema::apply(const mesh::noc::Part& part) {
   const uint64_t now = _filter.uptimeMillis(millis());
