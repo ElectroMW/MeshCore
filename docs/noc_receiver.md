@@ -26,6 +26,13 @@ stored key. If a reply is lost, send the command again as a fresh CLI
 message. Repeating a successful trust or join returns `OK - already set`
 and does not write to flash.
 
+Known schema IDs accept any nonzero schema version. A newer version may
+add fields or records while keeping the existing encodings and meanings.
+The receiver applies the rules it understands from that part and skips
+unsupported rules. An incompatible format requires a new schema ID.
+Firmware with the earlier exact-version check requires this update once
+before it can accept newer versions.
+
 Publish strictly increasing, nonzero revisions per publisher. Unix UTC seconds
 work if the publisher keeps the sequence increasing. The repeater uses its
 uptime for rule leases (one hour by default) and can apply policy with an unset clock. A part

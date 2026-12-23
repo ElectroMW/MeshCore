@@ -45,10 +45,10 @@ protected:
 
   Result send(const std::vector<uint8_t>& target, uint32_t revision = Epoch,
               uint32_t* verified = nullptr, const Signer* publisher = nullptr, uint8_t schema = 1,
-              mesh::noc::Receiver* destination = nullptr, uint8_t part = 0) {
+              mesh::noc::Receiver* destination = nullptr, uint8_t part = 0, uint8_t version = 1) {
     const Signer& key = publisher ? *publisher : signer;
     std::vector<uint8_t> message{0xB7, 0xFF, uint8_t(revision), uint8_t(revision >> 8),
-                                uint8_t(revision >> 16), uint8_t(revision >> 24), part, schema, 1};
+                                uint8_t(revision >> 16), uint8_t(revision >> 24), part, schema, version};
     message.insert(message.end(), target.begin(), target.end());
     uint8_t signature[mesh::noc::SignatureSize];
     ed25519_sign(signature, message.data(), message.size(), key.key, key.secret);
@@ -354,6 +354,27 @@ TEST_F(NocFilterTest, EntryRelayPacketRuleCanBeUpdatedClearedAndExpired) {
   EXPECT_EQ(verdict(second), FILTER_ACT_ALLOW);
 }
 
+TEST_F(NocFilterTest, LaterSchemaVersionAppliesKnownRulesFromTheSamePart) {
+  constexpr uint8_t schema = 2;
+  const auto original = all({0xE3, 5, 0x36, 8, 2, 1, 0});
+  const auto newer = all({0xE4, 1, 0xA5,
+                         0xE3, 8, 0x36, 8, 2, 1, 0, 0xFE, 1, 0x07,
+                         0x13});
+  ASSERT_EQ(send(original, Epoch, nullptr, nullptr, schema), Result::Applied);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_ALLOW);
+
+  EXPECT_EQ(send(newer, Epoch + 1, nullptr, nullptr, schema, nullptr, 0, 0), Result::Unsupported);
+  EXPECT_EQ(send(newer, Epoch + 1, nullptr, nullptr, 3, nullptr, 0, 2), Result::Unsupported);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);
+
+  ASSERT_EQ(send(newer, Epoch + 1, nullptr, nullptr, schema, nullptr, 0, 2), Result::Applied);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_ALLOW);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_DROP);
+  EXPECT_EQ(send(original, Epoch, nullptr, nullptr, schema), Result::Replay);
+  EXPECT_EQ(send(original, Epoch + 1, nullptr, nullptr, schema), Result::Replay);
+}
+
 TEST_F(NocFilterTest, UnsupportedRulesAndFutureRecordsDoNotRejectOtherRules) {
   ASSERT_EQ(send(all({0x13, 0xE3, 5, 0x36, 8, 2, 1, 0})), Result::Applied);
   ASSERT_EQ(send(all({0xE4, 2, 0x36, 0xFF,
@@ -489,7 +510,8 @@ TEST_F(NocFilterTest, ExactNameAndNodeFieldsAreMatchedOrSkippedByCapability) {
                       0xE0, 8, 0x37, 1, 1, 1, 3, 2, '^', 'x'})), Result::Applied);
   EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_DROP);
   ASSERT_EQ(send(all({0xE3, 13, 0x3A, 8, 2, 0x10, 0, 0x13, 6, 1, 4, 0xA1, 0xB2, 0xC3, 0xD4,
-                      0xE0, 11, 0x37, 1, 1, 1, 0x12, 5, 'A', 'l', 'i', 'c', 'e'}), Epoch + 1), Result::Applied);
+                      0xE0, 11, 0x37, 1, 1, 1, 0x12, 5, 'A', 'l', 'i', 'c', 'e'}),
+                 Epoch + 1, nullptr, nullptr, 1, nullptr, 0, 2), Result::Applied);
   auto advert = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT);
   auto group = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
   const auto verdict = [&](const char* sender) {
