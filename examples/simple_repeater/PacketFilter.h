@@ -34,7 +34,7 @@
 #include "PersistUtil.h"
 #include "AdvertRateLimiter.h"
 #include "DeadPairFilter.h"
-#include "SpamScorer.h"
+#include "FilterSpamScorer.h"
 
 // actions
 #define FILTER_ACT_ALLOW     0
@@ -262,7 +262,7 @@ class FilterRules {
   int num_channels;
   AdvertRateLimiter limiter;   // per-node advert repeat window
   DeadPairFilter dead_pair;    // unanswered flood-request pair backoff (RAM-only)
-  SpamScorer spam;             // behaviour-based group-text flood scorer (RAM-only heap state)
+  FilterSpamScorer spam;             // behaviour-based group-text flood scorer (RAM-only heap state)
   // A 64-bit monotonic clock folded from the 32-bit millis(). Unsigned
   // subtraction handles exactly one wrap: it cannot tell 49.7 days + 1 s from
   // 1 s, so a repeater left up long enough would spuriously rate-limit a rule or
@@ -415,7 +415,7 @@ public:
   bool deadPairActive() const { return enabled && dead_pair.isEnabled(); }
 
   // Spam scorer (state lives in SpamScorer, RAM-only; config in fork store)
-  SpamScorer& spamScorer() { return spam; }
+  FilterSpamScorer& spamScorer() { return spam; }
   uint8_t getSpamMode() const { return local_spam_mode; }
   void setSpamMode(uint8_t mode);
   uint8_t getSpamThreshold() const { return local_spam_threshold; }

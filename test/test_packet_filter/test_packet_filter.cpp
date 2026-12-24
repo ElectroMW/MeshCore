@@ -5718,11 +5718,11 @@ TEST_F(FilterTest, DeadPairFilterOffAndDeadPairSwitchGateLearning) {
 // ============================================================
 
 static void prewarmSpamScorer(FilterRules& filter, uint32_t now_s) {
-  filter.spamScorer().setMode(SpamScorer::MODE_SHADOW, now_s);
+  filter.spamScorer().setMode(FilterSpamScorer::MODE_SHADOW);
   for (int i = 0; i < 130; i++) {
     char name[16];
     snprintf(name, sizeof(name), "Warm%03d", i);
-    filter.spamScorer().evaluate(now_s, (uint8_t)(1 + (i % 40)), 0x7A,
+    filter.spamScorer().evaluate(now_s - SPAM_WARMUP_S, (uint8_t)(1 + (i % 40)), 0x7A, 1, 16,
                                  name, strlen(name), "Hi", 2);
   }
   filter.resetSpamCounters();
@@ -5741,9 +5741,9 @@ static uint8_t sendSpamText(FilterRules& filter, const char* sender, const char*
 TEST_F(FilterTest, SpamCliDefaultsAndCommands) {
   g_mock_millis = 0;
   EXPECT_EQ(cli(filter, "spam"),
-            "spam off; threshold 80; scored 0; flagged 0; dropped 0");
+            "spam off; threshold 90; scored 0; flagged 0; dropped 0");
   EXPECT_EQ(cli(filter, "spam shadow"), "OK - spam shadow");
-  EXPECT_EQ(filter.getSpamMode(), SpamScorer::MODE_SHADOW);
+  EXPECT_EQ(filter.getSpamMode(), FilterSpamScorer::MODE_SHADOW);
   EXPECT_EQ(cli(filter, "spam threshold 70"), "OK - spam threshold 70");
   EXPECT_EQ(filter.getSpamThreshold(), 70);
   EXPECT_EQ(cli(filter, "spam threshold 0"), "Err - range");
@@ -5755,13 +5755,14 @@ TEST_F(FilterTest, SpamCliDefaultsAndCommands) {
   EXPECT_NE(cli(filter, "spam").find("spam drop; threshold 70;"), std::string::npos);
   EXPECT_NE(cli(filter, "spam").find("warming up"), std::string::npos);
   EXPECT_EQ(cli(filter, "spam off"), "OK - spam off");
-  EXPECT_EQ(filter.getSpamMode(), SpamScorer::MODE_OFF);
+  EXPECT_EQ(filter.getSpamMode(), FilterSpamScorer::MODE_OFF);
   EXPECT_EQ(cli(filter, "spam").find("warming"), std::string::npos);
 }
 
 TEST_F(FilterTest, SpamStatusReportsTimeWarmedUp) {
   g_mock_millis = 0;
   ASSERT_EQ(cli(filter, "spam shadow"), "OK - spam shadow");
+  sendSpamText(filter, "Warm", "Hi", 1);
   g_mock_millis = (SPAM_WARMUP_S + 60u) * 1000u;
   std::string status = cli(filter, "spam");
   EXPECT_NE(status.find("warmed up"), std::string::npos);
@@ -5775,10 +5776,11 @@ TEST_F(FilterTest, SpamDropUsesContentHookWithNoRules) {
   ASSERT_EQ(filter.getNumRules(), 0);
   ASSERT_EQ(cli(filter, "spam drop"), "OK - spam drop");
   const char* line = "Free solar panel quote today visit example.com now";
-  EXPECT_EQ(sendSpamText(filter, "AliceNew", line, t0 + 100), FILTER_ACT_ALLOW);
-  EXPECT_EQ(sendSpamText(filter, "BobNew", line, t0 + 130), FILTER_ACT_ALLOW);
-  EXPECT_EQ(sendSpamText(filter, "CaraNew", line, t0 + 160), FILTER_ACT_DROP);
-  EXPECT_EQ(filter.getSpamDropped(), 1u);
+  for (uint32_t i = 0; i < SPAM_SELF_FLOOR; i++) {
+    sendSpamText(filter, "AliceNew", line, t0 + 100 + i * 30);
+  }
+  EXPECT_EQ(sendSpamText(filter, "AliceNew", line, t0 + 500), FILTER_ACT_DROP);
+  EXPECT_GE(filter.getSpamDropped(), 1u);
   EXPECT_GE(filter.getSpamFlagged(), 1u);
   EXPECT_GE(filter.getSpamScored(), 3u);
 }
@@ -5789,9 +5791,9 @@ TEST_F(FilterTest, SpamShadowCountsButNeverDrops) {
   prewarmSpamScorer(filter, t0);
   ASSERT_EQ(cli(filter, "spam shadow"), "OK - spam shadow");
   const char* line = "Free solar panel quote today visit example.com now";
-  EXPECT_EQ(sendSpamText(filter, "AliceNew", line, t0 + 100), FILTER_ACT_ALLOW);
-  EXPECT_EQ(sendSpamText(filter, "BobNew", line, t0 + 130), FILTER_ACT_ALLOW);
-  EXPECT_EQ(sendSpamText(filter, "CaraNew", line, t0 + 160), FILTER_ACT_ALLOW);
+  for (uint32_t i = 0; i <= SPAM_SELF_FLOOR; i++) {
+    EXPECT_EQ(sendSpamText(filter, "AliceNew", line, t0 + 100 + i * 30), FILTER_ACT_ALLOW);
+  }
   EXPECT_EQ(filter.getSpamDropped(), 0u);
   EXPECT_GE(filter.getSpamFlagged(), 1u);
 }
@@ -5802,26 +5804,27 @@ TEST_F(FilterTest, SpamLosesToForwardRuleAndFilterOff) {
   prewarmSpamScorer(filter, t0);
   ASSERT_EQ(cli(filter, "spam drop"), "OK - spam drop");
   const char* line = "Free solar panel quote today visit example.com now";
-  EXPECT_EQ(sendSpamText(filter, "AliceNew", line, t0 + 100), FILTER_ACT_ALLOW);
-  EXPECT_EQ(sendSpamText(filter, "BobNew", line, t0 + 130), FILTER_ACT_ALLOW);
-  EXPECT_EQ(sendSpamText(filter, "CaraNew", line, t0 + 160), FILTER_ACT_DROP);
+  for (uint32_t i = 0; i < SPAM_SELF_FLOOR; i++) {
+    sendSpamText(filter, "AliceNew", line, t0 + 100 + i * 30);
+  }
+  EXPECT_EQ(sendSpamText(filter, "AliceNew", line, t0 + 500), FILTER_ACT_DROP);
+  const uint32_t droppedBefore = filter.getSpamDropped();
 
-  // A manual forward rule wins over the scorer even though it scores 100.
-  ASSERT_EQ(cli(filter, "add sender=^j7k9p2ab$ action=forward"), "OK - rule 0 added");
-  g_mock_millis = (t0 + 190u) * 1000u;
-  auto payload = makeGroupText("j7k9p2ab", line);
+  // The same sender and line would still be dropped without the forward rule.
+  ASSERT_EQ(cli(filter, "add sender=^AliceNew$ action=forward"), "OK - rule 0 added");
+  g_mock_millis = (t0 + 530u) * 1000u;
+  auto payload = makeGroupText("AliceNew", line);
   auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, payload.len);
   auto chan = channelFromStore(filter, 0);
   EXPECT_EQ(filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, payload.data,
                                 payload.len, nullptr),
             FILTER_ACT_FORWARD);
-  uint32_t droppedBefore = filter.getSpamDropped();
-  EXPECT_EQ(droppedBefore, 1u);
+  EXPECT_EQ(filter.getSpamDropped(), droppedBefore);
 
   // With the filter off, content rules and the scorer do not run.
   ASSERT_EQ(cli(filter, "off"), "OK - filter off");
   uint32_t scoredBefore = filter.getSpamScored();
-  EXPECT_EQ(sendSpamText(filter, "j7k9p2ab", line, t0 + 220), FILTER_ACT_ALLOW);
+  EXPECT_EQ(sendSpamText(filter, "j7k9p2ab", line, t0 + 560), FILTER_ACT_ALLOW);
   EXPECT_EQ(filter.getSpamScored(), scoredBefore);
 }
 

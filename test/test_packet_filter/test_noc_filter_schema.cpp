@@ -201,7 +201,7 @@ TEST_F(NocFilterTest, ChannelAliasesMatchOnlyTheirConfiguredLocalKeys) {
   EXPECT_EQ(send(all({0xE0, 7, 0x31, 1, 1, 0x08, 2, 1, 'a'}), Epoch + 8), Result::Rejected);
 }
 TEST_F(NocFilterTest, SpamControlsAreOptInAndExpireWithoutChangingLocalSettings) {
-  filter.setSpamMode(SpamScorer::MODE_DROP);
+  filter.setSpamMode(FilterSpamScorer::MODE_DROP);
   filter.setSpamThreshold(85);
   const auto shadow = all({0xE1, 2, 1, 20});
   const auto drop = all({0xE1, 2, 2, 70});
@@ -212,7 +212,7 @@ TEST_F(NocFilterTest, SpamControlsAreOptInAndExpireWithoutChangingLocalSettings)
 
   uint8_t mode, threshold;
   filter.effectiveSpamPolicy(filter.uptimeMillis(millis()), mode, threshold);
-  EXPECT_EQ(mode, SpamScorer::MODE_DROP);
+  EXPECT_EQ(mode, FilterSpamScorer::MODE_DROP);
   EXPECT_EQ(threshold, 85);
   ASSERT_EQ(send(drop, Epoch + 1, nullptr, nullptr, 2), Result::Applied);
   filter.effectiveSpamPolicy(filter.uptimeMillis(millis()), mode, threshold);

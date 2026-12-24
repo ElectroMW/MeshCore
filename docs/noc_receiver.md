@@ -92,7 +92,7 @@ Enable the feed via `filter spam feed on`. Mode `01` requests shadow and `02`
 requests drop. A threshold is one byte from 1 to 100. In either field `00`
 clears the publisher's setting and `FF` leaves it alone. Each field expires
 independently. Feed settings cannot weaken local drop policy and are not saved.
-The standalone branch uses jhuebert's current scorer. BBN Brew uses Dale's
-Spam9b scorer through the same schema.
+This standalone schema-02 branch uses Dale's Spam9b scorer. The standalone
+schema-01 branch carries jhuebert's scorer and does not accept feed spam controls.
 
 Disable the firmware receiver with `-DWITH_NOC_RECEIVER=0`.
