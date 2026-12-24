@@ -542,6 +542,8 @@ Refer to the node's manual for the correct settings to use.
 #### Sign data with this node's identity
 **Usage:** `identity sign <data_hex>`
 
+Available over USB or after a remote admin login.
+
 **Parameters:**
 - `data_hex`: 1-64 bytes encoded as hex
 

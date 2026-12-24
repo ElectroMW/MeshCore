@@ -51,6 +51,7 @@ bool cliScriptLineDenied(const char* line) {
   while (*line == ' ') line++;
   static const char* const kDenied[] = {
     "erase", "password", "setperm", "poweroff", "shutdown", "get prv.key", "set prv.key",
+    "identity sign",
   };
   for (size_t i = 0; i < sizeof(kDenied) / sizeof(kDenied[0]); i++) {
     if (strncmp(line, kDenied[i], strlen(kDenied[i])) == 0) return true;

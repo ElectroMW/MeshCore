@@ -2751,6 +2751,8 @@ TEST(FleetDenyTest, DeniedCommands) {
   EXPECT_TRUE(cliScriptLineDenied("01|erase"));
   EXPECT_TRUE(cliScriptLineDenied("get prv.key"));
   EXPECT_TRUE(cliScriptLineDenied("set prv.key 00112233"));
+  EXPECT_TRUE(cliScriptLineDenied("identity sign 4d657368436f7265"));
+  EXPECT_TRUE(cliScriptLineDenied("  01|identity sign 4d657368436f7265"));
   EXPECT_TRUE(cliScriptLineDenied("password hunter2"));
   EXPECT_TRUE(cliScriptLineDenied("setperm 0011 0"));
   EXPECT_TRUE(cliScriptLineDenied("poweroff"));
@@ -2764,7 +2766,7 @@ TEST(FleetDenyTest, DeniedCommands) {
 }
 
 TEST_F(FleetReplayTest, DeniedLineNeverReachesTheCliAndIsReported) {
-  deliver("!id d1\n!ack\nset a\nerase\nget prv.key");
+  deliver("!id d1\n!ack\nset a\nerase\nget prv.key\nidentity sign 4d657368436f7265");
   ASSERT_TRUE(pass());
   ASSERT_EQ(env.rec.lines.size(), (size_t)1);   // only the allowed line ran
   EXPECT_EQ(env.rec.lines[0], "set a");

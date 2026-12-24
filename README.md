@@ -90,6 +90,10 @@ its reply got. If a bad timestamp blocks ordinary remote CLI, an existing admin
 can use `admin prepare` and `admin confirm` to run one command through a one-time
 code. [Repeater CLI reference](./docs/cli_commands.md)
 
+An admin can run `identity sign <data_hex>` over the mesh or USB to sign a
+verification challenge from a service. The reply contains the signature in
+hex. [Identity signing CLI reference](./docs/cli_commands.md#sign-data-with-this-nodes-identity)
+
 ### Radio and telemetry fixes
 
 The SX1262 AGC workaround helps prevent receive lockup after strong off-channel
