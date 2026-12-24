@@ -60,11 +60,13 @@ jobs:
           python3 - <<'PY'
           import json, os, re
           names = os.environ['TARGETS'].splitlines()
-          roles = re.compile(r'_(?:companion_radio_(?:usb|ble|wifi)|room_server|repeater(?:_.+)?|repeater_room_hybrid)$', re.I)
+          # BLE builds can also provide Wi-Fi with BLE available for first-time setup.
+          roles = re.compile(r'[-_](?:companion_radio_(?:usb|ble)|room_server|repeater(?:_.+)?)$', re.I)
+          custom_repeater = re.compile(r'[-_]repeater_(?:bridge|observer|room_hybrid)(?:_|$)', re.I)
           excluded = {'wio-e5_repeater', 'wio-e5-repeater_bridge_rs232', 'wio-e5-mini_repeater',
                       'RAK_3x72_repeater', 'Tiny_Relay_repeater'}
           targets = sorted({name for name in names if roles.search(name) and name not in excluded
-                            and not name.endswith('_ota')})
+                            and not custom_repeater.search(name) and not name.lower().endswith('_ota')})
           if not targets:
               raise SystemExit('No firmware targets found')
           if any(not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', name) for name in targets):
