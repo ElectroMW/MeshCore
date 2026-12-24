@@ -1,0 +1,207 @@
+name: Prebuilt firmware release images
+
+on:
+  push:
+    tags: ['bbn-brew-v*', 'noc-schema-01-v*', 'noc-schema-02-v*', 'prebuild-*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing firmware tag to build
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prebuilt-firmware-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.targets.outputs.tag }}
+      source: ${{ steps.targets.outputs.source }}
+      shards: ${{ steps.targets.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-build-environment
+      - name: Test release image validators
+        run: python3 -m unittest discover -s scripts/tests -p 'test_validate_release_images.py'
+      - id: targets
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          TAG=${TAG#prebuild-}
+          if [[ ! $TAG =~ ^(bbn-brew|noc-schema-01|noc-schema-02)-v[0-9][A-Za-z0-9._-]{0,79}$ ]]; then
+            echo 'Expected a BBN Brew or schema-01/schema-02 firmware tag' >&2
+            exit 1
+          fi
+          case "$TAG" in
+            bbn-brew-*) branch=bbn-brew ;;
+            noc-schema-01-*) branch=repeater-filter-noc-schema-01 ;;
+            noc-schema-02-*) branch=repeater-filter-noc-schema-02 ;;
+          esac
+          export SOURCE
+          SOURCE=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          git merge-base --is-ancestor "$SOURCE" "refs/remotes/origin/$branch"
+          git switch --detach "$SOURCE"
+          case "$TAG" in
+            noc-schema-01-*) test ! -f examples/simple_repeater/SpamModel.h ;;
+            noc-schema-02-*) test -f examples/simple_repeater/SpamModel.h ;;
+          esac
+          pio test -e native_packet_filter -e native_spam_scorer
+          export TARGETS
+          TARGETS=$(bash build.sh list)
+          python3 - <<'PY'
+          import json, os, re
+          names = os.environ['TARGETS'].splitlines()
+          roles = re.compile(r'_(?:companion_radio_(?:usb|ble|wifi)|room_server|repeater(?:_.+)?|repeater_room_hybrid)$', re.I)
+          excluded = {'wio-e5_repeater', 'wio-e5-repeater_bridge_rs232', 'wio-e5-mini_repeater',
+                      'RAK_3x72_repeater', 'Tiny_Relay_repeater'}
+          targets = sorted({name for name in names if roles.search(name) and name not in excluded
+                            and not name.endswith('_ota')})
+          if not targets:
+              raise SystemExit('No firmware targets found')
+          if any(not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', name) for name in targets):
+              raise SystemExit('Unsupported firmware target name')
+          shards = [{'targets': targets[index::12]} for index in range(min(len(targets), 12))]
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print('tag=' + os.environ['TAG'], file=output)
+              print('source=' + os.environ['SOURCE'], file=output)
+              print('shards=' + json.dumps(shards, separators=(',', ':')), file=output)
+          PY
+
+  build:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.source }}
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          path: release-tools
+          persist-credentials: false
+      - uses: ./.github/actions/setup-build-environment
+      - name: Build and collect flashable files
+        env:
+          TARGETS: ${{ toJSON(matrix.shard.targets) }}
+          PLATFORMIO_RUN_JOBS: '4'
+          SHARD: ${{ strategy.job-index }}
+        run: |
+          mkdir -p release-images
+          pio project config --json-output > /tmp/prebuilt-platformio.json
+          failed=0
+          while IFS= read -r target; do
+            case "${target,,}" in
+              *_companion_radio_*) version_file=examples/companion_radio/MyMesh.h ;;
+              *_room_server) version_file=examples/simple_room_server/MyMesh.h ;;
+              *) version_file=examples/simple_repeater/MyMesh.h ;;
+            esac
+            FIRMWARE_VERSION=$(sed -nE 's/^[[:space:]]*#define FIRMWARE_VERSION[[:space:]]+"(v[^" ]+)".*/\1/p' "$version_file")
+            [[ $FIRMWARE_VERSION =~ ^v[A-Za-z0-9._-]+$ ]]
+            export FIRMWARE_VERSION
+            arch=$(jq -er --arg section "env:$target" '
+              .[] | select(.[0] == $section) | .[1][] | select(.[0] == "build_flags") |
+              .[1][] | capture("(?<id>ESP32|NRF52|STM32|RP2040)_PLATFORM").id | ascii_downcase
+            ' /tmp/prebuilt-platformio.json | head -1) || exit 1
+            if ! bash build.sh build-firmware "$target"; then
+              echo "::warning title=Firmware build failed::$target"
+              failed=1
+              rm -rf ".pio/build/$target"
+              continue
+            fi
+            base="out/$target-$FIRMWARE_VERSION"
+            target_images=$(mktemp -d)
+            dest="$target_images/$target--$arch"
+            case "$arch" in
+              esp32) primary="$base-merged.bin" ;;
+              nrf52|rp2040) primary="$base.uf2" ;;
+              stm32) primary="$base.hex" ;;
+            esac
+            if [[ ! -s $primary ]]; then
+              echo "::warning title=Firmware artifact missing::$target"
+              failed=1
+              rmdir "$target_images"
+              rm -rf ".pio/build/$target"
+              continue
+            fi
+            cp "$primary" "$dest.${primary##*.}"
+            if [[ $arch == nrf52 ]]; then
+              if [[ -s $base.zip ]]; then cp "$base.zip" "$dest.zip"; fi
+              if [[ -s .pio/build/$target/firmware.hex ]]; then cp ".pio/build/$target/firmware.hex" "$dest.hex"; fi
+            elif [[ $arch == stm32 && -s $base.bin ]]; then
+              cp "$base.bin" "$dest.bin"
+            fi
+            validation_args=()
+            if [[ $arch == esp32 ]]; then validation_args+=(--esp-app ".pio/build/$target/firmware.bin"); fi
+            if python3 release-tools/scripts/validate-release-images.py "$arch" "$target_images" "${validation_args[@]}"; then
+              mv "$target_images"/* release-images/
+            else
+              echo "::warning title=Invalid firmware image::$target"
+              failed=1
+            fi
+            rm -rf "$target_images"
+            rm -rf ".pio/build/$target"
+          done < <(jq -r '.[]' <<< "$TARGETS")
+          if compgen -G 'release-images/*' > /dev/null; then
+            (cd release-images && sha256sum -- *) > "release-images/checksums-$SHARD.txt"
+          fi
+          exit "$failed"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: prebuilt-${{ strategy.job-index }}
+          path: release-images/*
+          if-no-files-found: error
+          retention-days: 2
+
+  attach:
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: prebuilt-attach-${{ needs.plan.outputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: prebuilt-*
+          merge-multiple: true
+          path: release-images
+      - name: Attach files to the firmware release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          shopt -s nullglob
+          cd release-images
+          checksums=(checksums-*.txt)
+          (( ${#checksums[@]} > 0 ))
+          LC_ALL=C sort -k2 "${checksums[@]}" > SHA256SUMS.txt
+          sha256sum --strict --check SHA256SUMS.txt
+          rm -- "${checksums[@]}"
+          images=(*.bin *.zip *.uf2 *.hex)
+          if (( ${#images[@]} == 0 || ${#images[@]} > 999 )); then
+            echo 'The firmware release must have between 1 and 999 image files' >&2
+            exit 1
+          fi
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+              --title "$TAG" --notes 'Board-specific firmware images for this tag.'
+          fi
+          gh release upload "$TAG" "${images[@]}" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
