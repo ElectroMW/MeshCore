@@ -4,6 +4,7 @@
 #include "MyMesh.h"
 #include "SysStats.h"
 #include "ResetGuard.h"
+#include "BootTiming.h"
 
 #ifdef ETHERNET_ENABLED
   #define ETHERNET_CLI_BANNER "MeshCore Repeater CLI"
@@ -42,7 +43,7 @@ void setup() {
   // power-management init clears. Also starts the nRF52 watchdog.
   resetGuardBoot();
 
-  board.begin();
+  BBN_BOOT_TIME("board.begin", board.begin());
 
 #ifdef HAS_EXTERNAL_WATCHDOG
   external_watchdog.begin();
@@ -117,33 +118,43 @@ void setup() {
 
   Serial.print("Repeater ID: ");
   mesh::Utils::printHex(Serial, the_mesh.self_id.pub_key, PUB_KEY_SIZE); Serial.println();
+  BBN_BOOT_MARK("identity ready");
 
   command[0] = 0;
 #ifdef ETHERNET_ENABLED
   ethernet_command[0] = 0;
 #endif
 
-  sensors.begin();
+  BBN_BOOT_TIME("sensors.begin", sensors.begin());
 
-  the_mesh.begin(fs);
+  BBN_BOOT_TIME("the_mesh.begin", the_mesh.begin(fs));
 
 #ifdef DISPLAY_CLASS
-  ui_task.begin(the_mesh.getNodePrefs(), FIRMWARE_BUILD_DATE, FIRMWARE_VERSION, "< Repeater >");
+  BBN_BOOT_TIME("ui_task.begin",
+    ui_task.begin(the_mesh.getNodePrefs(), FIRMWARE_BUILD_DATE, FIRMWARE_VERSION, "< Repeater >"));
 #endif
 
 #ifdef ETHERNET_ENABLED
-  ethernet_start_task();
+  BBN_BOOT_TIME("ethernet_start_task", ethernet_start_task());
 #endif
 
   // send out initial zero hop Advertisement to the mesh
 #if ENABLE_ADVERT_ON_BOOT == 1
-  the_mesh.sendSelfAdvertisement(16000, false);
+  BBN_BOOT_TIME("queue boot advert", the_mesh.sendSelfAdvertisement(16000, false));
 #endif
 
-  board.onBootComplete();
+  BBN_BOOT_TIME("board.onBootComplete", board.onBootComplete());
+  BBN_BOOT_MARK("setup complete");
 }
 
 void loop() {
+#if defined(BBN_BOOT_TIMING) && BBN_BOOT_TIMING
+  static bool firstPass = true;
+  if (firstPass) {
+    BBN_BOOT_MARK("first loop");
+    firstPass = false;
+  }
+#endif
   sysStats.begin(micros());
   // Every pass feeds the watchdog (ResetGuard.h); a loop that stops coming
   // back here is reset.
