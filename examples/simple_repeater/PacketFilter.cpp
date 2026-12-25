@@ -1159,7 +1159,7 @@ void FilterRules::load(FILESYSTEM* fs) {
   if (src == PERSIST_LOAD_RECOVERED) markDirty();
 }
 
-void FilterRules::save(FILESYSTEM* fs) {
+bool FilterRules::save(FILESYSTEM* fs) {
   // Staged: write a scratch file, read it back through the same parser, keep the
   // current good file as a backup, and only then promote. Either the complete
   // old config or the complete new one survives a failure or a brownout.
@@ -1170,6 +1170,7 @@ void FilterRules::save(FILESYSTEM* fs) {
   // Dirty state is cleared only once the new file is committed and validated.
   if (ok) save_flag.clear();
   else save_flag.retryLater();
+  return ok;
 }
 
 // --- unified fork-store codec (see ForkConfig.h) ---

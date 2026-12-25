@@ -220,13 +220,15 @@ static bool botValidateFile(File& f, void* ctx) {
   return crc == crc16_ccitt((const uint8_t*)&rec, sizeof(rec));
 }
 
-void ChatBot::save(FILESYSTEM* fs) {
-  if (saveStaged(fs, BOT_CFG_FILE, botWriteFile, this,
-                 botValidateFile, NULL, botValidateFile, NULL)) {
+bool ChatBot::save(FILESYSTEM* fs) {
+  const bool ok = saveStaged(fs, BOT_CFG_FILE, botWriteFile, this,
+                             botValidateFile, NULL, botValidateFile, NULL);
+  if (ok) {
     save_flag.clear();
   } else {
     save_flag.retryLater();
   }
+  return ok;
 }
 
 void ChatBot::applyRecord(const BotCfgRecord& rec) {

@@ -455,7 +455,7 @@ public:
 
   // persistence
   void load(FILESYSTEM* fs);
-  void save(FILESYSTEM* fs);
+  bool save(FILESYSTEM* fs);
 
   // Unified fork-store codec (see ForkConfig.h).
   bool forkWrite(ForkWriter& out);

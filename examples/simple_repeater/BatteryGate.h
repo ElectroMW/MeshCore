@@ -98,7 +98,7 @@ public:
 
   // persistence: thresholds and enabled flag only (never the suspended state)
   void load(FILESYSTEM* fs);
-  void save(FILESYSTEM* fs);
+  bool save(FILESYSTEM* fs);
   // Unified fork-store codec (see ForkConfig.h).
   bool forkWrite(ForkWriter& out);
   bool forkRead(ForkReader& in, uint32_t endPos, bool apply);

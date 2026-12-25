@@ -389,7 +389,7 @@ TEST(ForkConfig, DeadPairFlagPersistsAndDefaultsOff) {
 
 TEST(ForkConfig, SpamModeAndThresholdPersistAndDefaultOff) {
   Fixture a;
-  a.filter.setSpamMode(SpamScorer::MODE_DROP);
+  a.filter.setSpamMode(SPAM_MODE_DROP);
   a.filter.setSpamThreshold(60);
   {
     ForkConfig forkA(a.filter, a.batt, a.fleet, a.bot, a.clock, a.radio2, a.ham);
@@ -399,11 +399,11 @@ TEST(ForkConfig, SpamModeAndThresholdPersistAndDefaultOff) {
   b.copyFilesFrom(a);
   ForkConfig forkB(b.filter, b.batt, b.fleet, b.bot, b.clock, b.radio2, b.ham);
   forkB.begin(&b.fs);
-  EXPECT_EQ(b.filter.getSpamMode(), SpamScorer::MODE_DROP);
+  EXPECT_EQ(b.filter.getSpamMode(), SPAM_MODE_DROP);
   EXPECT_EQ(b.filter.getSpamThreshold(), 60);
   EXPECT_EQ(b.filter.getSpamScored(), 0u);   // learned state and counters are RAM-only
 
-  // An older filter message without fields 6 and 7 loads as off, threshold 80.
+  // Older messages without fields 6 and 7 use the Dale scorer defaults.
   std::vector<uint8_t> msg;
   appendField(msg, 1, { 1 });
   appendField(msg, 2, u16le(0));
@@ -414,8 +414,8 @@ TEST(ForkConfig, SpamModeAndThresholdPersistAndDefaultOff) {
   ForkConfig forkC(c.filter, c.batt, c.fleet, c.bot, c.clock, c.radio2, c.ham);
   forkC.begin(&c.fs);
   EXPECT_TRUE(forkC.loaded());
-  EXPECT_EQ(c.filter.getSpamMode(), SpamScorer::MODE_OFF);
-  EXPECT_EQ(c.filter.getSpamThreshold(), 80);
+  EXPECT_EQ(c.filter.getSpamMode(), SPAM_MODE_OFF);
+  EXPECT_EQ(c.filter.getSpamThreshold(), FilterSpamScorer::defaultThreshold());
 
   // Invalid stored values fall back to the defaults, not clamped garbage.
   std::vector<uint8_t> bad;
@@ -430,8 +430,8 @@ TEST(ForkConfig, SpamModeAndThresholdPersistAndDefaultOff) {
   ForkConfig forkD(d.filter, d.batt, d.fleet, d.bot, d.clock, d.radio2, d.ham);
   forkD.begin(&d.fs);
   EXPECT_TRUE(forkD.loaded());
-  EXPECT_EQ(d.filter.getSpamMode(), SpamScorer::MODE_OFF);
-  EXPECT_EQ(d.filter.getSpamThreshold(), 80);
+  EXPECT_EQ(d.filter.getSpamMode(), SPAM_MODE_OFF);
+  EXPECT_EQ(d.filter.getSpamThreshold(), FilterSpamScorer::defaultThreshold());
 }
 
 TEST(ForkConfig, UnknownTopLevelFieldPreservedVerbatim) {
@@ -514,7 +514,7 @@ TEST(ForkConfig, TruncatedFileFallsBackToBackup) {
   EXPECT_EQ(b.batt.getSuspendMilliVolts(), 3400);
 }
 
-TEST(ForkConfig, LegacyImportMigratesAndRemovesOldFiles) {
+TEST(ForkConfig, LegacyImportPreservesOriginalFilesAndBackups) {
   Fixture a;
   setSomeValues(a);
   a.batt.save(&a.fs);
@@ -528,6 +528,7 @@ TEST(ForkConfig, LegacyImportMigratesAndRemovesOldFiles) {
   EXPECT_TRUE(a.fs.exists("/meshclock"));
   ASSERT_TRUE(a.fs.exists("/batt_cfg"));
   ASSERT_TRUE(a.fs.exists("/filter_cfg"));
+  a.fs.files["/filter_cfg.bak"] = a.fs.files["/filter_cfg"];
 
   Fixture b;
   b.copyFilesFrom(a);
@@ -536,10 +537,66 @@ TEST(ForkConfig, LegacyImportMigratesAndRemovesOldFiles) {
   EXPECT_TRUE(forkB.loaded());
   expectSomeValues(b, false);   // the legacy /meshclock save carries no trusted fields
   EXPECT_TRUE(b.fs.exists("/fork_cfg"));
-  EXPECT_FALSE(b.fs.exists("/batt_cfg"));
-  EXPECT_FALSE(b.fs.exists("/filter_cfg"));
-  EXPECT_FALSE(b.fs.exists("/ham_cfg"));
-  EXPECT_FALSE(b.fs.exists("/meshclock"));
+  for (const auto& entry : a.fs.files) {
+    ASSERT_TRUE(b.fs.exists(entry.first.c_str()));
+    EXPECT_EQ(b.fs.files.at(entry.first), entry.second);
+  }
+}
+
+TEST(ForkConfig, ExportRecreatesLegacyFilesWithCurrentValues) {
+  Fixture a;
+  ForkConfig forkA(a.filter, a.batt, a.fleet, a.bot, a.clock, a.radio2, a.ham);
+  forkA.begin(&a.fs);
+  ASSERT_FALSE(a.fs.exists("/filter_cfg"));
+  a.filter.setAdvertRatelimit(48);
+  FilterRule* rule = a.filter.addRule();
+  ASSERT_NE(rule, nullptr);
+  rule->action = FILTER_ACT_DROP;
+  rule->type_mask = FILTER_TYPE_ADVERT;
+  a.batt.setThresholds(3400, 3600);
+  a.batt.setEnabled(true);
+  ASSERT_EQ(forkA.exportLegacy(&a.fs), nullptr);
+
+  Fixture previousFirmware;
+  previousFirmware.copyFilesFrom(a);
+  previousFirmware.filter.load(&previousFirmware.fs);
+  previousFirmware.batt.load(&previousFirmware.fs);
+  ASSERT_EQ(previousFirmware.filter.getNumRules(), 1);
+  EXPECT_EQ(previousFirmware.filter.getRule(0)->action, FILTER_ACT_DROP);
+  EXPECT_EQ(previousFirmware.filter.getRule(0)->type_mask, FILTER_TYPE_ADVERT);
+  EXPECT_EQ(previousFirmware.filter.getAdvertRatelimit(), 48);
+  EXPECT_TRUE(previousFirmware.batt.isEnabled());
+  EXPECT_EQ(previousFirmware.batt.getSuspendMilliVolts(), 3400);
+  for (const char* file : {"/fleet_cfg", "/bot_cfg", "/meshclock", "/radio2_cfg", "/ham_cfg"}) {
+    EXPECT_TRUE(a.fs.exists(file)) << file;
+  }
+}
+
+TEST(ForkConfig, ExportRejectsUnrepresentableRulesBeforeWriting) {
+  Fixture a;
+  ForkConfig forkA(a.filter, a.batt, a.fleet, a.bot, a.clock, a.radio2, a.ham);
+  forkA.begin(&a.fs);
+  FilterRule* rule = a.filter.addRule();
+  ASSERT_NE(rule, nullptr);
+  rule->action = FILTER_ACT_DROP;
+  rule->src_count = 1;
+  rule->src[0] = 42;
+  const auto before = a.fs.files;
+  EXPECT_STREQ(forkA.exportLegacy(&a.fs), "Err - src or RSSI filter has no legacy export");
+  EXPECT_EQ(a.fs.files, before);
+}
+
+TEST(ForkConfig, FailedExportKeepsExistingLegacyFiles) {
+  Fixture a;
+  a.batt.setThresholds(3400, 3600);
+  ASSERT_TRUE(a.batt.save(&a.fs));
+  ForkConfig forkA(a.filter, a.batt, a.fleet, a.bot, a.clock, a.radio2, a.ham);
+  forkA.begin(&a.fs);
+  const auto previous = a.fs.files.at("/batt_cfg");
+  a.batt.setThresholds(3100, 3300);
+  a.fs.fail_open = true;
+  EXPECT_STREQ(forkA.exportLegacy(&a.fs), "Err - could not save fork config");
+  EXPECT_EQ(a.fs.files.at("/batt_cfg"), previous);
 }
 
 // A downstream-fork style feature: minimal uniform fork* surface.
@@ -661,7 +718,7 @@ TEST(ForkConfig, DuplicateZeroAndOverflowRegistrationRejected) {
   EXPECT_FALSE(tinies[7].managed);
 }
 
-TEST(ForkConfig, LegacyFilesRemovedAfterRetrySaveSucceeds) {
+TEST(ForkConfig, LegacyFilesSurviveRetrySave) {
   Fixture a;
   a.batt.setEnabled(true);
   a.batt.setThresholds(3400, 3600);
@@ -681,9 +738,9 @@ TEST(ForkConfig, LegacyFilesRemovedAfterRetrySaveSucceeds) {
   g_mock_millis += 3001;
   forkB.loop(&b.fs);       // rising edge: timer restarts
   g_mock_millis += 3001;
-  forkB.loop(&b.fs);       // due: retry save commits and removes legacy
+  forkB.loop(&b.fs);       // due: retry save commits
   EXPECT_TRUE(b.fs.exists("/fork_cfg"));
-  EXPECT_FALSE(b.fs.exists("/batt_cfg"));
+  EXPECT_EQ(b.fs.files.at("/batt_cfg"), a.fs.files.at("/batt_cfg"));
   EXPECT_EQ(b.batt.getSuspendMilliVolts(), 3400);
 }
 

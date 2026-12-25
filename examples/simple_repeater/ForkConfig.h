@@ -368,6 +368,9 @@ public:
   void begin(FILESYSTEM* fs);
   void loop(FILESYSTEM* fs);
   void save(FILESYSTEM* fs);
+  // Write a verified snapshot for pre-FRK1 firmware. Returns an error message
+  // if the current settings cannot be exported, or nullptr on success.
+  const char* exportLegacy(FILESYSTEM* fs);
   bool loaded() const { return loaded_; }
 
 private:
@@ -386,7 +389,6 @@ private:
   LazySave save_flag_;
   bool loaded_;
   bool prev_any_dirty_;
-  bool legacy_pending_;   // legacy files still to remove after the first unified save
 
   // Verbatim unknown top-level fields (whole encoded field incl. CRC),
   // rewritten untouched on every save. Bounded: the MQTT field is the

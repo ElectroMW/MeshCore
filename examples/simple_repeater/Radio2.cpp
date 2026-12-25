@@ -646,11 +646,12 @@ static bool radio2ValidateFile(File& f, void* ctx) {
   return radio2ValidateRecord(rec);
 }
 
-void Radio2::save(FILESYSTEM* fs) {
+bool Radio2::save(FILESYSTEM* fs) {
   bool ok = saveStaged(fs, RADIO2_CFG_FILE, radio2WriteFile, this,
                        radio2ValidateFile, NULL, radio2ValidateFile, NULL);
   if (ok) save_flag.clear();
   else save_flag.retryLater();
+  return ok;
 }
 
 // --- unified fork-store codec (see ForkConfig.h) ---

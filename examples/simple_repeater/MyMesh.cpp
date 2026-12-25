@@ -1801,6 +1801,16 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char* command, char* reply
     command += 3;
   }
 
+  if (strcmp(command, "forkcfg export legacy") == 0) {
+    if (!usb) {
+      strcpy(reply, "Err - legacy config export requires USB");
+    } else {
+      const char* error = fork.exportLegacy(_fs);
+      strcpy(reply, error ? error : "OK - legacy config verified");
+    }
+    return;
+  }
+
 #if WITH_NOC_RECEIVER
   if (_noc.handleCommand(command, reply, client, usb, filter.spamFeedEnabled())) {
     filter.setNocChannelHashEnabled(_noc.channelHashEnabled());

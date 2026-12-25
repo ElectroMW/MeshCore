@@ -442,13 +442,14 @@ static bool clockValidateFileAnyFormat(File& f, void* ctx) {
   return false;
 }
 
-void MeshClockSync::save(FILESYSTEM* fs) {
+bool MeshClockSync::save(FILESYSTEM* fs) {
   // Staged save: scratch file, read back, keep the previous good file as a
   // backup, then promote, the same transaction every persisted config here uses.
   bool ok = saveStaged(fs, MESHCLOCK_CFG_FILE, clockWriteFile, this,
                        clockValidateFile, NULL, clockValidateFileAnyFormat, NULL);
   if (ok) save_flag.clear();
   else save_flag.retryLater();
+  return ok;
 }
 
 // --- unified fork-store codec (see ForkConfig.h) ---

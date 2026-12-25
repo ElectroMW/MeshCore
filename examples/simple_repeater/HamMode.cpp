@@ -315,11 +315,12 @@ static bool hamValidateFile(File& f, void* ctx) {
   return hamValidateRecord(rec);
 }
 
-void HamMode::save(FILESYSTEM* fs) {
+bool HamMode::save(FILESYSTEM* fs) {
   bool ok = saveStaged(fs, HAM_CFG_FILE, hamWriteFile, this,
                        hamValidateFile, NULL, hamValidateFile, NULL);
   if (ok) save_flag.clear();
   else save_flag.retryLater();
+  return ok;
 }
 
 // --- unified fork-store codec (see ForkConfig.h) ---

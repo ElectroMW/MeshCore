@@ -168,7 +168,7 @@ void BatteryGate::load(FILESYSTEM* fs) {
   if (src == PERSIST_LOAD_RECOVERED) markDirty();
 }
 
-void BatteryGate::save(FILESYSTEM* fs) {
+bool BatteryGate::save(FILESYSTEM* fs) {
   // Staged save: scratch file, read back, keep the current good file as a
   // backup, then promote. Either the complete old record or the complete new one
   // survives a failure — a battery feature is where brownouts actually happen.
@@ -176,6 +176,7 @@ void BatteryGate::save(FILESYSTEM* fs) {
                        batteryValidateFile, NULL, batteryValidateFile, NULL);
   if (ok) save_flag.clear();
   else save_flag.retryLater();
+  return ok;
 }
 
 // --- unified fork-store codec (see ForkConfig.h) ---

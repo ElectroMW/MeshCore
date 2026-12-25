@@ -26,7 +26,7 @@ ForkConfig::ForkConfig(FilterRules& filter, BatteryGate& batt, FleetManager& fle
                        ChatBot& bot, MeshClockSync& clock, Radio2& radio2, HamMode& ham)
     : filter_(filter), batt_(batt), fleet_(fleet), bot_(bot), clock_(clock),
       radio2_(radio2), ham_(ham), num_codecs_(0), loaded_(false),
-      prev_any_dirty_(false), legacy_pending_(false), num_unknowns_(0), unknown_bytes_(0) {
+      prev_any_dirty_(false), num_unknowns_(0), unknown_bytes_(0) {
   for (int i = 0; i < FORK_UNKNOWN_MAX_FIELDS; i++) unknowns_[i].data = NULL;
   addFeature(FORK_FIELD_FILTER, filter_);
   addFeature(FORK_FIELD_BATTERY, batt_);
@@ -214,13 +214,10 @@ void ForkConfig::begin(FILESYSTEM* fs) {
   // No usable unified file: import the legacy per-feature stores once,
   // through their existing loaders (which include .bak fallback and the
   // filter's stepwise record migration), then write the unified file.
-  // Legacy files are removed only after that write commits.
+  // Keep the original files and backups so a failed upgrade can roll back.
   importLegacyConfigs(fs, filter_, batt_, fleet_, bot_, clock_, radio2_, ham_);
   loaded_ = true;
   clearAllDirty();
-  // Removed by saveNow() once a unified write commits, including a retry
-  // from loop() if this first attempt fails.
-  legacy_pending_ = true;
   save_flag_.markDirty();
   if (!saveNow(fs)) save_flag_.retryLater();
 }
@@ -228,14 +225,44 @@ void ForkConfig::begin(FILESYSTEM* fs) {
 bool ForkConfig::saveNow(FILESYSTEM* fs) {
   bool ok = saveStaged(fs, FORK_CFG_FILE, forkWriteContainerCb, this,
                        forkValidateWritebackCb, this, forkValidateFrameCb, this);
-  if (ok) {
-    clearAllDirty();
-    if (legacy_pending_) {
-      legacy_pending_ = false;
-      removeLegacyConfigs(fs);
+  if (ok) clearAllDirty();
+  return ok;
+}
+
+const char* ForkConfig::exportLegacy(FILESYSTEM* fs) {
+  if (!loaded_ || !fs) return "Err - fork config unavailable";
+  // Optional features can have settings the fixed legacy records cannot
+  // express. Refuse before touching any per-feature file in that case.
+  if (num_codecs_ != 7 || num_unknowns_) {
+    return "Err - additional fork features have no legacy export";
+  }
+  if (filter_.getSpamMode() != SPAM_MODE_OFF || filter_.deadPairs().isEnabled() ||
+      filter_.forwardingKeyCount() || filter_.forwardingPauseSeconds(millis())) {
+    return "Err - active filter features have no legacy export";
+  }
+  for (int i = 0; i < filter_.getNumRules(); ++i) {
+    const FilterRule* rule = filter_.getRule(i);
+    if (rule->src_count || rule->rssi.flags) {
+      return "Err - src or RSSI filter has no legacy export";
     }
   }
-  return ok;
+  if (clock_.getMode() != MeshClockSync::MODE_MESH ||
+      clock_.getTimeoutHours() != MESHCLOCK_TIMEOUT_HOURS || clock_.getTrustedCount()) {
+    return "Err - trusted mesh clock settings have no legacy export";
+  }
+
+  // Validate the new authoritative copy before replacing any rollback
+  // copies. A failed export can leave some mirrors updated, but the original
+  // consolidated store remains available and success is never reported.
+  if (!saveNow(fs)) return "Err - could not save fork config";
+  if (!filter_.save(fs)) return "Err - legacy filter write failed";
+  if (!batt_.save(fs)) return "Err - legacy battery write failed";
+  if (!fleet_.save(fs)) return "Err - legacy fleet write failed";
+  if (!bot_.save(fs)) return "Err - legacy bot write failed";
+  if (!clock_.save(fs)) return "Err - legacy clock write failed";
+  if (!radio2_.save(fs)) return "Err - legacy radio2 write failed";
+  if (!ham_.save(fs)) return "Err - legacy ham write failed";
+  return nullptr;
 }
 
 void ForkConfig::save(FILESYSTEM* fs) {

@@ -522,13 +522,14 @@ static bool fleetValidateFile(File& f, void* ctx) {
   return fleetValidateRecord(rec);
 }
 
-void FleetManager::save(FILESYSTEM* fs) {
+bool FleetManager::save(FILESYSTEM* fs) {
   // Staged save: scratch file, read back, keep the previous good file as a
   // backup, then promote — the same transaction every persisted config here uses.
   bool ok = saveStaged(fs, FLEET_CFG_FILE, fleetWriteFile, this,
                        fleetValidateFile, NULL, fleetValidateFile, NULL);
   if (ok) save_flag.clear();
   else save_flag.retryLater();
+  return ok;
 }
 
 // --- unified fork-store codec (see ForkConfig.h) ---
