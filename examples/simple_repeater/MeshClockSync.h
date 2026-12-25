@@ -214,7 +214,8 @@ private:
   // persistence
   void applyRecord(const MeshClockCfg& rec);
   void load(FILESYSTEM* fs);
-  void save(FILESYSTEM* fs);
+  friend class ForkConfig;
+  bool save(FILESYSTEM* fs);
   void markDirty() { save_flag.markDirty(); }
 };
 

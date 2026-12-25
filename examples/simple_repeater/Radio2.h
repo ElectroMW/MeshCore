@@ -158,7 +158,7 @@ public:
   uint32_t getBoth() const { return both; }
 
   // persistence
-  void save(FILESYSTEM* fs);
+  bool save(FILESYSTEM* fs);
   void load(FILESYSTEM* fs);
   void markDirty() { save_flag.markDirty(); }
   // Unified fork-store codec (see ForkConfig.h).

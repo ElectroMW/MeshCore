@@ -53,7 +53,7 @@ public:
   void wire(void* c, SendFn s, JitterFn j) { ctx = c; send = s; jitter = j; }
   void loop(FILESYSTEM* fs);        // lazy dirty-save only
   void load(FILESYSTEM* fs);
-  void save(FILESYSTEM* fs);
+  bool save(FILESYSTEM* fs);
   // Unified fork-store codec (see ForkConfig.h).
   bool forkWrite(ForkWriter& out);
   bool forkRead(ForkReader& in, uint32_t endPos, bool apply);

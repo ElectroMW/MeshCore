@@ -1,9 +1,7 @@
 // LegacyConfigs.h, one-time importers from the pre-unified per-feature
 // stores (/filter_cfg, /batt_cfg, /fleet_cfg, /bot_cfg, /meshclock,
 // /radio2_cfg, /ham_cfg, /mqtt_prefs).
-// DEPRECATED: delete after the field has migrated to /fork_cfg. Everything
-// here exists only to read the old files once through the existing
-// per-feature load()s; new code writes /fork_cfg only via ForkConfig.
+// The original files are kept for rollback. Regular saves use /fork_cfg.
 
 #pragma once
 
@@ -27,9 +25,3 @@ class HamMode;
 void importLegacyConfigs(FILESYSTEM* fs, FilterRules& filter, BatteryGate& batt,
                          FleetManager& fleet, ChatBot& bot, MeshClockSync& clock,
                          Radio2& radio2, HamMode& ham);
-
-// Remove the legacy files after the unified write has committed. The MQTT
-// file is removed only in observer builds: a plain build has no field to
-// migrate it into, and leaving the file lets a later observer build load it
-// through MQTTObserver::begin() as before.
-void removeLegacyConfigs(FILESYSTEM* fs);
