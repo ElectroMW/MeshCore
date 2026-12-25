@@ -23,7 +23,7 @@ void ResetLog::begin(FILESYSTEM* fs, ResetCause cause) {
 
   // A missing, short or corrupt file is simply zero counts: this is telemetry,
   // and nothing depends on it.
-  if (fs->exists(RESET_LOG_FILE)) {
+  if (bootFileExists(fs, RESET_LOG_FILE)) {
     File f = fsOpenRead(fs, RESET_LOG_FILE);
     if (f) {
       uint8_t rec[RESET_LOG_BYTES];

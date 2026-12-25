@@ -10,6 +10,33 @@
 
 #include <Arduino.h>
 #include <helpers/IdentityStore.h>   // FILESYSTEM typedef
+#if defined(ESP32)
+#include "BootFileIndex.h"
+
+// Used during synchronous ESP32 repeater startup. It skips absent paths;
+// the existing readers still validate all saved records.
+class ScopedBootFileIndex {
+public:
+  explicit ScopedBootFileIndex(FILESYSTEM* fs);
+  ~ScopedBootFileIndex();
+  ScopedBootFileIndex(const ScopedBootFileIndex&) = delete;
+  ScopedBootFileIndex& operator=(const ScopedBootFileIndex&) = delete;
+  static bool missing(FILESYSTEM* fs, const char* path);
+  static void invalidate(FILESYSTEM* fs);
+
+private:
+  static ScopedBootFileIndex* active_;
+  FILESYSTEM* fs_;
+  BootFileIndex names_;
+};
+#endif
+
+inline bool bootFileExists(FILESYSTEM* fs, const char* path) {
+#if defined(ESP32)
+  if (ScopedBootFileIndex::missing(fs, path)) return false;
+#endif
+  return fs->exists(path);
+}
 
 // Every config saves lazily: a mutation marks it dirty and loop() writes it
 // once this delay has passed (the ClientACL pattern), so a burst of CLI edits
@@ -88,6 +115,9 @@ inline File fsOpenRead(FILESYSTEM* fs, const char* name) {
 // Open for writing, replacing whatever is there: the platforms that cannot
 // truncate in place want the old file removed first.
 inline File fsOpenWrite(FILESYSTEM* fs, const char* name) {
+#if defined(ESP32)
+  ScopedBootFileIndex::invalidate(fs);
+#endif
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   fs->remove(name);
   return fs->open(name, FILE_O_WRITE);
@@ -297,7 +327,13 @@ enum PersistLoadSource {
 inline PersistLoadSource chooseConfigToLoad(FILESYSTEM* fs, const char* name,
                                             PersistValidateFn usableFn, void* ctx,
                                             char* out_path, size_t out_sz) {
+#if defined(ESP32)
+  // Arduino SPIFFS exists() already opens the file. Try the open directly
+  // unless the startup directory scan proved the path absent.
+  if (!ScopedBootFileIndex::missing(fs, name)) {
+#else
   if (fs->exists(name)) {
+#endif
     File f = fsOpenRead(fs, name);
     if (f) {
       bool ok = usableFn(f, ctx);
@@ -310,7 +346,11 @@ inline PersistLoadSource chooseConfigToLoad(FILESYSTEM* fs, const char* name,
   }
   char bak[64];
   persistPath(bak, sizeof(bak), name, PERSIST_BAK_SUFFIX);
+#if defined(ESP32)
+  if (!ScopedBootFileIndex::missing(fs, bak)) {
+#else
   if (fs->exists(bak)) {
+#endif
     File f = fsOpenRead(fs, bak);
     if (f) {
       bool ok = usableFn(f, ctx);

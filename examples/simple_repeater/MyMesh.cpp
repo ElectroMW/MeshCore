@@ -1534,6 +1534,10 @@ void MyMesh::begin(FILESYSTEM *fs) {
   memcpy(_admin_recovery_seed, recovery_id.pub_key, sizeof(_admin_recovery_seed));
   mesh::Mesh::begin();
   _fs = fs;
+#if defined(ESP32) && !defined(WITH_MQTT_OBSERVER)
+  // No background filesystem user is running during these boot loads.
+  const ScopedBootFileIndex bootFiles(fs);
+#endif
   // load persisted prefs
   _cli.loadPrefs(_fs);
   radio2.begin(_fs);

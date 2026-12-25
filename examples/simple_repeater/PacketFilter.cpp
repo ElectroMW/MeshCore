@@ -83,13 +83,13 @@ void FilterRules::freeSpamCopies(FILESYSTEM* fs) {
   for (const char* f : files) {
     for (const char* sfx : suffixes) {
       persistPath(path, sizeof(path), f, sfx);
-      if (path[0] && fs->exists(path)) fs->remove(path);
+      if (path[0] && bootFileExists(fs, path)) fs->remove(path);
     }
   }
 }
 
 void FilterRules::begin(FILESYSTEM* fs) {
-  bool fresh = !fs->exists(FILTER_CFG_FILE);
+  bool fresh = !bootFileExists(fs, FILTER_CFG_FILE);
   load(fs);
   loadSpam(fs);
   loadForwarding(fs);
