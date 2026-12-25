@@ -59,6 +59,7 @@ jobs:
           TARGETS=$(bash build.sh list)
           python3 - <<'PY'
           import json, os, re
+          from pathlib import Path
           names = os.environ['TARGETS'].splitlines()
           # BLE builds can also provide Wi-Fi with BLE available for first-time setup.
           roles = re.compile(r'[-_](?:companion_radio_(?:usb|ble)|room_server|repeater(?:_.+)?)$', re.I)
@@ -72,8 +73,16 @@ jobs:
               too_large.add('LilyGo_TLora_V2_1_1_6_repeater')
           for name in sorted(too_large.intersection(names)):
               print(f'::notice title=Repeater memory limit::{name} omitted from {tag}')
+          # Older tags use an enum value that collides with the Mesh Solar logger.
+          interface = Path('src/helpers/MultiSerialInterface.h').read_text()
+          unavailable = set()
+          if 'InterfaceType::NONE' in interface:
+              unavailable = {'Heltec_mesh_solar_companion_radio_ble',
+                             'Heltec_mesh_solar_companion_radio_usb'}
+              for name in sorted(unavailable.intersection(names)):
+                  print(f'::notice title=Mesh Solar companion fix required::{name} omitted from {tag}')
           excluded = {'wio-e5_repeater', 'wio-e5-repeater_bridge_rs232', 'wio-e5-mini_repeater',
-                      'RAK_3x72_repeater', 'Tiny_Relay_repeater'} | too_large
+                      'RAK_3x72_repeater', 'Tiny_Relay_repeater'} | too_large | unavailable
           targets = sorted({name for name in names if roles.search(name) and name not in excluded
                             and not custom_repeater.search(name) and not name.lower().endswith('_ota')})
           if not targets:
@@ -221,3 +230,7 @@ jobs:
               --title "$TAG" --notes 'Board-specific firmware images for this tag.'
           fi
           gh release upload "$TAG" "${images[@]}" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+          draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
+          if [[ "$draft" == true ]]; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+          fi
