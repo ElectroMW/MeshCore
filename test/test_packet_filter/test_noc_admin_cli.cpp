@@ -37,10 +37,10 @@ protected:
   }
 
   std::string command(NocRepeater& target, const std::string& text, const ClientInfo* sender,
-                      Stream* usb = nullptr) {
+                      Stream* usb = nullptr, bool spamFeedEnabled = false) {
     char reply[CLI_REPLY_MAX + 1] = {};
     reply[CLI_REPLY_MAX] = '!';
-    EXPECT_TRUE(target.handleCommand(text.c_str(), reply, sender, usb));
+    EXPECT_TRUE(target.handleCommand(text.c_str(), reply, sender, usb, spamFeedEnabled));
     EXPECT_EQ(reply[CLI_REPLY_MAX], '!');
     EXPECT_LT(strnlen(reply, CLI_REPLY_MAX), size_t(CLI_REPLY_MAX));
     return reply;
@@ -87,7 +87,7 @@ TEST_F(NocAdminCli, OtherAclRolesAndCallsWithoutLoginCannotReadOrWrite) {
   for (uint8_t permissions : {PERM_ACL_GUEST, PERM_ACL_READ_ONLY, PERM_ACL_READ_WRITE}) {
     other.permissions = permissions;
     for (const std::string& text : std::vector<std::string>{
-        "noc", "noc keys", "noc groups", "noc trust " + OtherKey, "noc untrust " + Key,
+        "noc", "noc caps", "noc keys", "noc groups", "noc trust " + OtherKey, "noc untrust " + Key,
         "noc join south", "noc leave north", "noc channel #other", "noc chanhash on", "noc reset"}) {
       EXPECT_EQ(command(repeater, text, &other), "Err - NOC requires admin login or USB");
       EXPECT_EQ(command(repeater, text, nullptr), "Err - NOC requires admin login or USB");
@@ -96,6 +96,23 @@ TEST_F(NocAdminCli, OtherAclRolesAndCallsWithoutLoginCannotReadOrWrite) {
   EXPECT_EQ(fs.files, saved);
   EXPECT_EQ(run("noc keys"), "1/1 " + Key);
   EXPECT_EQ(run("noc groups"), "1/1 north");
+}
+
+TEST_F(NocAdminCli, CapabilitiesReportRegisteredSchemasAndLiveOptIns) {
+  EXPECT_EQ(run("noc caps"), "NOC schemas=none chanhash=off spamfeed=unsupported");
+  FilterRules filter;
+  NocFilterSchema schema(filter);
+  ASSERT_TRUE(repeater.addHandler(schema));
+  const bool dual = schema.supports(2, 1);
+  const std::string schemas = dual ? "NOC schemas=01,02" : "NOC schemas=01";
+  EXPECT_EQ(run("noc caps"), schemas + " chanhash=off spamfeed=" + (dual ? "off" : "unsupported"));
+  ASSERT_EQ(run("noc chanhash on"), "OK");
+  const size_t writes = fs.write_open_attempts;
+  const std::string expected = schemas + " chanhash=on spamfeed=" + (dual ? "on" : "unsupported");
+  EXPECT_EQ(command(repeater, "noc caps", &admin, nullptr, true), expected);
+  SerialCapture serial;
+  EXPECT_EQ(command(repeater, "noc caps", nullptr, &serial, true), expected);
+  EXPECT_EQ(fs.write_open_attempts, writes);
 }
 
 TEST_F(NocAdminCli, RepliesAreBoundedAndJoinAndTrustAreIdempotent) {
