@@ -368,9 +368,10 @@ public:
   void begin(FILESYSTEM* fs);
   void loop(FILESYSTEM* fs);
   void save(FILESYSTEM* fs);
-  // Write a verified snapshot for pre-FRK1 firmware. Returns an error message
-  // if the current settings cannot be exported, or nullptr on success.
-  const char* exportLegacy(FILESYSTEM* fs);
+  // Queue a verified snapshot for pre-FRK1 firmware. The loop writes one
+  // file at a time. A successful request is distinct from a completed export.
+  const char* startLegacyExport(FILESYSTEM* fs);
+  const char* legacyExportStatus();
   bool loaded() const { return loaded_; }
 
 private:
@@ -389,6 +390,15 @@ private:
   LazySave save_flag_;
   bool loaded_;
   bool prev_any_dirty_;
+  enum class LegacyStep : uint8_t { Idle, Fork, Filter, Battery, Fleet, Bot, Clock, Radio2, Ham };
+  LegacyStep legacy_step_ = LegacyStep::Idle;
+  uint32_t legacy_last_step_ms_ = 0;
+  const char* legacy_status_ = "Legacy export has not run";
+  bool legacy_ready_ = false;
+
+  const char* legacyExportBlocker();
+  void serviceLegacyExport(FILESYSTEM* fs);
+  const char* writeLegacyStep(FILESYSTEM* fs);
 
   // Verbatim unknown top-level fields (whole encoded field incl. CRC),
   // rewritten untouched on every save. Bounded: the MQTT field is the

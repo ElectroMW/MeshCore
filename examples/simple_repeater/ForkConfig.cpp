@@ -229,8 +229,7 @@ bool ForkConfig::saveNow(FILESYSTEM* fs) {
   return ok;
 }
 
-const char* ForkConfig::exportLegacy(FILESYSTEM* fs) {
-  if (!loaded_ || !fs) return "Err - fork config unavailable";
+const char* ForkConfig::legacyExportBlocker() {
   // Optional features can have settings the fixed legacy records cannot
   // express. Refuse before touching any per-feature file in that case.
   if (num_codecs_ != 7 || num_unknowns_) {
@@ -250,19 +249,65 @@ const char* ForkConfig::exportLegacy(FILESYSTEM* fs) {
       clock_.getTimeoutHours() != MESHCLOCK_TIMEOUT_HOURS || clock_.getTrustedCount()) {
     return "Err - trusted mesh clock settings have no legacy export";
   }
-
-  // Validate the new authoritative copy before replacing any rollback
-  // copies. A failed export can leave some mirrors updated, but the original
-  // consolidated store remains available and success is never reported.
-  if (!saveNow(fs)) return "Err - could not save fork config";
-  if (!filter_.save(fs)) return "Err - legacy filter write failed";
-  if (!batt_.save(fs)) return "Err - legacy battery write failed";
-  if (!fleet_.save(fs)) return "Err - legacy fleet write failed";
-  if (!bot_.save(fs)) return "Err - legacy bot write failed";
-  if (!clock_.save(fs)) return "Err - legacy clock write failed";
-  if (!radio2_.save(fs)) return "Err - legacy radio2 write failed";
-  if (!ham_.save(fs)) return "Err - legacy ham write failed";
   return nullptr;
+}
+
+const char* ForkConfig::startLegacyExport(FILESYSTEM* fs) {
+  if (!loaded_ || !fs) return "Err - fork config unavailable";
+  if (legacy_step_ != LegacyStep::Idle) return "Err - legacy export already queued";
+  if (const char* error = legacyExportBlocker()) return error;
+  legacy_ready_ = false;
+  legacy_status_ = "Legacy export in progress";
+  legacy_step_ = LegacyStep::Fork;
+  legacy_last_step_ms_ = millis();
+  return nullptr;
+}
+
+const char* ForkConfig::legacyExportStatus() {
+  if (legacy_ready_) {
+    if (anyDirty() || save_flag_.isDirty() || legacyExportBlocker()) {
+      legacy_ready_ = false;
+      legacy_status_ = "Err - settings changed; export again";
+    }
+  }
+  return legacy_status_;
+}
+
+const char* ForkConfig::writeLegacyStep(FILESYSTEM* fs) {
+  switch (legacy_step_) {
+    case LegacyStep::Fork:
+      // Commit pending changes before touching any rollback copy.
+      return (!anyDirty() && !save_flag_.isDirty()) || saveNow(fs)
+          ? nullptr : "Err - could not save fork config";
+    case LegacyStep::Filter: return filter_.save(fs) ? nullptr : "Err - legacy filter write failed";
+    case LegacyStep::Battery: return batt_.save(fs) ? nullptr : "Err - legacy battery write failed";
+    case LegacyStep::Fleet: return fleet_.save(fs) ? nullptr : "Err - legacy fleet write failed";
+    case LegacyStep::Bot: return bot_.save(fs) ? nullptr : "Err - legacy bot write failed";
+    case LegacyStep::Clock: return clock_.save(fs) ? nullptr : "Err - legacy clock write failed";
+    case LegacyStep::Radio2: return radio2_.save(fs) ? nullptr : "Err - legacy radio2 write failed";
+    case LegacyStep::Ham: return ham_.save(fs) ? nullptr : "Err - legacy ham write failed";
+    case LegacyStep::Idle: return "Err - legacy export is idle";
+  }
+  return "Err - invalid legacy export step";
+}
+
+void ForkConfig::serviceLegacyExport(FILESYSTEM* fs) {
+  // The filesystem APIs are synchronous. Leave a full second in the normal
+  // loop between verified writes, measured from the end of each write.
+  if ((uint32_t)(millis() - legacy_last_step_ms_) < 1000) return;
+  const char* error = legacyExportBlocker();
+  if (!error && legacy_step_ != LegacyStep::Fork && (anyDirty() || save_flag_.isDirty())) {
+    error = "Err - settings changed; export again";
+  }
+  if (!error) error = writeLegacyStep(fs);
+  legacy_last_step_ms_ = millis();
+  if (error || legacy_step_ == LegacyStep::Ham) {
+    legacy_step_ = LegacyStep::Idle;
+    legacy_ready_ = !error;
+    legacy_status_ = error ? error : "OK - legacy config verified";
+  } else {
+    legacy_step_ = static_cast<LegacyStep>(static_cast<uint8_t>(legacy_step_) + 1);
+  }
 }
 
 void ForkConfig::save(FILESYSTEM* fs) {
@@ -270,7 +315,15 @@ void ForkConfig::save(FILESYSTEM* fs) {
 }
 
 void ForkConfig::loop(FILESYSTEM* fs) {
+  if (legacy_step_ != LegacyStep::Idle) {
+    serviceLegacyExport(fs);
+    return;
+  }
   bool any = anyDirty() || save_flag_.isDirty();
+  if (any && legacy_ready_) {
+    legacy_ready_ = false;
+    legacy_status_ = "Err - settings changed; export again";
+  }
   if (any && !prev_any_dirty_) save_flag_.markDirty();
   prev_any_dirty_ = any;
   if (save_flag_.due()) save(fs);

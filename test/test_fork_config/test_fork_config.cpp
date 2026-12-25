@@ -555,7 +555,24 @@ TEST(ForkConfig, ExportRecreatesLegacyFilesWithCurrentValues) {
   rule->type_mask = FILTER_TYPE_ADVERT;
   a.batt.setThresholds(3400, 3600);
   a.batt.setEnabled(true);
-  ASSERT_EQ(forkA.exportLegacy(&a.fs), nullptr);
+  ASSERT_EQ(forkA.startLegacyExport(&a.fs), nullptr);
+  EXPECT_STREQ(forkA.legacyExportStatus(), "Legacy export in progress");
+  EXPECT_STREQ(forkA.startLegacyExport(&a.fs), "Err - legacy export already queued");
+  forkA.loop(&a.fs);
+  EXPECT_FALSE(a.fs.exists("/filter_cfg"));
+  g_mock_millis += 1000;
+  forkA.loop(&a.fs);   // commit /fork_cfg in its own step
+  forkA.loop(&a.fs);
+  EXPECT_FALSE(a.fs.exists("/filter_cfg"));
+  g_mock_millis += 1000;
+  forkA.loop(&a.fs);   // only the filter mirror is written
+  EXPECT_TRUE(a.fs.exists("/filter_cfg"));
+  EXPECT_FALSE(a.fs.exists("/batt_cfg"));
+  for (int i = 0; i < 6; ++i) {
+    g_mock_millis += 1000;
+    forkA.loop(&a.fs);
+  }
+  ASSERT_STREQ(forkA.legacyExportStatus(), "OK - legacy config verified");
 
   Fixture previousFirmware;
   previousFirmware.copyFilesFrom(a);
@@ -570,6 +587,8 @@ TEST(ForkConfig, ExportRecreatesLegacyFilesWithCurrentValues) {
   for (const char* file : {"/fleet_cfg", "/bot_cfg", "/meshclock", "/radio2_cfg", "/ham_cfg"}) {
     EXPECT_TRUE(a.fs.exists(file)) << file;
   }
+  a.batt.setThresholds(3100, 3300);
+  EXPECT_STREQ(forkA.legacyExportStatus(), "Err - settings changed; export again");
 }
 
 TEST(ForkConfig, ExportRejectsUnrepresentableRulesBeforeWriting) {
@@ -582,7 +601,7 @@ TEST(ForkConfig, ExportRejectsUnrepresentableRulesBeforeWriting) {
   rule->src_count = 1;
   rule->src[0] = 42;
   const auto before = a.fs.files;
-  EXPECT_STREQ(forkA.exportLegacy(&a.fs), "Err - src or RSSI filter has no legacy export");
+  EXPECT_STREQ(forkA.startLegacyExport(&a.fs), "Err - src or RSSI filter has no legacy export");
   EXPECT_EQ(a.fs.files, before);
 }
 
@@ -595,10 +614,43 @@ TEST(ForkConfig, FailedExportKeepsExistingLegacyFiles) {
   const auto previous = a.fs.files.at("/batt_cfg");
   a.batt.setThresholds(3100, 3300);
   a.fs.fail_open = true;
-  EXPECT_STREQ(forkA.exportLegacy(&a.fs), "Err - could not save fork config");
+  ASSERT_EQ(forkA.startLegacyExport(&a.fs), nullptr);
+  g_mock_millis += 1000;
+  forkA.loop(&a.fs);
+  EXPECT_STREQ(forkA.legacyExportStatus(), "Err - could not save fork config");
   EXPECT_EQ(a.fs.files.at("/batt_cfg"), previous);
 }
 
+TEST(ForkConfig, ExportStopsIfSettingsChangeBetweenWrites) {
+  Fixture a;
+  ForkConfig forkA(a.filter, a.batt, a.fleet, a.bot, a.clock, a.radio2, a.ham);
+  forkA.begin(&a.fs);
+  ASSERT_EQ(forkA.startLegacyExport(&a.fs), nullptr);
+  g_mock_millis += 1000;
+  forkA.loop(&a.fs);
+  g_mock_millis += 1000;
+  forkA.loop(&a.fs);
+  ASSERT_TRUE(a.fs.exists("/filter_cfg"));
+  a.batt.setThresholds(3400, 3600);
+  g_mock_millis += 1000;
+  forkA.loop(&a.fs);
+  EXPECT_STREQ(forkA.legacyExportStatus(), "Err - settings changed; export again");
+  EXPECT_FALSE(a.fs.exists("/batt_cfg"));
+}
+
+TEST(ForkConfig, FailedMirrorDoesNotReportReady) {
+  Fixture a;
+  ForkConfig forkA(a.filter, a.batt, a.fleet, a.bot, a.clock, a.radio2, a.ham);
+  forkA.begin(&a.fs);
+  ASSERT_EQ(forkA.startLegacyExport(&a.fs), nullptr);
+  g_mock_millis += 1000;
+  forkA.loop(&a.fs);
+  a.fs.fail_open = true;
+  g_mock_millis += 1000;
+  forkA.loop(&a.fs);
+  EXPECT_STREQ(forkA.legacyExportStatus(), "Err - legacy filter write failed");
+  EXPECT_TRUE(a.fs.exists("/fork_cfg"));
+}
 // A downstream-fork style feature: minimal uniform fork* surface.
 struct TinyFeature {
   uint32_t value = 0;
