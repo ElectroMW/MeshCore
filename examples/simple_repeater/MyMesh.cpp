@@ -1,5 +1,6 @@
 #include "MyMesh.h"
 #include "SysStats.h"
+#include "BootTiming.h"
 #if defined(NRF52_PLATFORM)
 #include <malloc.h>
 extern "C" {
@@ -1530,55 +1531,57 @@ static bool otaSend(void* ctx, const uint8_t* payload, size_t len) {
 
 void MyMesh::begin(FILESYSTEM *fs) {
   // Use the platform identity generator's entropy rather than the fast packet RNG.
-  const auto recovery_id = radio_new_identity();
-  memcpy(_admin_recovery_seed, recovery_id.pub_key, sizeof(_admin_recovery_seed));
-  mesh::Mesh::begin();
+  BBN_BOOT_TIME("admin recovery seed",
+    const auto recovery_id = radio_new_identity();
+    memcpy(_admin_recovery_seed, recovery_id.pub_key, sizeof(_admin_recovery_seed)));
+  BBN_BOOT_TIME("mesh::Mesh::begin", mesh::Mesh::begin());
   _fs = fs;
   // load persisted prefs
-  _cli.loadPrefs(_fs);
-  radio2.begin(_fs);
+  BBN_BOOT_TIME("cli.loadPrefs", _cli.loadPrefs(_fs));
+  BBN_BOOT_TIME("radio2.begin", radio2.begin(_fs));
 #ifdef WITH_MQTT_OBSERVER
-  mqttObserver.begin(_fs, &self_id, _prefs.node_name, board.getManufacturerName(),
-                     FIRMWARE_VERSION, _prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
+  BBN_BOOT_TIME("mqttObserver.begin",
+    mqttObserver.begin(_fs, &self_id, _prefs.node_name, board.getManufacturerName(),
+                       FIRMWARE_VERSION, _prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr));
   mqttObserver.setStatusStatsFn(mqttStatusStats, this);
 #endif
-  acl.load(_fs, self_id);
-  filter.begin(fs);
+  BBN_BOOT_TIME("acl.load", acl.load(_fs, self_id));
+  BBN_BOOT_TIME("filter.begin", filter.begin(fs));
   filter.setStorageProbe([](void* ctx, const char* file, uint32_t bytes) {
     return fsStagedSaveFits((FILESYSTEM*)ctx, file, bytes, strcmp(file, SPAM_NAMES_FILE) == 0);
   }, fs);
 #if WITH_NOC_RECEIVER
-  _nocFilters.begin();
+  BBN_BOOT_TIME("nocFilters.begin", _nocFilters.begin());
   _noc.addHandler(_nocFilters);
-  _noc.begin(fs, self_id.pub_key);
+  BBN_BOOT_TIME("noc.begin", _noc.begin(fs, self_id.pub_key));
   filter.setNocChannelHashEnabled(_noc.channelHashEnabled());
 #endif
-  modelBegin(fs);
-  ham.load(_fs);
-  battGate.begin(fs);
-  resetLog.begin(fs, resetGuardCause());
-  ota.begin(fs, &battGate, &board, FIRMWARE_VERSION, getRNG());
+  BBN_BOOT_TIME("modelBegin", modelBegin(fs));
+  BBN_BOOT_TIME("ham.load", ham.load(_fs));
+  BBN_BOOT_TIME("battGate.begin", battGate.begin(fs));
+  BBN_BOOT_TIME("resetLog.begin", resetLog.begin(fs, resetGuardCause()));
+  BBN_BOOT_TIME("ota.begin", ota.begin(fs, &battGate, &board, FIRMWARE_VERSION, getRNG()));
   ota.setSender(otaSend, this);
 #ifdef WITH_MQTT_OBSERVER
-  onlineOtaNet.begin(&mqttObserver);
-  onlineOta.begin(&onlineOtaNet, &ota,
+  BBN_BOOT_TIME("onlineOtaNet.begin", onlineOtaNet.begin(&mqttObserver));
  #if defined(OTA_PIO_ENV)
-                  OTA_PIO_ENV,
+  const char* otaEnv = OTA_PIO_ENV;
  #else
-                  "",
+  const char* otaEnv = "";
  #endif
-                  ota.slotSize());
+  BBN_BOOT_TIME("onlineOta.begin", onlineOta.begin(&onlineOtaNet, &ota, otaEnv, ota.slotSize()));
 #endif
   fleet.setClock(fleetClock, this);
   fleet.setJitter(fleetJitter, this);
   fleet.setNameProvider(fleetNodeName, this);
   fleet.setSender(fleetReplySend, this);
-  fleet.begin(fs);
-  bot.begin(fs, this, botSend, botJitter);
+  BBN_BOOT_TIME("fleet.begin", fleet.begin(fs));
+  BBN_BOOT_TIME("bot.begin", bot.begin(fs, this, botSend, botJitter));
   meshClock.setClockFn(meshClockSet, this);
-  meshClock.begin(fs);
+  BBN_BOOT_TIME("meshClock.begin", meshClock.begin(fs));
   // TODO: key_store.begin();
-  region_map.load(_fs);
+  BBN_BOOT_TIME("region_map.load", region_map.load(_fs));
+  BBN_BOOT_MARK("region defaults");
 
   // establish default-scope
   {
@@ -1602,30 +1605,31 @@ void MyMesh::begin(FILESYSTEM *fs) {
 
 #if defined(WITH_BRIDGE)
   if (_prefs.bridge_enabled) {
-    bridge.begin();
+    BBN_BOOT_TIME("bridge.begin", bridge.begin());
   }
 #endif
 
-  radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
-  powerApplyRadioProfile(_prefs);
-  radio_driver.setTxPower(_prefs.tx_power_dbm);
+  BBN_BOOT_TIME("radio.setParams", radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr));
+  BBN_BOOT_TIME("radio.powerProfile", powerApplyRadioProfile(_prefs));
+  BBN_BOOT_TIME("radio.setTxPower", radio_driver.setTxPower(_prefs.tx_power_dbm));
   ham.noteRadioPower(_prefs.tx_power_dbm, radio_driver.lastTxPowerOk());
 
   radio2.setPrimary(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
-  radio2.start(_prefs.rxps.enabled, _prefs.extra_sf[0] != 0);
+  BBN_BOOT_TIME("radio2.start", radio2.start(_prefs.rxps.enabled, _prefs.extra_sf[0] != 0));
   // With radio2 off the radio layer keeps its upstream default behaviour: no
   // profile controller is installed at all.
   radio_driver.setProfileControl(radio2.isScanning() ? &radio2 : nullptr);
 
-  radio_driver.setRxBoostedGainMode(_prefs.rx_boosted_gain);
+  BBN_BOOT_TIME("radio.setRxBoostedGainMode", radio_driver.setRxBoostedGainMode(_prefs.rx_boosted_gain));
   MESH_DEBUG_PRINTLN("RX Boosted Gain Mode: %s",
                      radio_driver.getRxBoostedGainMode() ? "Enabled" : "Disabled");
 
-  board.attachDynamicPrefs(_prefs.getCustom());
+  BBN_BOOT_TIME("board.attachDynamicPrefs", board.attachDynamicPrefs(_prefs.getCustom()));
 
-  if (_prefs.out_of_hours.setFromPosition(_prefs.node_lat, _prefs.node_lon)) {
-    savePrefs();
-  }
+  BBN_BOOT_TIME("out-of-hours prefs",
+    if (_prefs.out_of_hours.setFromPosition(_prefs.node_lat, _prefs.node_lon)) {
+      savePrefs();
+    });
 
   updateAdvertTimer();
   updateFloodAdvertTimer();
@@ -1633,7 +1637,7 @@ void MyMesh::begin(FILESYSTEM *fs) {
   board.setAdcMultiplier(_prefs.adc_multiplier);
 
 #if ENV_INCLUDE_GPS == 1
-  applyGpsPrefs();
+  BBN_BOOT_TIME("applyGpsPrefs", applyGpsPrefs());
 #endif
 }
 
