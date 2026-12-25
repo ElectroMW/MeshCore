@@ -63,8 +63,17 @@ jobs:
           # BLE builds can also provide Wi-Fi with BLE available for first-time setup.
           roles = re.compile(r'[-_](?:companion_radio_(?:usb|ble)|room_server|repeater(?:_.+)?)$', re.I)
           custom_repeater = re.compile(r'[-_]repeater_(?:bridge|observer|room_hybrid)(?:_|$)', re.I)
+          # The full repeater firmware exceeds these STM32 boards' memory limits.
+          too_large = {'LilyGo_T3_STM32_repeater', 'LilyGo_T3_STM32_repeater_ina219',
+                       'nucleo_wl55jc_repeater'}
+          tag = os.environ['TAG']
+          # The NOC variants exceed the T-LoRa's min_spiffs app slot.
+          if tag.startswith(('noc-schema-01-', 'noc-schema-02-')):
+              too_large.add('LilyGo_TLora_V2_1_1_6_repeater')
+          for name in sorted(too_large.intersection(names)):
+              print(f'::notice title=Repeater memory limit::{name} omitted from {tag}')
           excluded = {'wio-e5_repeater', 'wio-e5-repeater_bridge_rs232', 'wio-e5-mini_repeater',
-                      'RAK_3x72_repeater', 'Tiny_Relay_repeater'}
+                      'RAK_3x72_repeater', 'Tiny_Relay_repeater'} | too_large
           targets = sorted({name for name in names if roles.search(name) and name not in excluded
                             and not custom_repeater.search(name) and not name.lower().endswith('_ota')})
           if not targets:
@@ -73,7 +82,7 @@ jobs:
               raise SystemExit('Unsupported firmware target name')
           shards = [{'targets': targets[index::12]} for index in range(min(len(targets), 12))]
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              print('tag=' + os.environ['TAG'], file=output)
+              print('tag=' + tag, file=output)
               print('source=' + os.environ['SOURCE'], file=output)
               print('shards=' + json.dumps(shards, separators=(',', ':')), file=output)
           PY
