@@ -1801,12 +1801,15 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char* command, char* reply
     command += 3;
   }
 
-  if (strcmp(command, "forkcfg export legacy") == 0) {
+  const bool exportLegacy = strcmp(command, "forkcfg export legacy") == 0;
+  if (exportLegacy || strcmp(command, "forkcfg export status") == 0) {
     if (!usb) {
       strcpy(reply, "Err - legacy config export requires USB");
+    } else if (exportLegacy) {
+      const char* error = fork.startLegacyExport(_fs);
+      strcpy(reply, error ? error : "OK - legacy export queued");
     } else {
-      const char* error = fork.exportLegacy(_fs);
-      strcpy(reply, error ? error : "OK - legacy config verified");
+      strcpy(reply, fork.legacyExportStatus());
     }
     return;
   }
