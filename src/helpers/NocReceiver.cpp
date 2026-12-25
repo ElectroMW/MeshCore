@@ -121,6 +121,13 @@ Result Receiver::receiveGroupData(const uint8_t* key, const uint8_t* data, size_
   return receive(key, data + 3, length, verifiedRevision);
 }
 
+Handler* Receiver::findHandler(uint8_t schema, uint8_t version) const {
+  for (size_t i = 0; i < _handlerCount; ++i) {
+    if (_handlers[i]->supports(schema, version)) return _handlers[i];
+  }
+  return nullptr;
+}
+
 Result Receiver::receive(const uint8_t* key, const uint8_t* payload, size_t size, uint32_t* verifiedRevision) {
   if (verifiedRevision) *verifiedRevision = 0;
   if (size < HeaderSize + SignatureSize + 3 || size > MaxPayloadSize) return Result::Invalid;
@@ -145,13 +152,7 @@ Result Receiver::receive(const uint8_t* key, const uint8_t* payload, size_t size
     if (!readBlock(part._blocks, part._size, offset, block)) return Result::Invalid;
     matched |= matches(block);
   }
-  Handler* handler = nullptr;
-  for (size_t i = 0; i < _handlerCount; ++i) {
-    if (_handlers[i]->supports(part.schema, part.version)) {
-      handler = _handlers[i];
-      break;
-    }
-  }
+  Handler* handler = findHandler(part.schema, part.version);
   if (!verifiedRevision && !handler) return Result::Unsupported;
   if (!verifiedRevision && !matched) return Result::NoTarget;
 

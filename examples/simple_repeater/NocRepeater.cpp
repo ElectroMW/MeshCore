@@ -164,7 +164,8 @@ bool NocRepeater::save(Config& config) {
   return true;
 }
 
-bool NocRepeater::handleCommand(const char* command, char* reply, const ClientInfo* client, Stream* usb) {
+bool NocRepeater::handleCommand(const char* command, char* reply, const ClientInfo* client, Stream* usb,
+                                 bool spamFeedEnabled) {
   if (strncmp(command, "noc", 3) != 0 || (command[3] != 0 && command[3] != ' ')) return false;
   if (!usb && (!client || !client->isAdmin())) {
     strcpy(reply, "Err - NOC requires admin login or USB");
@@ -189,6 +190,16 @@ bool NocRepeater::handleCommand(const char* command, char* reply, const ClientIn
     snprintf(reply, CLI_REPLY_MAX, "NOC channel %s; keys %u; groups %u; chanhash %s; schemas %u",
              _config.channel, (unsigned)_config.publishers, (unsigned)_config.groups,
              channelHashEnabled() ? "on" : "off", (unsigned)_receiver.handlerCount());
+    return true;
+  }
+
+  if (strcmp(sub, "caps") == 0) {
+    const bool schema01 = _receiver.supportsSchema(0x01, 0x01);
+    const bool schema02 = _receiver.supportsSchema(0x02, 0x01);
+    const char* schemas = schema01 ? (schema02 ? "01,02" : "01") : (schema02 ? "02" : "none");
+    const char* spam = schema02 ? (spamFeedEnabled ? "on" : "off") : "unsupported";
+    snprintf(reply, CLI_REPLY_MAX, "NOC schemas=%s chanhash=%s spamfeed=%s",
+             schemas, channelHashEnabled() ? "on" : "off", spam);
     return true;
   }
 
