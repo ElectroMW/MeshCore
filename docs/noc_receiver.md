@@ -10,6 +10,7 @@ the receiver.
 | Command | Effect |
 | --- | --- |
 | `noc` | Show the channel, key and group counts, channel-tag opt-in and schema handler count. USB also lists the keys and groups |
+| `noc caps` | Report the supported filter schema IDs and current channel-tag and spam-feed opt-ins |
 | `noc keys [n]` | Read one full public key with its index and total |
 | `noc groups [n]` | Read one full group name with its index and total |
 | `noc trust <public-key>` | Enroll a publisher by full 64-digit hexadecimal public key |
@@ -18,6 +19,12 @@ the receiver.
 | `noc channel #name` | Override the public hashtag channel |
 | `noc chanhash on` / `noc chanhash off` | Allow feed rules that match a Group Data or group-text channel tag |
 | `noc reset` | Clear all publisher and group enrollment, restore `#noc` and turn off channel-tag opt-in |
+
+`noc caps` returns one line, for example `NOC schemas=01 chanhash=off spamfeed=unsupported`.
+Schema IDs are two-digit hexadecimal values separated by commas, or `none`
+when no filter schema handler is registered. `chanhash` is `on` or `off`.
+`spamfeed` is `on`, `off`, or `unsupported` on builds without schema `02`.
+Use `noc keys [n]` to check whether a particular publisher is enrolled.
 
 Pages are numbered from 1. Omit the page to read the first entry. Each page
 fits in one LoRa reply, including a full 64-digit key or 63-byte group name.
