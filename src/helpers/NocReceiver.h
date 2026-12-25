@@ -85,6 +85,7 @@ class Receiver {
 
   size_t publisherIndex(const uint8_t* key) const;
   bool matches(const TargetBlock& block) const;
+  Handler* findHandler(uint8_t schema, uint8_t version) const;
 
 public:
   explicit Receiver(VerifySignature verify, SaveRevision saveRevision = nullptr, void* saveContext = nullptr)
@@ -101,6 +102,7 @@ public:
   size_t groupCount() const { return _groupCount; }
   const char* groupName(size_t index) const { return _groups[index]; }
   size_t handlerCount() const { return _handlerCount; }
+  bool supportsSchema(uint8_t schema, uint8_t version) const { return findHandler(schema, version) != nullptr; }
 
   // A caller that needs to authenticate transit may provide verifiedRevision.
   // Verification then also runs for valid packets outside the local target/schema.

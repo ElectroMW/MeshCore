@@ -43,7 +43,8 @@ class NocRepeater {
 
 public:
   void begin(FILESYSTEM* fs, const uint8_t* localKey);
-  bool handleCommand(const char* command, char* reply, const ClientInfo* client, Stream* usb = nullptr);
+  bool handleCommand(const char* command, char* reply, const ClientInfo* client, Stream* usb = nullptr,
+                     bool spamFeedEnabled = false);
   int appendChannels(const uint8_t* hash, mesh::GroupChannel* channels, int limit, int count) const;
   uint32_t onGroupData(const mesh::GroupChannel& channel, const uint8_t* data, size_t len);
   bool channelHashEnabled() const { return _config.channelHash != 0; }

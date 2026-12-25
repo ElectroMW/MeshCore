@@ -2256,7 +2256,7 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char* command, char* reply
   }
 
 #if WITH_NOC_RECEIVER
-  if (_noc.handleCommand(command, reply, client, usb)) {
+  if (_noc.handleCommand(command, reply, client, usb, filter.spamFeedEnabled())) {
     filter.setNocChannelHashEnabled(_noc.channelHashEnabled());
     return;
   }
