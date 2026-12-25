@@ -159,7 +159,9 @@ jobs:
             rm -rf ".pio/build/$target"
           done < <(jq -r '.[]' <<< "$TARGETS")
           if compgen -G 'release-images/*' > /dev/null; then
-            (cd release-images && sha256sum -- *) > "release-images/checksums-$SHARD.txt"
+            checksum_file="checksums-$SHARD.txt"
+            (cd release-images && sha256sum -- *) > "$checksum_file"
+            mv -- "$checksum_file" release-images/
           fi
           exit "$failed"
       - uses: actions/upload-artifact@v7
@@ -193,7 +195,10 @@ jobs:
           shopt -s nullglob
           cd release-images
           checksums=(checksums-*.txt)
-          (( ${#checksums[@]} > 0 ))
+          if (( ${#checksums[@]} == 0 )); then
+            echo '::error::No build shard produced a checksum manifest.'
+            exit 1
+          fi
           LC_ALL=C sort -k2 "${checksums[@]}" > SHA256SUMS.txt
           sha256sum --strict --check SHA256SUMS.txt
           rm -- "${checksums[@]}"
