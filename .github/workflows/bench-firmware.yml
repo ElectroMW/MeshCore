@@ -1,0 +1,168 @@
+name: Bench Firmware
+
+# Build flashable bench firmware for any ref, without a release, tag or local build.
+# Start it from the Actions tab (Run workflow) or:
+#   gh workflow run bench-firmware.yml -R ElectroMW/MeshCore -f ref=<branch-or-sha> -f targets="heltec_v4_repeater RAK_4631_repeater"
+# The workflow file comes from main; the build files (platformio.ini, setup action,
+# scripts) come from the ref being built.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit (SHA of 7 to 40 hex digits) to build
+        required: true
+        default: bbn-brew
+        type: string
+      targets:
+        description: PlatformIO environments to build, separated by spaces or commas
+        required: true
+        default: heltec_v4_repeater RAK_4631_repeater
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Validate inputs
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Validate and build matrix
+        id: matrix
+        env:
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_TARGETS: ${{ inputs.targets }}
+        run: |
+          set -euo pipefail
+          ref="$INPUT_REF"
+          targets="$INPUT_TARGETS"
+          # Strict allow-lists: no quotes, spaces, $, `, ;, | or & can get through.
+          if [[ ! "$ref" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ || "$ref" == *..* || "$ref" == */ || "$ref" == *.lock ]]; then
+            echo "::error::ref must be 1-200 characters of A-Z a-z 0-9 . _ / -, start with a letter or digit, and contain no '..'"
+            exit 1
+          fi
+          targets="${targets//,/ }"
+          read -r -a list <<< "$targets"
+          if (( ${#list[@]} < 1 || ${#list[@]} > 8 )); then
+            echo "::error::give between 1 and 8 targets"
+            exit 1
+          fi
+          for t in "${list[@]}"; do
+            if [[ ! "$t" =~ ^[A-Za-z0-9_]{1,80}$ ]]; then
+              echo "::error::target names may only contain A-Z a-z 0-9 and _"
+              exit 1
+            fi
+          done
+          matrix=$(printf '%s\n' "${list[@]}" | sort -u | jq -R --arg ref "$ref" '{ref: $ref, target: .}' | jq -sc '{include: .}')
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "Building ref '$ref' for: ${list[*]}" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: ${{ matrix.target }}
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Switch to the requested ref
+        id: ref
+        env:
+          REQ_REF: ${{ matrix.ref }}
+        run: |
+          set -euo pipefail
+          commit=""
+          for candidate in "refs/remotes/origin/${REQ_REF}" "refs/tags/${REQ_REF}" "${REQ_REF}"; do
+            if commit=$(git rev-parse --verify --quiet --end-of-options "${candidate}^{commit}"); then
+              break
+            fi
+            commit=""
+          done
+          if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::could not find ref '${REQ_REF}' in this repository"
+            exit 1
+          fi
+          git checkout --detach "$commit"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "short=${commit:0:12}" >> "$GITHUB_OUTPUT"
+          echo "Building ${REQ_REF} at ${commit}" >> "$GITHUB_STEP_SUMMARY"
+
+      # Resolved from the checked-out ref, so each branch uses its own build setup.
+      - name: Setup Build Environment
+        uses: ./.github/actions/setup-build-environment
+
+      - name: Build
+        env:
+          PIO_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          nice pio run -e "$PIO_TARGET" -j 2 2>&1 | tee firmware-build.log
+          # ESP32 builds produce partitions.bin; those also get the merged image.
+          if [[ -f ".pio/build/$PIO_TARGET/partitions.bin" ]]; then
+            nice pio run -e "$PIO_TARGET" -t mergebin 2>&1 | tee -a firmware-build.log
+          fi
+
+      - name: Package
+        env:
+          PIO_TARGET: ${{ matrix.target }}
+          COMMIT: ${{ steps.ref.outputs.commit }}
+          SHORT: ${{ steps.ref.outputs.short }}
+          REQ_REF: ${{ matrix.ref }}
+        run: |
+          set -euo pipefail
+          build=".pio/build/$PIO_TARGET"
+          out="bench-out"
+          mkdir -p "$out"
+          prefix="$PIO_TARGET-$SHORT"
+          # nRF52: the DFU zip comes from the build; make the uf2 the same way build.sh does.
+          if [[ -f "$build/firmware.hex" && -f "$build/firmware.zip" && ! -f "$build/firmware.uf2" ]]; then
+            python3 bin/uf2conv/uf2conv.py "$build/firmware.hex" -c -o "$build/firmware.uf2" -f 0xADA52840
+          fi
+          copy() { # source-name  dest-suffix
+            if [[ -f "$build/$1" ]]; then cp "$build/$1" "$out/$prefix$2"; fi
+          }
+          copy firmware.bin .bin
+          copy firmware-merged.bin -merged.bin
+          copy partitions.bin -partitions.bin
+          copy bootloader.bin -bootloader.bin
+          copy firmware.zip .zip
+          copy firmware.uf2 .uf2
+          copy firmware.hex .hex
+          if [[ -z "$(ls -A "$out")" ]]; then
+            echo "::error::build produced no firmware files"
+            exit 1
+          fi
+          cp firmware-build.log "$out/$prefix-build.log"
+          {
+            echo "target=$PIO_TARGET"
+            echo "requested_ref=$REQ_REF"
+            echo "commit=$COMMIT"
+            echo "workflow_run=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "built_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } > "$out/$prefix-COMMIT.txt"
+          (cd "$out" && shopt -s nullglob && sha256sum -- *.bin *.zip *.uf2 *.hex > "$prefix-SHA256SUMS.txt")
+          cat "$out/$prefix-SHA256SUMS.txt"
+          ls -l "$out"
+          {
+            echo "### $PIO_TARGET @ ${SHORT}"
+            echo '```'
+            cat "$out/$prefix-SHA256SUMS.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v7
+        with:
+          name: bench-${{ matrix.target }}-${{ steps.ref.outputs.short }}
+          path: bench-out/
+          retention-days: 14
+          if-no-files-found: error
