@@ -287,6 +287,7 @@ public:
   static bool namesHeaderValid(const uint8_t hdr[SPAM_NAMES_HDR]);
   // After namesBuffer() was filled: adopt it, or forget it if the header is bad.
   bool namesRestored(uint32_t now_s, const uint8_t hdr[SPAM_NAMES_HDR]);
+  bool isUnfamiliarName(const char* sender, uint32_t now_s);
   bool isWarming() const { return warming; }
   bool namesLoaded() const { return st && st->names_loaded; }
   uint32_t warmRemaining(uint32_t now_s) const {

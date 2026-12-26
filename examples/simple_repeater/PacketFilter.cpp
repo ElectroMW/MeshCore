@@ -200,6 +200,7 @@ bool FilterRules::overlayCanMatch(int index, const mesh::Packet* packet, uint16_
 bool FilterRules::decideOrderedMatch(FilterRule* rule, PacketHashCache& hash, uint64_t now, uint32_t air_ms,
                                      int overlayIndex, uint16_t& exempt, uint8_t& action) {
   if (!decideMatch(rule, hash, now, air_ms, action)) return false;
+  if (overlayIndex >= 0 && action == FILTER_ACT_DROP) rule_overlay->recordDrop(overlayIndex, now);
   if (overlayIndex < 0 || action != FILTER_ACT_FORWARD) return true;
   // A feed forward exempts only this publisher. Keep owner policy in force.
   exempt |= rule_overlay->publisherBit(overlayIndex);
@@ -728,7 +729,8 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
     const bool local = i < num_rules;
     FilterRule* r = local ? &rules[i] : rule_overlay->ruleAt(i - num_rules);
     if (!r || !r->enabled || ruleIsDeferred(r) ||
-        (!local && !overlayCanMatch(i - num_rules, pkt, exempt))) continue;   // deferred rules decide on decrypted content
+        (!local && (rule_overlay->contentOnly(i - num_rules) ||
+                    !overlayCanMatch(i - num_rules, pkt, exempt)))) continue;   // deferred rules decide on decrypted content
     if (!ruleMatchesPacket(r, pkt, payload_type, region)) continue;
     if (!local && pkt == verified_advert_packet &&
         rule_overlay->admitsAdvert(i - num_rules, pkt->payload, now)) continue;
@@ -886,8 +888,14 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
     uint8_t cp = contentPredicates(r);
     if ((cp & FILTER_CONTENT_CHAN) &&
         !(local ? channelMatchesStore(r, channel) : rule_overlay->matchesChannel(i - num_rules, channel))) continue;
-    if ((cp & FILTER_CONTENT_SENDER) && (!parsed || !has_sender || !senderMatches(r, sender))) continue;
-    if ((cp & FILTER_CONTENT_TEXT) && (!parsed || !has_text || !regexMatches(r->text, text))) continue;
+    const int overlay = i - num_rules;
+    if ((cp & FILTER_CONTENT_SENDER) && (local || !rule_overlay->customSender(overlay)) && (!parsed || !has_sender || !senderMatches(r, sender))) continue;
+    if ((cp & FILTER_CONTENT_TEXT) && (local || !rule_overlay->customText(overlay)) && (!parsed || !has_text || !regexMatches(r->text, text))) continue;
+    if (!local && rule_overlay->contentOnly(overlay)) {
+      if (!rule_overlay->matchesContent(overlay, has_sender ? sender : nullptr,
+                                        has_text ? text : nullptr, now)) continue;
+      if (rule_overlay->shadowMatch(overlay)) continue;
+    }
     if (decideOrderedMatch(r, pkt_hash, now, est_air_ms, i - num_rules, exempt, verdict)) {
       rule_decided = true;
       break;
