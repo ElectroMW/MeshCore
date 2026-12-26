@@ -1,0 +1,83 @@
+# ESP32 flash layout: moving from stock MeshCore
+
+**Read this before moving one of the boards below from stock MeshCore.** 30
+ESP32 repeater targets use a different flash layout from stock, to make room
+for bigger firmware. Stock gives them `default.csv`: 1,310,720 bytes for the
+firmware, and saved settings at `0x290000`.
+
+| Boards | Layout | Room for firmware | Saved settings |
+|---|---|---|---|
+| 4 MB (22 targets) | `min_spiffs.csv` | 1920 KiB | 128 KiB at `0x3D0000` |
+| 16 MB (8 targets) | `default_16MB.csv` | 6400 KiB | 3456 KiB at `0xC90000` |
+
+A board that already has this layout needs nothing special. Updates work the
+normal way, with `start ota` and the Wi-Fi page.
+
+A board coming from stock is different:
+
+- **The Wi-Fi page can't change the layout.** It replaces only the firmware, so
+  the first move has to be made over USB.
+- **Identity and settings don't carry over.** The new firmware looks for them
+  in the new place. Back them up first, or the repeater comes back as a new
+  node.
+
+## Moving a board from stock
+
+1. Over the USB console, run `get prv.key` and keep the key somewhere safe and
+   private. Anyone who has it can pose as your repeater. Note your settings,
+   admin list and regions too.
+2. Erase the board fully, then flash the **merged** image over USB. An
+   app-only image isn't enough.
+3. Put the key back with `set prv.key <hex>`, restart, and enter your settings
+   again.
+4. Check that the repeater has its old identity before you put it back in
+   service.
+
+## Boards affected
+
+4 MB boards (`min_spiffs.csv`):
+
+```text
+Ebyte_EoRa-S3_Repeater
+Generic_E22_sx1262_repeater
+Generic_E22_sx1262_repeater_bridge_espnow
+Generic_E22_sx1268_repeater
+Generic_E22_sx1268_repeater_bridge_espnow
+LilyGo_T3S3_sx1262_repeater
+LilyGo_T3S3_sx1262_repeater_bridge_espnow
+LilyGo_T3S3_sx1276_repeater
+LilyGo_T3S3_sx1276_repeater_bridge_espnow
+nibble_screen_connect_repeater_
+nibble_screen_connect_repeater_bridge_espnow_
+nibble_zero_connect_repeater_
+nibble_zero_connect_repeater_bridge_espnow_
+Tenstar_C3_sx1262_repeater
+Tenstar_C3_sx1262_repeater_bridge_espnow
+Tenstar_C3_sx1268_repeater
+Tenstar_C3_sx1268_repeater_bridge_espnow
+ThinkNode_M2_Repeater
+ThinkNode_M2_Repeater_bridge_espnow
+ThinkNode_M5_Repeater
+ThinkNode_M5_Repeater_bridge_espnow
+Xiao_C3_repeater
+```
+
+16 MB boards (`default_16MB.csv`):
+
+```text
+LilyGo_TBeam_1W_repeater
+LilyGo_TBeam_1W_repeater_bridge_espnow
+Station_G2_repeater
+Station_G2_repeater_bridge_espnow
+Station_G2_logging_repeater
+Station_G2_logging_repeater_bridge_espnow
+Station_G3_ESP32_repeater
+Station_G3_ESP32_logging_repeater
+```
+
+Companion, room server and other firmware for the same boards uses the same
+layout, so the same applies. No other boards change.
+
+On the 4 MB boards the settings area is smaller than stock's, but normal
+settings take only about 10 KiB. A debug build that logs packets to flash fills
+it sooner.
