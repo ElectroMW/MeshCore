@@ -69,6 +69,7 @@
 #include <helpers/BaseChatMesh.h>
 #include <helpers/TransportKeyStore.h>
 #include <helpers/MeshEventListener.h>
+#include "ChannelSpam.h"
 
 /* -------------------------------------------------------------------------------------- */
 
@@ -237,6 +238,20 @@ private:
   uint8_t *sign_data;
   uint32_t sign_data_len;
   unsigned long dirty_contacts_expiry;
+
+  // Channel spam filter (ChannelSpam.h). Commands only change RAM and mark work
+  // here; spamService() does the file writes from loop().
+  ChannelSpam spam;
+  bool spam_cfg_dirty = false;
+  bool spam_off_pending = false;   // `spam off`: save the memory first, then free it
+  uint32_t spam_save_at_s = 0, spam_save_mark = 0, spam_cfg_retry_s = 0;
+  FILESYSTEM* spamFs() const;
+  void spamBegin();
+  void spamRestore();
+  bool spamSaveMemory();
+  void spamService();
+  void spamCLI(const char* sub, char* reply);
+  bool spamScored(const mesh::GroupChannel& channel, uint8_t channel_idx) const;
 
   TransportKey send_scope;
 

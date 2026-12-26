@@ -544,6 +544,18 @@ void MyMesh::onSignedMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uin
 
 void MyMesh::onChannelMessageRecv(const mesh::GroupChannel &channel, mesh::Packet *pkt, uint32_t timestamp,
                                   const char *text) {
+  uint8_t channel_idx = findChannelIdx(channel);
+  // Spam filter: Public and #hashtag messages only, scored before they are
+  // queued. Hidden ones never reach the app; marked ones carry SPAM_TAG.
+  char tagged[MAX_FRAME_SIZE + 1];
+  if (spam.getMode() != CSPAM_OFF && spamScored(channel, channel_idx)) {
+    const uint8_t hops = pkt->getPathHashCount();
+    const uint8_t first_hop = (pkt->isRouteFlood() && hops > 0) ? pkt->path[0] : 0;
+    const uint8_t v = spam.check(millis(), first_hop, pkt->payload[0], hops, (uint16_t)pkt->payload_len, channel_idx, text);
+    if (v == CSPAM_HELD) return;
+    if (v == CSPAM_TAG && ChannelSpam::tagBody(text, tagged, sizeof(tagged))) text = tagged;
+  }
+
   int i = 0;
   if (app_target_ver >= 3) {
     out_frame[i++] = RESP_CODE_CHANNEL_MSG_RECV_V3;
@@ -554,7 +566,6 @@ void MyMesh::onChannelMessageRecv(const mesh::GroupChannel &channel, mesh::Packe
     out_frame[i++] = RESP_CODE_CHANNEL_MSG_RECV;
   }
 
-  uint8_t channel_idx = findChannelIdx(channel);
   out_frame[i++] = channel_idx;
   uint8_t path_len = out_frame[i++] = pkt->isRouteFlood() ? pkt->path_len : 0xFF;
 
@@ -990,6 +1001,7 @@ void MyMesh::begin() {
   bootstrapRTCfromContacts();
   addChannel("Public", PUBLIC_GROUP_PSK); // pre-configure public channel
   _store->loadChannels(this);
+  spamBegin();
 
   radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
   radio_driver.setTxPower(_prefs.tx_power_dbm);
@@ -2093,6 +2105,13 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
     return true;
   }
 
+  if (memcmp(command, "spam", 4) == 0 && (command[4] == ' ' || command[4] == 0)) {
+    const char* sub = command + 4;
+    while (*sub == ' ') sub++;
+    spamCLI(sub, reply);
+    return true;
+  }
+
   if (strcmp(command, "reboot") == 0) {
     board.reboot(); // doesn't return
     return true;
@@ -2609,6 +2628,56 @@ void MyMesh::loop() {
   if (dirty_contacts_expiry && millisHasNowPassed(dirty_contacts_expiry)) {
     saveContacts();
     dirty_contacts_expiry = 0;
+  }
+
+  spamService();   // spam filter settings and memory: written here, never in a command
+}
+
+// Public (its well-known key) and #hashtag channels: what the spam model was
+// trained on. Private channels are their members' own and are never scored.
+bool MyMesh::spamScored(const mesh::GroupChannel& channel, uint8_t channel_idx) const {
+  static uint8_t pub[16];
+  static bool pub_ready = false;
+  if (!pub_ready) {
+    mesh::Utils::fromHex(pub, sizeof(pub), "8b3387e9c5cdea6ac9e5edbaa115cd72");   // MeshCore Public
+    pub_ready = true;
+  }
+  if (memcmp(channel.secret, pub, sizeof(pub)) == 0) return true;
+  ChannelDetails d;
+  return const_cast<MyMesh*>(this)->getChannel(channel_idx, d) && d.name[0] == '#';
+}
+
+#define SPAM_USAGE "Err - usage: spam [off|mark|hide|last [N]|threshold N|reset]"
+void MyMesh::spamCLI(const char* sub, char* reply) {
+  // RAM only: a command can arrive deep in the receive path, so spamService()
+  // does any file write from loop().
+  if (*sub == 0) {
+    spam.formatStatus(reply, 160, millis());
+  } else if (strcmp(sub, "off") == 0) {
+    if (spam.getMode() != CSPAM_OFF) spam_off_pending = true;   // loop() saves what it learned, then frees it
+    spam_cfg_dirty = true;
+    strcpy(reply, "OK - spam off");
+  } else if (strcmp(sub, "mark") == 0 || strcmp(sub, "hide") == 0) {
+    spam_off_pending = false;
+    spam.setMode(sub[0] == 'm' ? CSPAM_MARK : CSPAM_HIDE);
+    spam_cfg_dirty = true;
+    snprintf(reply, 160, "OK - spam %s", sub);
+  } else if (strcmp(sub, "last") == 0 || memcmp(sub, "last ", 5) == 0) {
+    spam.formatLast(reply, 160, millis(), sub[4] ? atoi(sub + 5) : 0);
+  } else if (memcmp(sub, "threshold ", 10) == 0) {
+    const int t = atoi(sub + 10);
+    if (t < 1 || t > 100) {
+      strcpy(reply, "Err - threshold is 1..100");
+    } else {
+      spam.setThreshold((uint8_t)t);
+      spam_cfg_dirty = true;
+      snprintf(reply, 160, "OK - spam threshold %d", t);
+    }
+  } else if (strcmp(sub, "reset") == 0) {
+    spam.resetCounters();
+    strcpy(reply, "OK - spam counters and hidden list cleared");
+  } else {
+    strcpy(reply, SPAM_USAGE);
   }
 }
 

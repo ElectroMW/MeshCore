@@ -11,6 +11,7 @@ Since version 1.18 meshcore companion radio firmware has a CLI interface, which 
   - [BLE](#ble)
   - [Wifi](#wifi)
   - [UI](#ui)
+  - [Spam filter](#spam-filter)
 
 ## Operational
 
@@ -618,3 +619,57 @@ Only has an effect when `ui.auto_off_blank` is enabled. If the message preview s
 
 **Note:**
 Forcing full refresh helps revives the screen when some tearing appears (under certain environmental conditions). If you see some tearing appearing, you can force full refresh on your screen manually by double clicking the backlight button. If tearing reappears often, use this setting to force full refresh every `value` partial refreshes.
+
+---
+
+### Spam filter
+
+The repeaters' spam model can also run on a companion, so you can choose not to see channel spam. It scores Public and #hashtag channel messages as they arrive, judging how a message is sent (rotating names, bursts through one repeater, a line pushed by many new names), never what it says. Private channels and direct messages are never scored.
+
+It is off by default. The first time it is switched on it spends an hour learning the regular names before it marks or hides anything. What it has learned is saved, so a reboot does not start that hour again.
+
+---
+
+#### View the spam filter's state
+**Usage:**
+- `spam`
+
+Shows the mode, the threshold, how many messages were scored, flagged and marked or hidden, and whether it is still warming up.
+
+---
+
+#### Choose what happens to spam
+**Usage:**
+- `spam off`
+- `spam mark`
+- `spam hide`
+
+**Modes:**
+- `off`: nothing is scored (default)
+- `mark`: spam is still delivered, with `[spam] ` in front of its text
+- `hide`: spam is held back and never reaches the app
+
+**Note:** `mark` is a good way to try it first and see what it would catch.
+
+---
+
+#### List hidden messages
+**Usage:**
+- `spam last`
+- `spam last <N>`
+
+Shows the most recently hidden messages, newest first, with their age, channel number, sender and the start of the text. When they do not all fit, the reply ends with `next=N`: run `spam last N` for the rest. The last 16 are kept until the next reboot.
+
+---
+
+#### Change how sure it must be
+**Usage:**
+- `spam threshold <1-100>`
+
+**Default:** 90. A lower threshold catches more spam and risks catching more real messages.
+
+---
+
+#### Clear the counters and the hidden list
+**Usage:**
+- `spam reset`
