@@ -592,6 +592,10 @@ bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
   const bool fleet_pkt = !fleet.checkForward(packet);
   if (!fleet_pkt && !battGate.checkForward()) return false;   // battery gate: repeating suspended (low battery)
   filter.setFlowNoHold(fleet_pkt);   // nor does the flow guard hold a verified fleet packet
+  if (!fleet_pkt && packet->isRouteFlood() && req.getMode() != REQ_MODE_OFF && reqCheck(packet)) return false;   // request abuse / budget
+  if (!fleet_pkt && packet->isRouteFlood() && qos.getMode() != QOS_MODE_OFF
+      && qos.forwardDrop(millis(), qosClassOf(packet->getPayloadType()), packet->getPathHashCount(),
+                         _radio->getEstAirtimeFor(packet->getRawLength()))) return false;   // QoS level 2 (active only)
   // est_air_ms only feeds the filter's airtime telemetry, so it is computed
   // only when the filter is enabled; with `filter off` nothing about the
   // receive path is spent on it (the value would never be read).
@@ -710,6 +714,15 @@ void MyMesh::logRx(mesh::Packet *pkt, int len, float score) {
   mqttObserver.capture(pkt, score);
 #endif
   fleet.onHeardPacket(pkt);   // ack repeat confirmation (pre-dedup receive hook)
+  if (qos.getMode() != QOS_MODE_OFF) {   // every decoded copy, duplicates included
+    uint8_t h[MAX_HASH_SIZE];
+    pkt->calculatePacketHash(h);
+    uint32_t key;
+    memcpy(&key, h, sizeof(key));
+    const uint8_t n = pkt->getPathHashCount();
+    const uint8_t last_hop = n > 0 ? pkt->path[(n - 1) * pkt->getPathHashSize()] : 0;
+    qos.onRx(millis(), key, pkt->isRouteFlood(), n, last_hop, pkt->getSNR(), _radio->getEstAirtimeFor(len));
+  }
 
 #ifdef WITH_BRIDGE
   if (_prefs.bridge_pkt_src == 1) {
@@ -741,6 +754,7 @@ void MyMesh::logTx(mesh::Packet *pkt, int len) {
   // a fallback send (paused/inactive) goes out on primary whatever the packet
   // asked for.
   if (radio2.isScanning()) radio2.noteTx(radio2.currentProfile());
+  qos.onTx(millis(), _radio->getEstAirtimeFor(len));
 #ifdef WITH_MQTT_OBSERVER
   mqttObserver.captureTx(pkt);
 #endif
@@ -770,6 +784,10 @@ void MyMesh::logTx(mesh::Packet *pkt, int len) {
 }
 
 void MyMesh::logTxFail(mesh::Packet *pkt, int len) {
+  if (qos_cancelled) {   // the QoS policy cancelled this relay: not a radio failure
+    qos_cancelled = false;
+    return;
+  }
   ota.onTxResult(pkt, false);
   if (_logging) {
     File f = openAppend(PACKET_LOG_FILE);
@@ -789,6 +807,12 @@ int MyMesh::calcRxDelay(float score, uint32_t air_time) const {
 
 uint32_t MyMesh::getRetransmitDelay(const mesh::Packet *packet) {
   uint32_t t = (_radio->getEstAirtimeFor(packet->getPathByteLen() + packet->payload_len + 2) * _prefs.tx_delay_factor);
+  // QoS level 1: requests, flood adverts and far floods wait longer (active only).
+  // A flood relay of someone else's packet carries our hash last in its path.
+  const uint8_t n = packet->getPathHashCount(), sz = packet->getPathHashSize();
+  if (qos.getMode() != QOS_MODE_OFF && packet->isRouteFlood() && n >= 1 && self_id.isHashMatch(&packet->path[(n - 1) * sz], sz)) {
+    t *= qos.delayMult(millis(), qosClassOf(packet->getPayloadType()), n - 1);
+  }
   return getRNG()->nextInt(0, 5*t + 1);
 }
 uint32_t MyMesh::getDirectRetransmitDelay(const mesh::Packet *packet) {
@@ -1456,6 +1480,7 @@ void MyMesh::begin(FILESYSTEM *fs) {
 #endif
   acl.load(_fs, self_id);
   filter.begin(fs);
+  loadQosCfg(fs);
   filter.setStorageProbe([](void* ctx, const char* file, uint32_t bytes) {
     return fsStagedSaveFits((FILESYSTEM*)ctx, file, bytes, strcmp(file, SPAM_NAMES_FILE) == 0);
   }, fs);
@@ -1724,8 +1749,8 @@ bool MyMesh::modelVerify(const uint8_t* sig, const uint8_t* pub, const uint8_t* 
 }
 
 float MyMesh::modelBusy(void* ctx) {
-  (void)ctx;
-  return 0.0f;   // no channel-busy measure in this build: treat as quiet (chunks stay rate-limited)
+  MyMesh* m = (MyMesh*)ctx;
+  return m->qos.getMode() != QOS_MODE_OFF ? m->qos.busy(millis()) : 0.0f;   // QoS off: busy unknown, treat as quiet
 }
 
 uint32_t MyMesh::modelRand(void* ctx, uint32_t lo, uint32_t hi) {
@@ -1748,6 +1773,7 @@ void MyMesh::modelBegin(FILESYSTEM* fs) {
 
 // Deferred model and settings work, from loop(): never inside a command or receive handler.
 void MyMesh::modelService() {
+  if (qos_cfg_save.due()) { if (saveQosCfg()) qos_cfg_save.clear(); else qos_cfg_save.retryLater(); }
   if (model_commit_pending) {
     model_commit_pending = false;
     const uint8_t r = msync.offer(model_local, model_local_len, filter.uptimeSeconds());
@@ -1879,9 +1905,133 @@ void MyMesh::modelCLI(const char* sub, char* reply) {
   }
 }
 
+QosClass MyMesh::qosClassOf(uint8_t payload_type) {
+  return payload_type == PAYLOAD_TYPE_ADVERT ? QOS_CLASS_ADVERT
+       : (payload_type == PAYLOAD_TYPE_REQ || payload_type == PAYLOAD_TYPE_ANON_REQ) ? QOS_CLASS_REQUEST : QOS_CLASS_HUMAN;
+}
+
 bool MyMesh::onBeforeTransmit(mesh::Packet* pkt) {
+  // QoS: a flood relay of someone else's packet carries our hash last in its path.
+  const uint8_t n = pkt->getPathHashCount(), sz = pkt->getPathHashSize();
+  if (qos.getMode() != QOS_MODE_OFF && pkt->isRouteFlood() && n >= 1 && self_id.isHashMatch(&pkt->path[(n - 1) * sz], sz)) {
+    uint8_t h[MAX_HASH_SIZE];
+    pkt->calculatePacketHash(h);
+    uint32_t key;
+    memcpy(&key, h, sizeof(key));
+    if (qos.onRelay(millis(), key, n - 1, qosClassOf(pkt->getPayloadType()), pkt->payload_len + n,
+                    _radio->getEstAirtimeFor(pkt->getRawLength()))) {
+      qos_cancelled = true;   // active and busy: the policy says this relay is redundant
+      return false;
+    }
+  }
   return ham.prepareTransmit(radio_driver, pkt, hamAdvertName(), _prefs.tx_power_dbm);
 }
+
+// Flooded requests are scored and charged to their sender's budget; replies
+// (RESPONSE / PATH) are remembered so a request that gets answered is not
+// mistaken for a retry loop. Each unique flood passes here once.
+bool MyMesh::reqCheck(const mesh::Packet* pkt) {
+  const uint8_t t = pkt->getPayloadType();
+  const uint32_t now_s = millis() / 1000;
+  if ((t == PAYLOAD_TYPE_RESPONSE || t == PAYLOAD_TYPE_PATH) && pkt->payload_len >= 2) {
+    req.reply(now_s, pkt->payload[0], pkt->payload[1]);
+    return false;
+  }
+  const bool anon = t == PAYLOAD_TYPE_ANON_REQ;
+  if (t != PAYLOAD_TYPE_REQ && !anon) return false;
+  if (pkt->payload_len < (anon ? 33 : 2)) return false;
+  return req.check(now_s, &pkt->payload[1], anon ? 8 : 1, pkt->payload[0], pkt->getPathHashCount(),
+                   pkt->payload_len, anon, qos.getMode() != QOS_MODE_OFF ? qos.getLevel() : 0);
+}
+
+// QoS and request settings: one small record, written through the staged save.
+#define QOS_CFG_FILE    "/qos_cfg"
+#define QOS_CFG_VERSION 1
+#define QOS_CFG_BYTES   6   // version, qos mode, req mode, req threshold, req budget (u16 LE)
+
+static bool qosCfgValid(File& f, void* ctx) {
+  (void)ctx;
+  uint8_t r[QOS_CFG_BYTES];
+  if (f.read(r, QOS_CFG_BYTES) != QOS_CFG_BYTES) return false;
+  return r[0] == QOS_CFG_VERSION && r[1] <= QOS_MODE_ACTIVE && r[2] <= REQ_MODE_DROP && r[3] <= 101
+         && (r[4] | r[5] << 8) <= 1000;
+}
+
+static bool qosCfgWrite(File& f, void* ctx) {
+  const uint8_t* r = (const uint8_t*)ctx;
+  return f.write(r, QOS_CFG_BYTES) == QOS_CFG_BYTES;
+}
+
+void MyMesh::loadQosCfg(FILESYSTEM* fs) {
+  char path[64];
+  if (chooseConfigToLoad(fs, QOS_CFG_FILE, qosCfgValid, NULL, path, sizeof(path)) == PERSIST_LOAD_NONE) return;
+  File f = fsOpenRead(fs, path);
+  if (!f) return;
+  uint8_t r[QOS_CFG_BYTES];
+  const bool ok = f.read(r, QOS_CFG_BYTES) == QOS_CFG_BYTES;
+  f.close();
+  if (!ok) return;
+  qos.setMode(r[1]);
+  req.setMode(r[2]);
+  req.setThreshold(r[3]);
+  req.setBudget((uint16_t)(r[4] | r[5] << 8));
+}
+
+bool MyMesh::saveQosCfg() {
+  const uint16_t b = req.getBudget();
+  uint8_t r[QOS_CFG_BYTES] = { QOS_CFG_VERSION, qos.getMode(), req.getMode(), req.getThreshold(),
+                               (uint8_t)b, (uint8_t)(b >> 8) };
+  return saveStaged(_fs, QOS_CFG_FILE, qosCfgWrite, r, qosCfgValid, NULL, qosCfgValid, NULL);
+}
+
+#define REQ_USAGE "Err - usage: req [shadow|drop|off|last|reset|threshold N|budget N]"
+void MyMesh::reqCLI(const char* sub, char* reply) {
+  if (*sub == 0) {
+    req.formatStatus(reply, CLI_REPLY_MAX);
+  } else if (strcmp(sub, "last") == 0) {
+    req.formatLast(reply, CLI_REPLY_MAX, millis() / 1000);
+  } else if (strcmp(sub, "reset") == 0) {
+    req.reset();
+    strcpy(reply, "OK - req history and counters reset");
+  } else if (strcmp(sub, "shadow") == 0 || strcmp(sub, "drop") == 0 || strcmp(sub, "off") == 0) {
+    req.setMode(sub[0] == 's' ? REQ_MODE_SHADOW : sub[0] == 'd' ? REQ_MODE_DROP : REQ_MODE_OFF);
+    if (req.getMode() == REQ_MODE_OFF) req.reset();
+    qos_cfg_save.markDirty();
+    snprintf(reply, CLI_REPLY_MAX, "OK - req %s", sub);
+  } else if (memcmp(sub, "threshold ", 10) == 0 || memcmp(sub, "budget ", 7) == 0) {
+    const bool thr = sub[0] == 't';
+    const long v = atol(sub + (thr ? 10 : 7));
+    if (v < 0 || v > (thr ? 101 : 1000)) {
+      strcpy(reply, REQ_USAGE);
+    } else {
+      if (thr) req.setThreshold((uint8_t)v); else req.setBudget((uint16_t)v);
+      qos_cfg_save.markDirty();
+      snprintf(reply, CLI_REPLY_MAX, "OK - req %s %ld", thr ? "threshold" : "budget", v);
+    }
+  } else {
+    strcpy(reply, REQ_USAGE);
+  }
+}
+
+#define QOS_USAGE "Err - usage: qos [shadow|active|off|feat|reset]"
+void MyMesh::qosCLI(const char* sub, char* reply) {
+  if (*sub == 0) {
+    qos.formatStatus(reply, CLI_REPLY_MAX, millis());
+  } else if (strcmp(sub, "feat") == 0) {
+    qos.formatFeatures(reply, CLI_REPLY_MAX);
+  } else if (strcmp(sub, "reset") == 0) {
+    qos.reset();
+    strcpy(reply, "OK - qos counters reset");
+  } else if (strcmp(sub, "shadow") == 0 || strcmp(sub, "active") == 0 || strcmp(sub, "off") == 0) {
+    qos.setMode(sub[0] == 's' ? QOS_MODE_SHADOW : sub[0] == 'a' ? QOS_MODE_ACTIVE : QOS_MODE_OFF);
+    if (qos.getMode() == QOS_MODE_OFF) qos.reset();
+    qos_cfg_save.markDirty();
+    snprintf(reply, CLI_REPLY_MAX, "OK - qos %s", sub);
+  } else {
+    strcpy(reply, QOS_USAGE);
+  }
+}
+
 
 bool MyMesh::setRxBoostedGain(bool enable) {
   return radio_driver.setRxBoostedGainMode(enable);
@@ -2111,6 +2261,29 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     const char* sub = command + 6;
     while (*sub == ' ') sub++;
     filterCLI(filter, sub, reply, &region_map);
+  } else if (strcmp(command, "monitor") == 0) {
+    // shadow models on one line: spam scored/flagged/dropped, requests
+    // scored/flagged/over budget/dropped, then the QoS controller
+    static const char* const spam_modes[] = { "off", "shadow", "drop" };
+    int w = snprintf(reply, CLI_REPLY_MAX, "spam %s %lu/%lu/%lu | ", spam_modes[filter.getSpamMode()],
+                     (unsigned long)filter.getSpamScored(), (unsigned long)filter.getSpamFlagged(),
+                     (unsigned long)filter.getSpamDrops());
+    if (w > 0 && w < CLI_REPLY_MAX) {
+      req.formatBrief(reply + w, CLI_REPLY_MAX - w);
+      w += strlen(reply + w);
+    }
+    if (w > 0 && w + 3 < CLI_REPLY_MAX) {
+      strcpy(reply + w, " | ");
+      qos.formatBrief(reply + w + 3, CLI_REPLY_MAX - w - 3, millis());
+    }
+  } else if (memcmp(command, "req", 3) == 0 && (command[3] == ' ' || command[3] == 0)) {
+    const char* sub = command + 3;
+    while (*sub == ' ') sub++;
+    reqCLI(sub, reply);
+  } else if (memcmp(command, "qos", 3) == 0 && (command[3] == ' ' || command[3] == 0)) {
+    const char* sub = command + 3;
+    while (*sub == ' ') sub++;
+    qosCLI(sub, reply);
   } else if (memcmp(command, "model", 5) == 0 && (command[5] == ' ' || command[5] == 0)) {
     const char* sub = command + 5;
     while (*sub == ' ') sub++;
@@ -2224,6 +2397,7 @@ void MyMesh::loop() {
 
   mesh::Mesh::loop();
   otaService();   // the OTA frame this pass received, applied outside the receive path
+  qos.tick(millis());   // ladder level and time-at-level
   msync.loop(filter.uptimeSeconds());
   modelService();
 

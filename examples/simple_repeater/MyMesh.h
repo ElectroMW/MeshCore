@@ -39,6 +39,8 @@
 #include "RateLimiter.h"
 #include "PacketFilter.h"
 #include "ModelSync.h"
+#include "QosShadow.h"
+#include "RequestScorer.h"
 #include "BatteryGate.h"
 #include "ResetGuard.h"
 #include "FleetManager.h"
@@ -131,6 +133,10 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   RateLimiter discover_limiter, anon_limiter;
   FilterRules filter;
   BatteryGate battGate;
+  QosShadow qos;               // airtime controller: shadow (counts) or active (acts when busy)
+  bool qos_cancelled = false;  // the last transmit was a relay the QoS policy cancelled
+  RequestScorer req;           // flooded request abuse scorer + per-sender budget
+  LazySave qos_cfg_save;       // qos/req settings, written from loop()
   ResetLog resetLog;   // abnormal-reset counters, `resets` CLI
   ModelSync msync;             // spam model updates over LoRa (owner-signed, from trusted repeaters)
   uint8_t model_io = 0;        // install callback: 0 save files, 1 boot restore (no save), 2 rollback
@@ -230,6 +236,12 @@ protected:
   void logRx(mesh::Packet* pkt, int len, float score) override;
   void logTx(mesh::Packet* pkt, int len) override;
   void logTxFail(mesh::Packet* pkt, int len) override;
+  void qosCLI(const char* sub, char* reply);
+  void reqCLI(const char* sub, char* reply);
+  bool reqCheck(const mesh::Packet* pkt);
+  static QosClass qosClassOf(uint8_t payload_type);
+  void loadQosCfg(FILESYSTEM* fs);
+  bool saveQosCfg();
   void modelBegin(FILESYSTEM* fs);
   void modelCLI(const char* sub, char* reply);
   bool saveModelCfg();
