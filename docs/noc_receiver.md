@@ -1,6 +1,6 @@
 # NOC receiver and filter schemas
 
-The repeater can receive signed NOC v1.0.0 Group Data on the public hashtag
+The repeater can receive signed NOC v1.1.0 Group Data on the public hashtag
 channel `#noc` under pilot application ID `0xFFB7`. It trusts no publishers
 by default. Configure it over USB or through the repeater CLI after logging
 in as an admin over LoRa. Guest, read-only and read-write logins do not grant

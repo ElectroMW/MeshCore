@@ -205,7 +205,7 @@ bool NocRepeater::handleCommand(const char* command, char* reply, const ClientIn
     // higher one is skipped whole), the firmware version, and the last feed part.
     if (filter) used += snprintf(reply + used, CLI_REPLY_MAX - used, " fields=%02X", NocFilterSchema::lastRuleField());
 #ifdef BBN_BREW_VERSION
-    used += snprintf(reply + used, CLI_REPLY_MAX - used, " fw=%s", BBN_BREW_VERSION);
+    used += snprintf(reply + used, CLI_REPLY_MAX - used, " fw=%.40s", BBN_BREW_VERSION);
 #endif
     if (!_haveLast) {
       snprintf(reply + used, CLI_REPLY_MAX - used, " last=none");
