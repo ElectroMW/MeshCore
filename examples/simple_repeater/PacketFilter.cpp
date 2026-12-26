@@ -77,11 +77,22 @@ FilterRules::FilterRules() : spam_drops(0), spam_reply_held(0), spam_last_head(0
 // on a bench XIAO: prefs edits were not saved while the CLI said OK. The
 // memory is loaded by now, so drop the extra copies at boot and give the space
 // back. The single copy left is rewritten by the next scheduled save.
+// Older firmware also kept spam models received over LoRa in three more files.
+// The model now comes only with the firmware: drop them. Nothing is written
+// when they are absent.
 void FilterRules::freeSpamCopies(FILESYSTEM* fs) {
   static const char* const files[] = { SPAM_NAMES_FILE, SPAM_LINES_FILE };
   static const char* const suffixes[] = { PERSIST_TMP_SUFFIX, PERSIST_BAK_SUFFIX };
   char path[64];
   for (const char* f : files) {
+    for (const char* sfx : suffixes) {
+      persistPath(path, sizeof(path), f, sfx);
+      if (path[0] && bootFileExists(fs, path)) fs->remove(path);
+    }
+  }
+  static const char* const retired[] = { "/spam_model", "/spam_model_prev", "/model_cfg" };
+  for (const char* f : retired) {
+    if (bootFileExists(fs, f)) fs->remove(f);
     for (const char* sfx : suffixes) {
       persistPath(path, sizeof(path), f, sfx);
       if (path[0] && bootFileExists(fs, path)) fs->remove(path);

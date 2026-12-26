@@ -183,22 +183,18 @@ size_t SpamScorer::fold(const char* in, size_t n, char* out) {
 }
 
 SpamScorer::SpamScorer()
-    : st(NULL), own(NULL), scored(0), flagged(0),
+    : st(NULL), scored(0), flagged(0),
       mode(SPAM_DEFAULT_MODE <= SPAM_MODE_DROP ? SPAM_DEFAULT_MODE : SPAM_MODE_OFF), threshold(90),
       warming(false), floored(false) {
-  useBuiltinModel();
   if (mode != SPAM_MODE_OFF) state();
 }
 
-SpamScorer::SpamScorer(const SpamScorer& o) : st(NULL), own(NULL) { *this = o; }
+SpamScorer::SpamScorer(const SpamScorer& o) : st(NULL) { *this = o; }
 
 SpamScorer& SpamScorer::operator=(const SpamScorer& o) {
   if (this == &o) return *this;
-  useBuiltinModel();
   release();
   if (o.st && state()) memcpy(st, o.st, sizeof(State));
-  if (o.own && (own = (Weights*)malloc(sizeof(Weights))) != NULL) memcpy(own, o.own, sizeof(Weights));
-  model_version = own ? o.model_version : SPAM_MODEL_VERSION;
   scored = o.scored;
   flagged = o.flagged;
   mode = o.mode;
@@ -240,55 +236,6 @@ void SpamScorer::reset() {
   memset(st, 0, sizeof(State));
   st->restore_asked = asked;
   warming = false;
-}
-
-void SpamScorer::useBuiltinModel() {
-  free(own);
-  own = NULL;
-  model_version = SPAM_MODEL_VERSION;
-}
-
-static float rdf(const uint8_t* p) {
-  float v;
-  memcpy(&v, p, 4);   // little endian on every supported target
-  return v;
-}
-
-uint8_t SpamScorer::featureSet() { return SPAM_MODEL_FEATSET; }
-uint32_t SpamScorer::builtinVersion() { return SPAM_MODEL_VERSION; }
-
-bool SpamScorer::packageFits(const uint8_t* pkg, size_t len) {
-  return len == SPAM_PKG_BYTES && pkg[0] == 'S' && pkg[1] == 'M' && pkg[2] == SPAM_PKG_FMT && pkg[3] == 1
-         && pkg[4] == SPAM_MODEL_FEATSET && pkg[5] == 16 && pkg[6] == SPAM_NUM_FEATURES;
-}
-
-// Package floats: W1S, then (after W2Q) W2S, B1 and B2. NaN fails both comparisons.
-#define SPAM_PKG_W1S (SPAM_PKG_HDR + 16 * SPAM_NUM_FEATURES)
-#define SPAM_PKG_W2Q (SPAM_PKG_W1S + 4 * SPAM_NUM_FEATURES)
-bool SpamScorer::packageValues(const uint8_t* pkg, size_t len) {
-  if (!packageFits(pkg, len)) return false;
-  for (size_t off = SPAM_PKG_W1S; off < SPAM_PKG_BYTES; off += 4) {
-    if (off == SPAM_PKG_W2Q) off += 16;
-    const float v = rdf(pkg + off);
-    if (!(v >= -SPAM_PKG_MAX_ABS && v <= SPAM_PKG_MAX_ABS)) return false;
-  }
-  return true;
-}
-
-bool SpamScorer::useModelPackage(const uint8_t* pkg, size_t len) {
-  if (!packageValues(pkg, len)) return false;
-  Weights* w = own ? own : (Weights*)malloc(sizeof(Weights));
-  if (!w) return false;
-  memcpy(w->w1q, pkg + SPAM_PKG_HDR, sizeof(w->w1q));
-  memcpy(w->w1s, pkg + SPAM_PKG_W1S, sizeof(w->w1s));
-  memcpy(w->w2q, pkg + SPAM_PKG_W2Q, sizeof(w->w2q));
-  const uint8_t* rest = pkg + SPAM_PKG_W2Q + 16;
-  w->w2s = rdf(rest);
-  memcpy(w->b1, rest + 4, sizeof(w->b1));
-  w->b2 = rdf(rest + 4 + 64);
-  own = w;
-  model_version = packageVersion(pkg);
-  return true;
 }
 
 void SpamScorer::namesHeader(uint32_t now_s, uint8_t out[SPAM_NAMES_HDR]) const {
@@ -781,20 +728,23 @@ uint8_t SpamScorer::score(uint32_t now_s, uint8_t first_hop, uint8_t chash, uint
   observe(now_s, first_hop, chash, hops, payload_len, sender, sender_len, text, text_len, x);
 
   // SPAM_NUM_FEATURES -> SPAM_HIDDEN ReLU -> 1 sigmoid. Input scaling is folded
-  // into W1/B1; the 8-bit weights are used as stored (flash, or a package's copy).
-  const int8_t (*w1q)[SPAM_NUM_FEATURES] = own ? (const int8_t (*)[SPAM_NUM_FEATURES])own->w1q : SPAM_W1Q;
-  const float* w1s = own ? own->w1s : SPAM_W1S;
-  const int8_t* w2q = own ? own->w2q : SPAM_W2Q;
-  const float* b1 = own ? own->b1 : SPAM_B1;
-  const float w2s = own ? own->w2s : SPAM_W2S;
+  // into W1/B1; the 8-bit weights are used as stored, from flash.
+  const int8_t (*w1q)[SPAM_NUM_FEATURES] = SPAM_W1Q;
+  const float* w1s = SPAM_W1S;
+  const int8_t* w2q = SPAM_W2Q;
+  const float* b1 = SPAM_B1;
+  const float w2s = SPAM_W2S;
   float xs[SPAM_NUM_FEATURES];
   for (int f = 0; f < SPAM_NUM_FEATURES; f++) xs[f] = x[f] * w1s[f];
-  float z = own ? own->b2 : SPAM_B2;
+  float z = SPAM_B2;
   for (int h = 0; h < 16; h++) {
     float a = b1[h];
     for (int f = 0; f < SPAM_NUM_FEATURES; f++) a += (float)w1q[h][f] * xs[f];
     if (a > 0) z += (float)w2q[h] * w2s * a;
   }
+#ifdef SPAM_TEST_HOOKS
+  if (test_const) z = test_z;
+#endif
   const float p = 1.0f / (1.0f + expf(-z));
   uint8_t s = p >= 0.0f ? (uint8_t)(p * 100.0f + 0.5f) : 0;   // p is 0..1; a NaN (never from a checked model) scores 0
   // Spam on sight (spamref.floor_applies): a convicted line from a new name or

@@ -140,17 +140,6 @@
   #define SPAM_DEFAULT_MODE SPAM_MODE_OFF
 #endif
 
-// Update package for a model sent over LoRa (ModelSync), little endian:
-//   'S' 'M' fmt kind=1 featset hidden nfeat 0 | version u32
-//   W1Q int8[hidden*nfeat] | W1S f32[nfeat] | W2Q int8[hidden] | W2S f32 | B1 f32[hidden] | B2 f32
-// followed, outside this layout, by the owner's Ed25519 signature.
-// Format 2: every float must be finite and no larger than SPAM_PKG_MAX_ABS, or
-// the package is refused. Format 1 packages (feature sets before 9) are refused.
-#define SPAM_PKG_FMT   2
-#define SPAM_PKG_MAX_ABS 1.0e6f
-#define SPAM_PKG_HDR   12
-#define SPAM_PKG_BYTES (SPAM_PKG_HDR + 16 * SPAM_NUM_FEATURES + 4 * SPAM_NUM_FEATURES + 16 + 4 + 4 * 16 + 4)
-
 class SpamScorer {
   struct Event {
     uint16_t t;      // SPAM_TICK_S ticks; a live entry is never older than 2 * SPAM_W_BODY_S
@@ -213,16 +202,11 @@ class SpamScorer {
     bool warm_set;
     bool restore_asked;  // the filter was told to load the saved names and lines
   };
-  // A model received as a package: the only weights ever kept in RAM.
-  struct Weights {
-    int8_t w1q[16][SPAM_NUM_FEATURES];
-    float w1s[SPAM_NUM_FEATURES];
-    int8_t w2q[16];
-    float w2s, b1[16], b2;
-  };
   State* st;
-  Weights* own;        // NULL: the built-in model, read from flash
-  uint32_t model_version;
+#ifdef SPAM_TEST_HOOKS
+  bool test_const = false;   // native tests only: every message gets this raw output
+  float test_z = 0;
+#endif
   uint32_t scored, flagged;
   uint8_t mode;
   uint8_t threshold;   // 0..100
@@ -295,19 +279,10 @@ public:
     return now_s < st->warm_until ? st->warm_until - now_s : 0;
   }
 
-  // Model: the built-in one, or an update package (layout above, without its
-  // signature, which the caller has already checked). A package of another
-  // format, feature set or shape, or holding a value that is not a finite
-  // number in range, is refused and the current model is kept.
-  void useBuiltinModel();
-  bool useModelPackage(const uint8_t* pkg, size_t len);
-  static bool packageFits(const uint8_t* pkg, size_t len);     // format, shape and feature set only
-  static bool packageValues(const uint8_t* pkg, size_t len);   // packageFits() and every float usable
-  static uint8_t featureSet();   // the feature set this firmware computes (SpamModel.h)
-  static uint32_t builtinVersion();
-  static uint32_t packageVersion(const uint8_t* pkg) { return pkg[8] | pkg[9] << 8 | pkg[10] << 16 | (uint32_t)pkg[11] << 24; }
-  uint32_t modelVersion() const { return model_version; }
-  bool modelBuiltin() const { return own == NULL; }
+#ifdef SPAM_TEST_HOOKS
+  // A model that says the same of every message (0.5 scores 62, -5 scores 1).
+  void setConstantModelForTest(float z) { test_const = true; test_z = z; }
+#endif
 
   static uint32_t fnv1a32(const uint8_t* data, size_t len);
   static uint16_t fnv1a16(const uint8_t* data, size_t len);

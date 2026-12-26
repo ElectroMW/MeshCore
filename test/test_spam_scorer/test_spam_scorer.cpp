@@ -555,75 +555,6 @@ TEST(SpamScorer, RestoredYoungMemoryFinishesItsWarmUp) {
   EXPECT_FALSE(SpamScorer::namesHeaderValid(bad_hdr));
 }
 
-TEST(SpamScorer, UpdatePackageScoresLikeBuiltIn) {
-  // The package is the built-in model's own bytes: loading it changes nothing.
-  SpamScorer a, b;
-  ASSERT_TRUE(b.useModelPackage(SPAM_TEST_PKG, sizeof(SPAM_TEST_PKG)));
-  EXPECT_FALSE(b.modelBuiltin());
-  EXPECT_EQ(b.modelVersion(), a.modelVersion());
-  const size_t n = sizeof(SPAM_VECS) / sizeof(SPAM_VECS[0]);
-  for (size_t i = 0; i < n; i++) {
-    const SpamVec& v = SPAM_VECS[i];
-    EXPECT_EQ(a.score(v.t, v.fh, v.ch, v.hops, v.plen, v.s, v.sl, v.x, v.xl),
-              b.score(v.t, v.fh, v.ch, v.hops, v.plen, v.s, v.sl, v.x, v.xl)) << i;
-  }
-}
-
-TEST(SpamScorer, PackageForAnotherFeatureSetIsRefused) {
-  SpamScorer s;
-  uint8_t pkg[sizeof(SPAM_TEST_PKG)];
-  memcpy(pkg, SPAM_TEST_PKG, sizeof(pkg));
-  pkg[4]++;   // a model trained on a different feature set
-  EXPECT_FALSE(s.useModelPackage(pkg, sizeof(pkg)));
-  EXPECT_TRUE(s.modelBuiltin());
-  EXPECT_FALSE(s.useModelPackage(SPAM_TEST_PKG, sizeof(SPAM_TEST_PKG) - 1));
-}
-
-TEST(SpamScorer, PackageInAnOlderFormatIsRefused) {
-  SpamScorer s;
-  uint8_t pkg[sizeof(SPAM_TEST_PKG)];
-  memcpy(pkg, SPAM_TEST_PKG, sizeof(pkg));
-  ASSERT_EQ(pkg[2], SPAM_PKG_FMT);
-  pkg[2] = 1;   // written by an exporter from before the values were checked
-  EXPECT_FALSE(SpamScorer::packageFits(pkg, sizeof(pkg)));
-  EXPECT_FALSE(s.useModelPackage(pkg, sizeof(pkg)));
-  EXPECT_TRUE(s.modelBuiltin());
-}
-
-TEST(SpamScorer, PackageWithUnusableNumbersIsRefused) {
-  // Every float in the package: the 30 input scales, the output scale, the 16
-  // hidden biases and the output bias. One bad value anywhere refuses it all.
-  const size_t w1s = SPAM_PKG_HDR + 16 * SPAM_NUM_FEATURES, w2s = w1s + 4 * SPAM_NUM_FEATURES + 16;
-  const size_t at[] = { w1s, w1s + 4 * (SPAM_NUM_FEATURES - 1), w2s, w2s + 4, w2s + 4 * 16, sizeof(SPAM_TEST_PKG) - 4 };
-  const float bad[] = { NAN, -NAN, INFINITY, -INFINITY, 2.0e6f, -2.0e6f };
-  SpamScorer s, plain;
-  ASSERT_TRUE(SpamScorer::packageValues(SPAM_TEST_PKG, sizeof(SPAM_TEST_PKG)));
-  for (size_t a : at) {
-    for (float v : bad) {
-      uint8_t pkg[sizeof(SPAM_TEST_PKG)];
-      memcpy(pkg, SPAM_TEST_PKG, sizeof(pkg));
-      memcpy(pkg + a, &v, 4);
-      EXPECT_TRUE(SpamScorer::packageFits(pkg, sizeof(pkg)));
-      EXPECT_FALSE(SpamScorer::packageValues(pkg, sizeof(pkg))) << a << " " << v;
-      EXPECT_FALSE(s.useModelPackage(pkg, sizeof(pkg)));
-    }
-  }
-  EXPECT_TRUE(s.modelBuiltin());   // and the model in use was never touched
-  const char* t = "anyone hear me from Leeds?";
-  EXPECT_EQ(s.score(1000, 0x21, 0x11, 3, 51, "Alice", 5, t, strlen(t)),
-            plain.score(1000, 0x21, 0x11, 3, 51, "Alice", 5, t, strlen(t)));
-  // Large but finite weights cannot make the score anything but 0..100.
-  uint8_t pkg[sizeof(SPAM_TEST_PKG)];
-  memcpy(pkg, SPAM_TEST_PKG, sizeof(pkg));
-  const float big = 9.0e5f;
-  for (size_t a = w1s; a < w1s + 4 * SPAM_NUM_FEATURES; a += 4) memcpy(pkg + a, &big, 4);
-  memcpy(pkg + w2s, &big, 4);
-  ASSERT_TRUE(s.useModelPackage(pkg, sizeof(pkg)));
-  for (int i = 0; i < 40; i++) {
-    EXPECT_LE(s.score(2000 + i * 7, 0x21, 0x11, 3, 51, "QX7ZP2AB", 8, t, strlen(t)), 100);
-  }
-}
-
 static float count(float x) { return roundf(expm1f(x)); }   // inputs hold log1p of counts
 
 TEST(SpamScorer, NameRatesCountEveryLine) {
@@ -734,11 +665,8 @@ TEST(SpamScorer, CopiesOwnTheirMemory) {
   SpamScorer a;
   feat(a, 100, "Alice", "morning all", CONV);
   feat(a, 4000, "Alice", "evening all", CONV);
-  ASSERT_TRUE(a.useModelPackage(SPAM_TEST_PKG, sizeof(SPAM_TEST_PKG)));
   SpamScorer b = a;
   a.setMode(SPAM_MODE_OFF);            // frees a's state, not b's
-  a.useBuiltinModel();
-  EXPECT_FALSE(b.modelBuiltin());
   EXPECT_EQ(nmNew(b, 8000, "Alice"), 0.0f);
   SpamScorer c;
   c = b;
@@ -1383,15 +1311,8 @@ TEST(SpamScorer, OnSightRuleNeedsAGeneratedLookingName) {
   EXPECT_TRUE(g.lastFloored());
 }
 
-// A model that says the same of every message: the built-in package with its
-// output weights zeroed and the output bias set. 0.5 scores 62, -5 scores 1.
-static void constantModel(SpamScorer& s, float bias) {
-  uint8_t pkg[sizeof(SPAM_TEST_PKG)];
-  memcpy(pkg, SPAM_TEST_PKG, sizeof(pkg));
-  memset(pkg + SPAM_PKG_HDR + 16 * SPAM_NUM_FEATURES + 4 * SPAM_NUM_FEATURES, 0, 16);   // W2Q
-  memcpy(pkg + sizeof(pkg) - 4, &bias, 4);                                                // B2
-  ASSERT_TRUE(s.useModelPackage(pkg, sizeof(pkg)));
-}
+// A model that says the same of every message (a native-test hook). 0.5 scores 62, -5 scores 1.
+static void constantModel(SpamScorer& s, float bias) { s.setConstantModelForTest(bias); }
 
 static const char* NOTICE = "Grab the cracked keys for every radio at example dot invalid slash keys 1.3.6";
 
