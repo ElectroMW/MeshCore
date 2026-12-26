@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import re
+import struct
 import subprocess
 import tempfile
 import zipfile
@@ -49,14 +50,68 @@ def check_artifact(build_dir, artifact_type):
                 raise ValueError(f"Corrupt DFU archive {artifact}")
 
 
-def check_update_method(build_dir, symbol):
-    """A repeater must still carry its standard update method (nRF52: BLEDfu,
-    ESP32: AsyncElegantOTA). The linked ELF names the symbol only if it was built in."""
+# Evidence that the standard update method is built in AND started, per method.
+# The symbol is the begin() the `start ota` path calls, so it is linked only if
+# the call exists; the library class name alone is not enough.
+UPDATE_METHODS = {
+    "BLEDfu": "_ZN6BLEDfu5begin",
+    "AsyncElegantOTA": "_ZN19AsyncElegantOtaClass5begin",
+}
+START_OTA_COMMAND = b"start ota"
+
+
+def elf_symbol_names(data):
+    """Defined symbol names of an ELF32/ELF64 file (stdlib only, any architecture)."""
+    if data[:4] != b"\x7fELF":
+        raise ValueError("not an ELF file")
+    wide = data[4] == 2
+    end = "<" if data[5] == 1 else ">"
+    if wide:
+        shoff, = struct.unpack_from(end + "Q", data, 0x28)
+        shentsize, shnum = struct.unpack_from(end + "HH", data, 0x3A)
+    else:
+        shoff, = struct.unpack_from(end + "I", data, 0x20)
+        shentsize, shnum = struct.unpack_from(end + "HH", data, 0x2E)
+    sections = []
+    for index in range(shnum):
+        base = shoff + index * shentsize
+        if wide:
+            kind, = struct.unpack_from(end + "I", data, base + 4)
+            offset, size = struct.unpack_from(end + "QQ", data, base + 0x18)
+            link, = struct.unpack_from(end + "I", data, base + 0x28)
+        else:
+            kind, = struct.unpack_from(end + "I", data, base + 4)
+            offset, size = struct.unpack_from(end + "II", data, base + 0x10)
+            link, = struct.unpack_from(end + "I", data, base + 0x18)
+        sections.append((kind, offset, size, link))
+    names = set()
+    for kind, offset, size, link in sections:
+        if kind != 2:  # SHT_SYMTAB
+            continue
+        str_offset, str_size = sections[link][1], sections[link][2]
+        strings = data[str_offset:str_offset + str_size]
+        entry = 24 if wide else 16
+        for position in range(offset, offset + size, entry):
+            name_index, = struct.unpack_from(end + "I", data, position)
+            shndx, = struct.unpack_from(end + "H", data, position + (6 if wide else 14))
+            if name_index and shndx:
+                names.add(strings[name_index:strings.index(b"\0", name_index)].decode("ascii", "replace"))
+    return names
+
+
+def check_update_method(build_dir, method):
+    """A repeater must still carry its standard update method: the `start ota`
+    command text in the linked image, and the begin() of BLEDfu (nRF52) or
+    AsyncElegantOTA (ESP32) that the command starts."""
     elf = build_dir / "firmware.elf"
     if not elf.is_file():
-        raise ValueError(f"Missing {elf}, cannot check for {symbol}")
-    if symbol.encode() not in elf.read_bytes():
-        raise ValueError(f"{elf} has no {symbol}: the standard update method was lost")
+        raise ValueError(f"Missing {elf}, cannot check the update method")
+    data = elf.read_bytes()
+    if START_OTA_COMMAND not in data:
+        raise ValueError(f"{elf} has no `start ota` command")
+    prefix = UPDATE_METHODS[method]
+    if not any(name.startswith(prefix) for name in elf_symbol_names(data)):
+        raise ValueError(f"{elf} never calls {method} begin(): the standard update method was lost")
 
 
 def diagnostics(log, root):
@@ -130,8 +185,8 @@ def main():
     parser.add_argument("build_dir", type=Path)
     parser.add_argument("artifact", choices=ARTIFACTS)
     parser.add_argument("--compare-vanilla", metavar="TARGET")
-    parser.add_argument("--require-symbol", metavar="SYMBOL",
-                        help="fail unless the linked firmware.elf contains SYMBOL")
+    parser.add_argument("--require-update-method", choices=sorted(UPDATE_METHODS),
+                        help="fail unless firmware.elf has the `start ota` command and this method's begin()")
     args = parser.parse_args()
 
     entries = list(diagnostics(args.log, Path.cwd()))
@@ -141,9 +196,9 @@ def main():
     except (OSError, ValueError, TypeError, AttributeError, KeyError, zipfile.BadZipFile) as exc:
         report_failure(f"Artifact check failed: {exc}")
         artifact_failed = True
-    if args.require_symbol:
+    if args.require_update_method:
         try:
-            check_update_method(args.build_dir, args.require_symbol)
+            check_update_method(args.build_dir, args.require_update_method)
         except (OSError, ValueError) as exc:
             report_failure(f"Update method check failed: {exc}")
             artifact_failed = True

@@ -68,7 +68,28 @@ class DiagnosticComparisonTest(unittest.TestCase):
                     self.assertEqual(check.main(), 1)
                 self.assertIn("Also in vanilla", report.getvalue())
 
-    def run_symbol_check(self, elf_bytes, symbol):
+    @staticmethod
+    def make_elf(symbols, rodata=b""):
+        """A minimal ELF32 little-endian file whose symbol table holds `symbols`."""
+        import struct
+        strtab = b"\0" + b"\0".join(name.encode() for name in symbols) + b"\0"
+        symtab = b"\0" * 16
+        position = 1
+        for name in symbols:
+            symtab += struct.pack("<IIIBBH", position, 0, 4, 0x12, 0, 1)
+            position += len(name) + 1
+        body = rodata + symtab + strtab
+        sym_off = 0x34 + len(rodata)
+        str_off = sym_off + len(symtab)
+        sh_off = 0x34 + len(body)
+        header = b"\x7fELF" + bytes([1, 1, 1]) + b"\0" * 9
+        header += struct.pack("<HHIIIIIHHHHHH", 2, 0x5E, 1, 0, 0, sh_off, 0, 52, 0, 0, 40, 3, 0)
+        null = b"\0" * 40
+        sym_hdr = struct.pack("<IIIIIIIIII", 0, 2, 0, 0, sym_off, len(symtab), 2, 0, 4, 16)
+        str_hdr = struct.pack("<IIIIIIIIII", 0, 3, 0, 0, str_off, len(strtab), 0, 0, 1, 0)
+        return header + body + null + sym_hdr + str_hdr
+
+    def run_method_check(self, elf_bytes, method):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             log = root / "firmware-build.log"
@@ -76,22 +97,33 @@ class DiagnosticComparisonTest(unittest.TestCase):
             (root / "firmware.uf2").write_bytes(b"test")
             if elf_bytes is not None:
                 (root / "firmware.elf").write_bytes(elf_bytes)
-            args = ["check-bbn-build", str(log), str(root), "uf2", "--require-symbol", symbol]
+            args = ["check-bbn-build", str(log), str(root), "uf2", "--require-update-method", method]
             with patch.object(sys, "argv", args):
                 with redirect_stdout(io.StringIO()) as report:
                     return check.main(), report.getvalue()
 
-    def test_standard_update_method_present_passes(self):
-        status, _ = self.run_symbol_check(b"\x7fELF..._ZN6BLEDfu5beginEv...", "BLEDfu")
-        self.assertEqual(status, 0)
+    def test_nrf52_method_started_passes(self):
+        elf = self.make_elf(["_ZN6BLEDfu5beginEv"], b"start ota\0")
+        self.assertEqual(self.run_method_check(elf, "BLEDfu")[0], 0)
 
-    def test_lost_standard_update_method_fails(self):
-        status, report = self.run_symbol_check(b"\x7fELF...nothing here...", "AsyncElegantOTA")
+    def test_esp32_method_started_passes(self):
+        elf = self.make_elf(["_ZN19AsyncElegantOtaClass5beginEP14AsyncWebServerPKcS3_"], b"start ota\0")
+        self.assertEqual(self.run_method_check(elf, "AsyncElegantOTA")[0], 0)
+
+    def test_library_present_but_begin_never_called_fails(self):
+        elf = self.make_elf(["_ZN6BLEDfuC1Ev", "BLEDfu_name"], b"start ota\0")
+        status, report = self.run_method_check(elf, "BLEDfu")
         self.assertEqual(status, 1)
-        self.assertIn("standard update method was lost", report)
+        self.assertIn("never calls BLEDfu begin()", report)
+
+    def test_missing_start_ota_command_fails(self):
+        elf = self.make_elf(["_ZN6BLEDfu5beginEv"], b"start ot\0")
+        status, report = self.run_method_check(elf, "BLEDfu")
+        self.assertEqual(status, 1)
+        self.assertIn("no `start ota` command", report)
 
     def test_missing_elf_fails_the_update_check(self):
-        status, report = self.run_symbol_check(None, "BLEDfu")
+        status, report = self.run_method_check(None, "BLEDfu")
         self.assertEqual(status, 1)
         self.assertIn("Missing", report)
 

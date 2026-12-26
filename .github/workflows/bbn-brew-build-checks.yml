@@ -36,7 +36,7 @@ jobs:
           - {target: Xiao_nrf52_companion_radio_ble, artifact: dfu}
           - {target: SenseCap_Solar_repeater, artifact: dfu, update: BLEDfu}
           - {target: ikoka_nano_nrf_e22p_30dbm_repeater, artifact: dfu, update: BLEDfu}
-          - {target: wio_wm1110_repeater, artifact: hex}
+          - {target: wio_wm1110_repeater, artifact: hex, update: BLEDfu}
           - {target: Xiao_rp2040_repeater, artifact: uf2}
           - {target: PicoW_repeater, artifact: uf2}
     steps:
@@ -65,12 +65,12 @@ jobs:
         env:
           PIO_TARGET: ${{ matrix.target }}
           ARTIFACT_TYPE: ${{ matrix.artifact }}
-          UPDATE_SYMBOL: ${{ matrix.update }}
+          UPDATE_METHOD: ${{ matrix.update }}
         run: |
           # A repeater must keep its standard update method (nRF52: BLEDfu, ESP32: AsyncElegantOTA).
           args=()
-          if [[ -n "$UPDATE_SYMBOL" ]]; then
-            args+=(--require-symbol "$UPDATE_SYMBOL")
+          if [[ -n "$UPDATE_METHOD" ]]; then
+            args+=(--require-update-method "$UPDATE_METHOD")
           fi
           python scripts/check-bbn-build.py firmware-build.log \
             ".pio/build/$PIO_TARGET" "$ARTIFACT_TYPE" --compare-vanilla "$PIO_TARGET" "${args[@]}"
