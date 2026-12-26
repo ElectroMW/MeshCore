@@ -92,7 +92,8 @@ code. [Repeater CLI reference](./docs/cli_commands.md)
 
 An admin can run `identity sign <data_hex>` over the mesh or USB to sign a
 verification challenge from a service. The reply contains the signature in
-hex. [Identity signing CLI reference](./docs/cli_commands.md#sign-data-with-this-nodes-identity)
+hex. The service verifies the versioned owner-proof message.
+[Identity signing CLI reference](./docs/cli_commands.md#sign-an-owner-proof-challenge-with-this-nodes-identity)
 
 ### Repeater settings on ESP32
 

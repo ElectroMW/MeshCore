@@ -3,6 +3,7 @@
 #include "BbnBrewVersion.h"
 #include "AtomicFile.h"
 #include "PowerProfile.h"
+#include "OwnerProof.h"
 #include "AdvertDataHelpers.h"
 #include "TxtDataHelpers.h"
 #include <RTClib.h>
@@ -384,15 +385,17 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
       const char* hex = &command[13];
       while (*hex == ' ') hex++;
 
-      uint8_t data[64];
+      uint8_t data[mesh::ownerProof::MaxChallengeSize];
       size_t data_len = 0;
+      uint8_t message[mesh::ownerProof::MessageSize];
       if (*hex == 0) {
         strcpy(reply, "Usage: identity sign <data_hex>");
-      } else if (!parseHexBytes(data, sizeof(data), hex, &data_len)) {
+      } else if (!parseHexBytes(data, sizeof(data), hex, &data_len) ||
+                 !mesh::ownerProof::encode(message, data, data_len)) {
         strcpy(reply, "Error: data must be 1-64 bytes hex");
       } else {
         uint8_t signature[SIGNATURE_SIZE];
-        _callbacks->getSelfId().sign(signature, data, data_len);
+        _callbacks->getSelfId().sign(signature, message, sizeof(message));
         strcpy(reply, "> ");
         mesh::Utils::toHex(&reply[2], signature, SIGNATURE_SIZE);
       }
