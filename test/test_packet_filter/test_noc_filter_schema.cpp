@@ -176,6 +176,42 @@ TEST_F(NocFilterTest, TrustedTransitCanPassPauseWithoutApplyingRulesLocally) {
   EXPECT_EQ(verified, Epoch);
 }
 
+TEST_F(NocFilterTest, OnlyAFreshSignedPartIsReportedVerified) {
+  uint32_t verified = 0;
+  ASSERT_EQ(send(all({0x13}), Epoch, &verified), Result::Applied);
+  EXPECT_EQ(verified, Epoch);
+  // Correctly signed, but already applied: a replay earns no exemption.
+  EXPECT_EQ(send(all({0x13}), Epoch, &verified), Result::Replay);
+  EXPECT_EQ(verified, 0u);
+  EXPECT_EQ(send(all({0x13}), Epoch - 1, &verified), Result::Replay);
+  EXPECT_EQ(verified, 0u);
+  ASSERT_EQ(send(all({0x13}), Epoch + 1, &verified), Result::Applied);
+  EXPECT_EQ(verified, Epoch + 1);
+}
+
+TEST_F(NocFilterTest, StalePartForAnotherNodeOrSchemaIsNotVerifiedOnceARevisionIsHeld) {
+  const std::vector<uint8_t> anotherNode{3, 1, 0xC3, 0xB2, 0xA1, 0x13};
+  uint32_t verified = 0;
+  ASSERT_EQ(send(all({0x13}), Epoch + 5), Result::Applied);
+  EXPECT_EQ(send(anotherNode, Epoch + 4, &verified), Result::NoTarget);
+  EXPECT_EQ(verified, 0u);
+  EXPECT_EQ(send(all({0x13}), Epoch + 4, &verified, nullptr, 3), Result::Unsupported);
+  EXPECT_EQ(verified, 0u);
+  EXPECT_EQ(send(anotherNode, Epoch + 6, &verified), Result::NoTarget);
+  EXPECT_EQ(verified, Epoch + 6);
+}
+
+TEST_F(NocFilterTest, ReplayedPartDoesNotPassTheForwardingPauseAtTheCaller) {
+  // The caller (MyMesh::onGroupDataRecv) grants the pause bypass only for a nonzero verified revision.
+  ASSERT_EQ(send(all({0x13}), Epoch), Result::Applied);
+  ASSERT_TRUE(filter.setForwardingPaused(true, millis()));
+  auto control = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_DATA);
+  uint32_t verified = 0;
+  ASSERT_EQ(send(all({0x13}), Epoch, &verified), Result::Replay);
+  ASSERT_EQ(verified, 0u);
+  EXPECT_FALSE(filter.allowsForwardingDuringPause(&control, millis()));
+}
+
 TEST_F(NocFilterTest, ChannelAliasesMatchOnlyTheirConfiguredLocalKeys) {
   const char* const names[] = {"Public", "#test", "#wardriving", "#ping", "#bot", "#testing", "#weather"};
   auto packet = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);

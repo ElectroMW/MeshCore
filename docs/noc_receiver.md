@@ -22,13 +22,13 @@ the receiver.
 | `noc reset` | Clear all publisher and group enrollment, restore `#noc` and turn off channel-tag opt-in |
 
 `noc caps` returns one line, for example
-`NOC schemas=01,02 chanhash=off spamfeed=on fields=18 fw=0.7.0-dev.12 last=applied rev=7 ago=34s`.
+`NOC schemas=01,02 chanhash=off spamfeed=on fields=18 fw=0.7.0-dev.13 last=applied rev=7 ago=34s`.
 `fields` is the highest rule field the build understands, as two hex digits. A rule that carries a
 higher field is skipped whole, so a publisher can use it to decide whether to send a fallback rule.
 `fw` is the BBN Brew version (builds without one omit it). `last` is the result of the most recent
 feed part received on the NOC channel: `applied`, `replay`, `rejected`, `untrusted`, `unsupported`,
 `notarget` (valid but addressed to someone else), `invalid`, or `none` since boot. `rev` is the signed
-revision, present only when the signature verified. `ago` is seconds since it arrived. The result is
+revision, present only for a fresh signed part (applied, rejected, unsupported or notarget); a replay and an untrusted or invalid frame carry none. `ago` is seconds since it arrived. The result is
 kept in RAM only. Fields are appended, so parse by `key=value`.
 Schema IDs are two-digit hexadecimal values separated by commas, or `none`
 when no filter schema handler is registered. `chanhash` is `on` or `off`.
@@ -98,12 +98,14 @@ rules never edit the saved local rule table.
 See the [schema reference](https://github.com/ElectroMW/meshcore-noc-protocol/blob/main/docs/filter-schemas-v1.md)
 for the exact records.
 
-During a forwarding pause, a valid NOC signature from a publisher trusted
-by that repeater permits the packet to pass the pause, even if it targets another
-node. Replay checks govern local application. Local filters, hop limits,
-and routing checks still apply. The proof is
+During a forwarding pause, a fresh NOC part with a valid signature from a publisher
+trusted by that repeater permits the packet to pass the pause, even if it targets another
+node. Fresh means it passes the replay check: a revision and part this repeater already
+holds, or an older revision, is a replay and gets no exemption, even though its signature
+is good. Local filters, hop limits, and routing checks still apply. The proof is
 confined to that received packet. Public channel access alone grants no exception.
-Feed filters skip verified NOC packets in both forwarding modes.
+Feed filters skip fresh verified NOC packets in both forwarding modes.
+A replayed part can therefore be dropped by a feed rule.
 Local filter rules remain in force.
 
 Schema 02 version 01 adds `E1 02 <mode> <threshold>` for the firmware's spam engine.

@@ -163,20 +163,22 @@ Result Receiver::receive(const uint8_t* key, const uint8_t* payload, size_t size
   size_t index = first;
   while (index < limit && !_verify(_publishers[index].key, payload + signedSize, message, signedSize + 2)) ++index;
   if (index == limit) return Result::Untrusted;
-  if (verifiedRevision) *verifiedRevision = part.revision;
-  if (!handler) return Result::Unsupported;
-  if (!matched) return Result::NoTarget;
 
   Publisher& publisher = _publishers[index];
   part.publisher = publisher.key;
   const uint16_t bit = uint16_t(1u << part.index);
   // A restored revision has no live parts. Require a newer revision to
   // restore policy after boot, rather than giving old parts fresh leases.
-  if (part.revision < publisher.revision ||
+  const bool replay = part.revision < publisher.revision ||
       (part.revision == publisher.revision &&
-       (!publisher.parts || part.total != publisher.total || (publisher.parts & bit)))) {
-    return Result::Replay;
-  }
+       (!publisher.parts || part.total != publisher.total || (publisher.parts & bit)));
+  // Only a fresh part (one that passes the replay check) is reported as verified.
+  // The caller exempts verified parts from feed drops and the forwarding pause,
+  // so an old but correctly signed part must not earn that exemption.
+  if (verifiedRevision && !replay) *verifiedRevision = part.revision;
+  if (!handler) return Result::Unsupported;
+  if (!matched) return Result::NoTarget;
+  if (replay) return Result::Replay;
   if (!handler->apply(part)) return Result::Rejected;
   if (part.revision != publisher.revision) publisher.parts = 0;
   publisher.revision = part.revision;

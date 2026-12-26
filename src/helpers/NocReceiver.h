@@ -106,6 +106,8 @@ public:
 
   // A caller that needs to authenticate transit may provide verifiedRevision.
   // Verification then also runs for valid packets outside the local target/schema.
+  // It is set only for a fresh part: correctly signed, and not a replay of a
+  // revision and part this receiver already holds. A replay gets 0.
   Result receive(const uint8_t* key, const uint8_t* payload, size_t size, uint32_t* verifiedRevision = nullptr);
   Result receiveGroupData(const uint8_t* key, const uint8_t* plaintext, size_t size,
                           uint32_t* verifiedRevision = nullptr);

@@ -164,10 +164,10 @@ TEST_F(NocAdminCli, CapabilitiesShowTheLastFeedPartResultAndItsAge) {
   EXPECT_EQ(repeater.onGroupData(channel, good.data(), good.size()), 7u);
   g_mock_millis = 6000;
   EXPECT_NE(caps().find(head + " last=applied rev=7 ago=5s"), std::string::npos) << caps();
-  // The same revision and part again is a replay, still verified.
+  // The same revision and part again is a replay: signed, but not fresh, so no rev.
   g_mock_millis = 7000;
   repeater.onGroupData(channel, good.data(), good.size());
-  EXPECT_NE(caps().find(" last=replay rev=7 ago=0s"), std::string::npos) << caps();
+  EXPECT_NE(caps().find(" last=replay ago=0s"), std::string::npos) << caps();
   // Signed by a key that is not trusted: untrusted, and no verified revision.
   const auto stranger = part(8, otherKey, otherSecret);
   repeater.onGroupData(channel, stranger.data(), stranger.size());
