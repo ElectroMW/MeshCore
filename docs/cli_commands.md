@@ -503,13 +503,23 @@ Refer to the node's manual for the correct settings to use.
 
 ---
 
-#### Sign data with this node's identity
+#### Sign an owner-proof challenge with this node's identity
 **Usage:** `identity sign <data_hex>`
 
 **Parameters:**
 - `data_hex`: 1-64 bytes encoded as hex
 
 **Returns:** Ed25519 signature encoded as hex
+
+Verify against the node's public key and this exact 128-byte message.
+
+1. ASCII `MeshCore owner proof v1` followed by one NUL byte.
+2. One byte containing the challenge length.
+3. The decoded challenge bytes, followed by zero bytes to reach 128 bytes.
+
+This uses ordinary Ed25519 over the entire message. Earlier versions signed
+the decoded challenge directly. Verifiers for owner proofs must use the
+versioned message.
 
 ---
 
