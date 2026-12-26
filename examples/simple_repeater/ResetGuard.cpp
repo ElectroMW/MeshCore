@@ -99,7 +99,7 @@ void resetLogCLI(ResetLog& log, const char* command, char* reply) {
 #if defined(NRF52_PLATFORM)
 
 #include <nrf.h>
-#include "NrfOtaLayout.h"
+#include "NrfWatchdog.h"
 
 static ResetCause s_boot_cause = RESET_CAUSE_NORMAL;
 
@@ -117,10 +117,10 @@ void resetGuardBoot() {
   if (marker == RESET_FAULT_MARKER) NRF_POWER->GPREGRET2 = 0;
   // readResetReason() is the copy the core took before it cleared RESETREAS.
   s_boot_cause = resetCauseNrf52(readResetReason(), marker);
-  nrf_ota::wdtStart();   // no-op when Stage0 or a previous boot left it running
+  nrf_wdt::wdtStart();   // no-op when a previous boot left it running
 }
 
-void resetGuardFeed() { nrf_ota::wdtFeed(); }
+void resetGuardFeed() { nrf_wdt::wdtFeed(); }
 ResetCause resetGuardCause() { return s_boot_cause; }
 
 #elif defined(ESP32)

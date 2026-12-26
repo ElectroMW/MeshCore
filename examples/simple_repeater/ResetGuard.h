@@ -5,10 +5,8 @@
 // operator must be able to see remotely that it did. Three parts:
 //
 //   1. A watchdog, fed once per pass of the main loop.
-//      nRF52: the hardware WDT, same registers and configuration the OTA
-//      Stage0 loader uses (NrfOtaLayout.h), so whichever starts it first the
-//      other finds it running. It pauses while the CPU sleeps, so a
-//      powersaving or RXPS node that sleeps for long stretches cannot trip it;
+//      nRF52: the hardware WDT (NrfWatchdog.h). It pauses while the CPU
+//      sleeps, so a powersaving or RXPS node that sleeps for long stretches cannot trip it;
 //      the cost is that a task blocked forever with the CPU asleep is not
 //      caught. A soft reset leaves it running, and it cannot be stopped.
 //      ESP32: a periodic esp_timer that panics when the loop has not fed it.
@@ -49,8 +47,8 @@ enum ResetCause : uint8_t {
 // NRF52Board keeps in the same register.
 #define RESET_FAULT_MARKER 0x46      // 'F'
 
-// ESP32 loop watchdog timeout. Generous: one OTA arm erases a whole app
-// partition before the loop runs again.
+// ESP32 loop watchdog timeout. Generous: a long flash erase or filesystem
+// format can keep the loop from running for a while.
 #ifndef RESET_GUARD_ESP32_TIMEOUT_MS
   #define RESET_GUARD_ESP32_TIMEOUT_MS 120000UL
 #endif

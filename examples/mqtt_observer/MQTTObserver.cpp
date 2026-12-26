@@ -100,7 +100,7 @@ MQTTObserver::MQTTObserver()
       _runtime_config{}, _work_config{}, _io_config{}, _save_record{}, _load_record{},
       _config_mux(portMUX_INITIALIZER_UNLOCKED), _queue_mux(portMUX_INITIALIZER_UNLOCKED),
       _queue(), _raw_stager(), _brokers{}, _wifi_started(false),
-      _recover_requested(false), _station_request(false), _web_ota_hold(false),
+      _recover_requested(false), _web_ota_hold(false),
       _queue_disconnected_since(0), _last_ntp_request(0),
       _device_id{}, _json{},
       _state(STATE_OFF), _save_state(), _received(0), _published(0),
@@ -623,12 +623,10 @@ void MQTTObserver::worker() {
     for (size_t i = 0; i < MQTT_OBSERVER_MAX_BROKERS; i++)
       have_ready_broker = have_ready_broker || ready(_work_config, i);
 
-    // A ready broker owns the station; a consumer (the web uploader or a
-    // release download) can request it on its own. With neither, Wi-Fi stays
-    // down. Both cases share the join and NTP path below, so the clock is set
-    // whenever the station is up, broker or not.
-    const bool requested = _station_request.load(std::memory_order_relaxed) ||
-                           _web_ota_hold.load(std::memory_order_relaxed);
+    // A ready broker owns the station; the web uploader can request it on its
+    // own. With neither, Wi-Fi stays down. Both cases share the join and NTP
+    // path below, so the clock is set whenever the station is up, broker or not.
+    const bool requested = _web_ota_hold.load(std::memory_order_relaxed);
     bool station_wanted = MQTTObserverOtaStationPolicy::stationWanted(
         have_ready_broker, requested, _work_config.wifi_ssid[0]);
     if (!station_wanted) {
@@ -1095,23 +1093,18 @@ bool MQTTObserver::handleCommand(char* command, char* reply) {
 #if defined(ADMIN_PASSWORD) && !defined(DISABLE_WIFI_OTA)   // matches ESP32Board's OTA gate
   if (MQTTObserverOtaStationPolicy::isOtaCommand(command)) {
     // The web uploader needs the station associated before the common CLI
-    // prints its LAN address. An online fetch only arms the request: its reply
-    // must be immediate, and the worker associates in the background.
+    // prints its LAN address.
     portENTER_CRITICAL(&_config_mux);
     bool have_credentials = _config.wifi_ssid[0] != 0;
     portEXIT_CRITICAL(&_config_mux);
     if (MQTTObserverOtaStationPolicy::wantsStation(have_credentials,
                                                   WiFi.status() == WL_CONNECTED)) {
-      if (MQTTObserverOtaStationPolicy::isOnlineFetchCommand(command)) {
-        _station_request.store(true, std::memory_order_relaxed);
-      } else {
-        // The uploader keeps its link until reboot, independent of online OTA.
-        _web_ota_hold.store(true, std::memory_order_relaxed);
-        uint32_t started = millis();
-        while (WiFi.status() != WL_CONNECTED &&
-               millis() - started < MQTTObserverOtaStationPolicy::kAssociateTimeoutMs) {
-          vTaskDelay(pdMS_TO_TICKS(100));
-        }
+      // The uploader keeps its link until reboot.
+      _web_ota_hold.store(true, std::memory_order_relaxed);
+      uint32_t started = millis();
+      while (WiFi.status() != WL_CONNECTED &&
+             millis() - started < MQTTObserverOtaStationPolicy::kAssociateTimeoutMs) {
+        vTaskDelay(pdMS_TO_TICKS(100));
       }
     }
     return false;   // the common CLI serves the page (station or hotspot)

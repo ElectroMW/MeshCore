@@ -54,11 +54,8 @@
 #include "MeshClockSync.h"
 #include "Radio2.h"
 #include "HamMode.h"
-#include "OtaUpdate.h"
 #ifdef WITH_MQTT_OBSERVER
 #include "../mqtt_observer/MQTTObserver.h"
-#include "OnlineOtaCore.h"
-#include "OnlineOtaNet.h"
 #endif
 
 #ifdef WITH_BRIDGE
@@ -164,26 +161,6 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   FleetManager fleet;
   ChatBot bot;
   MeshClockSync meshClock;
-  OtaUpdate ota;
-  // One OTA frame accepted in the receive path and applied by loop(): the
-  // flash writes and whole-image hashes behind OtaUpdate::onFrame() stay out
-  // of onPeerDataRecv() and off its deep stack. A frame that arrives while the
-  // slot is taken is dropped; the client's ask/resume protocol re-sends it.
-  struct OtaPending {
-    bool busy;
-    bool flood;
-    uint8_t frame_len;
-    uint8_t path_len;
-    uint8_t path_hash_size;
-    uint32_t timestamp;
-    ClientInfo* client;
-    uint8_t secret[PUB_KEY_SIZE];
-    uint8_t path[MAX_PATH_SIZE];
-    uint8_t frame[MAX_PACKET_PAYLOAD];
-  } ota_pending = {};
-  bool otaDefer(mesh::Packet* packet, ClientInfo* client, const uint8_t* secret,
-                uint32_t timestamp, const uint8_t* payload, size_t payload_len);
-  void otaService();
   Radio2DeviceImpl radio2_device;
   Radio2 radio2;
   HamMode ham;
@@ -196,8 +173,6 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   bool rx_forward_allowed = true;
 #ifdef WITH_MQTT_OBSERVER
   MQTTObserver mqttObserver;
-  OnlineOtaNetEsp32 onlineOtaNet;
-  OnlineOtaCore onlineOta;
   // supplies the observer's status-message stats from live node state
   static void mqttStatusStats(void* context, MQTTObserverFormat::StatusStats& stats);
 #endif
@@ -312,14 +287,6 @@ protected:
                         uint32_t delay_millis, uint8_t path_hash_size);
 
 public:
-  // Boot-time OTA verdict, called from setup() before the radio and mesh start.
-  void otaEarlyBootCheck(FILESYSTEM* fs, mesh::MainBoard* board) {
-    ota.earlyBootCheck(fs, board);
-  }
-
-  /// True when a boot-time rollback was already triggered.
-  bool otaRadioInitFailed() { return ota.radioInitFailed(); }
-
   MyMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::MillisecondClock& ms, mesh::RNG& rng, mesh::RTCClock& rtc, mesh::MeshTables& tables);
 
   void begin(FILESYSTEM* fs);
@@ -337,7 +304,7 @@ public:
 
   // prefs.json is saved lazily: a burst of `set` commands costs one write.
   // flushPrefs() writes a pending change now; it runs before any command that
-  // is not a set (so before reboot, poweroff, erase, ota apply) and
+  // is not a set (so before reboot, poweroff, erase) and
   // before a button power-off.
   void savePrefs() override { prefs_save.markDirty(); }
   __attribute__((noinline)) void flushPrefs();

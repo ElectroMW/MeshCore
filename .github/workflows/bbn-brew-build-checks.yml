@@ -22,19 +22,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {target: Heltec_v3_repeater, artifact: merged}
+          - {target: Heltec_v3_repeater, artifact: merged, update: AsyncElegantOTA}
           - {target: Heltec_v3_room_server, artifact: merged}
-          - {target: heltec_v4_repeater, artifact: merged}
+          - {target: heltec_v4_repeater, artifact: merged, update: AsyncElegantOTA}
           - {target: heltec_v4_companion_radio_ble, artifact: merged}
-          - {target: heltec_v4_r8_repeater, artifact: merged}
-          - {target: Tbeam_SX1276_repeater, artifact: merged}
-          - {target: RAK_4631_repeater, artifact: dfu}
+          - {target: heltec_v4_r8_repeater, artifact: merged, update: AsyncElegantOTA}
+          - {target: Tbeam_SX1276_repeater, artifact: merged, update: AsyncElegantOTA}
+          - {target: RAK_4631_repeater, artifact: dfu, update: BLEDfu}
           - {target: RAK_4631_companion_radio_ble, artifact: dfu}
           - {target: RAK_4631_room_server, artifact: dfu}
-          - {target: Xiao_nrf52_repeater, artifact: dfu}
+          - {target: Xiao_nrf52_repeater, artifact: dfu, update: BLEDfu}
           - {target: Xiao_nrf52_companion_radio_ble, artifact: dfu}
-          - {target: SenseCap_Solar_repeater, artifact: dfu}
-          - {target: ikoka_nano_nrf_e22p_30dbm_repeater, artifact: dfu}
+          - {target: SenseCap_Solar_repeater, artifact: dfu, update: BLEDfu}
+          - {target: ikoka_nano_nrf_e22p_30dbm_repeater, artifact: dfu, update: BLEDfu}
           - {target: wio_wm1110_repeater, artifact: hex}
           - {target: Xiao_rp2040_repeater, artifact: uf2}
           - {target: PicoW_repeater, artifact: uf2}
@@ -64,9 +64,15 @@ jobs:
         env:
           PIO_TARGET: ${{ matrix.target }}
           ARTIFACT_TYPE: ${{ matrix.artifact }}
-        run: >-
-          python scripts/check-bbn-build.py firmware-build.log
-          ".pio/build/$PIO_TARGET" "$ARTIFACT_TYPE" --compare-vanilla "$PIO_TARGET"
+          UPDATE_SYMBOL: ${{ matrix.update }}
+        run: |
+          # A repeater must keep its standard update method (nRF52: BLEDfu, ESP32: AsyncElegantOTA).
+          args=()
+          if [[ -n "$UPDATE_SYMBOL" ]]; then
+            args+=(--require-symbol "$UPDATE_SYMBOL")
+          fi
+          python scripts/check-bbn-build.py firmware-build.log \
+            ".pio/build/$PIO_TARGET" "$ARTIFACT_TYPE" --compare-vanilla "$PIO_TARGET" "${args[@]}"
 
       - name: Upload build log
         if: ${{ !cancelled() }}

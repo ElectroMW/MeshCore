@@ -1001,14 +1001,9 @@ TEST(MQTTObserverOtaStationPolicy, ArmsOnlyForStartOtaWithCredentialsAndNoLink) 
   EXPECT_FALSE(keepStation(false, true));
 }
 
-TEST(MQTTObserverOtaStationPolicy, OnlyTheStartVerbRequestsTheStation) {
+TEST(MQTTObserverOtaStationPolicy, OnlyStartOtaRequestsTheStation) {
   using namespace MQTTObserverOtaStationPolicy;
-  EXPECT_TRUE(isOtaCommand("ota fetch start"));
-  EXPECT_TRUE(isOnlineFetchCommand("ota fetch start"));
-  EXPECT_FALSE(isOnlineFetchCommand("ota fetch ver 1.18.0-dev.11"));
-  EXPECT_FALSE(isOnlineFetchCommand("ota fetch sha sha256:abc"));
-  EXPECT_FALSE(isOnlineFetchCommand("ota fetch start now"));
-  EXPECT_FALSE(isOnlineFetchCommand(nullptr));
+  EXPECT_FALSE(isOtaCommand("ota fetch start"));   // the online update command is gone
 
   EXPECT_TRUE(stationWanted(true, false, false));   // a ready broker wins
   EXPECT_TRUE(stationWanted(false, true, true));

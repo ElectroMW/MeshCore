@@ -68,6 +68,33 @@ class DiagnosticComparisonTest(unittest.TestCase):
                     self.assertEqual(check.main(), 1)
                 self.assertIn("Also in vanilla", report.getvalue())
 
+    def run_symbol_check(self, elf_bytes, symbol):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / "firmware-build.log"
+            log.write_text("")
+            (root / "firmware.uf2").write_bytes(b"test")
+            if elf_bytes is not None:
+                (root / "firmware.elf").write_bytes(elf_bytes)
+            args = ["check-bbn-build", str(log), str(root), "uf2", "--require-symbol", symbol]
+            with patch.object(sys, "argv", args):
+                with redirect_stdout(io.StringIO()) as report:
+                    return check.main(), report.getvalue()
+
+    def test_standard_update_method_present_passes(self):
+        status, _ = self.run_symbol_check(b"\x7fELF..._ZN6BLEDfu5beginEv...", "BLEDfu")
+        self.assertEqual(status, 0)
+
+    def test_lost_standard_update_method_fails(self):
+        status, report = self.run_symbol_check(b"\x7fELF...nothing here...", "AsyncElegantOTA")
+        self.assertEqual(status, 1)
+        self.assertIn("standard update method was lost", report)
+
+    def test_missing_elf_fails_the_update_check(self):
+        status, report = self.run_symbol_check(None, "BLEDfu")
+        self.assertEqual(status, 1)
+        self.assertIn("Missing", report)
+
     def test_known_dependency_notices_are_skipped(self):
         log = "\n".join(sorted(check.KNOWN_PACKAGE_NOTICES))
         self.assertEqual(self.parse(log), [])

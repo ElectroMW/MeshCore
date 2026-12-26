@@ -110,16 +110,6 @@ should not need to explore beyond them before making a change.
   decoupling from the filter, credit to NebraskaMesh/MeshCore-Ham, and the
   operator's responsibility for power levels and identification. First stop for
   any ham-mode question.
-- LoRa OTA: over-the-air firmware update for repeaters (`OtaUpdate.*`,
-  `NrfOtaLayout.h`, `QspiStaging.h`, `boards/nrf_ota_stage0/`). The user
-  manual, Android/Linux app and hardware bench live in
-  `MeshCoreRepeaterManager`; `OtaUpdate.h` is the authoritative wire spec. The
-  frozen contract is in *Compatibility & frozen contracts*.
-- `ONLINE_OTA.md`: online OTA over WiFi for repeater observer builds: the
-  `ota fetch ver`/`ota fetch sha`/`ota fetch start` commands, `ota net`
-  progress, the frozen `ota status` line, digest syntax, errors and limits,
-  fleet recipes. Observer-only: setting ver/sha touches no WiFi, and
-  non-observer builds compile no adapter.
 
 **New top-level features need two docs in the same commit:** a paragraph in
 `README.md` describing the feature, and a dedicated user-focused guide covering
@@ -173,30 +163,7 @@ documentation, not optional docs.
   `/ham_cfg` record (magic `HAMC`, CRC-16). Uses `CliUtil.h` and
   `PersistUtil.h`; the one upstream hook is `Dispatcher::onBeforeTransmit()`.
   Fully decoupled from the filter.
-- `OtaUpdate.h/.cpp`, `QspiStaging.h`: LoRa OTA engine: the `ota` CLI (`stage`,
-  `status`, `apply`, `abort`, `rollback`), the `/ota_pend` boot-health marker
-  and attempt counter, the boot-time verdict (`earlyBootCheck`) that rolls back
-  a freshly applied image after bad boots, ESP32 partition glue (`Esp32SlotIo`),
-  and the all-state `OP_INFO` handshake. Ops ride inside admin REQ/RESPONSE
-  datagrams (`REQ_TYPE_OTA`, dispatched by `handleRequest`); the boot-health
-  probe is the one zero-hop RAW_CUSTOM `OP_NOP`. Also exposes the local staging
-  API (`beginLocalStage`/`appendLocalStage`/`finishLocalStage`/`cancelLocalStage`)
-  used by the online download and the appended `0x40` feature bit. Frozen
-  replies and report layouts are unchanged. `QspiStaging.h` holds the pure QSPI
-  staging arithmetic (word alignment, lazy page erase, unflushed tail),
-  host-tested separately from the `QspiSlotIo` nrfx adapter.
-  `boards/nrf_ota_stage0/` starts a 60 s hardware watchdog for a copy job and
-  the trial boot that follows, fed by the app's `loop()`; a boot with no OTA
-  work has none.
-- `OnlineOtaPolicy.h`: pure, Arduino-free version normalization, SHA-256 token
-  parsing and release URL construction. The release tag prefix macro is here.
-- `OnlineOtaCore.h/.cpp`: RAM-only async download state machine (wifi, clock,
-  asset, verify, ready, error) driven one bounded step per `loop()`. Three CLI
-  steps (ver, sha, start) store inputs before any network work. No persistence.
-- `OnlineOtaNet.h/.cpp`: narrow network interface and ESP32 observer adapter:
-  station request, HTTPS GET with the framework CA bundle, bounded redirects,
-  Content-Length via `contentLength()` and one reused small chunk. Compiled
-  only under `ESP32 && WITH_MQTT_OBSERVER`.
+- `NrfWatchdog.h`: the nRF52 hardware watchdog registers used by `ResetGuard`.
 - `MyMesh.cpp/.h`: upstream files carrying the fork's hook lines
   (`allowPacketForward`, `onGroupDataRecv`, `logRx` (profile stamp and ack
   repeat detector), `logRxRaw`/`logRx`/`logTx` observer capture,
@@ -274,18 +241,14 @@ CLI report), `test/test_radio2/` (profile metadata, outbound peek, policy
 matrix, timing bounds, scheduler states, deferred apply, persistence, CLI) and
 `test/test_mqtt_observer/` (config/record framing, URI/topic builders, CLI and
 slot parsing, JWT renewal, connect gates, queue/retry, liveness probe, JSON
-schema), `test/test_ota/` (session state machine, frozen status line, hash
-reports, local staging, QSPI staging arithmetic), `test/test_online_ota/`
-(version and digest parsing, URL construction, every core phase and error with
-a fake network, CLI replies and local staging).
+schema).
 Test-only shims: `NativeShim.h`, `NativeTestStubs.cpp`, `RegionMapStub.cpp`,
 `FilterTestHelpers.h`, `CliReplyHelper.h`.
 
 ## Current state & next milestone
 
 The integration branch is `repeater-filter` (dev); `repeater-filter-stable` is
-the stable channel. `OtaUpdate.h` is the authoritative spec for LoRa OTA and
-the app side lives in `MeshCoreRepeaterManager`. Current build and release
+the stable channel. Current build and release
 state lives in `RELEASE_NOTES.md` and the workflows; do not duplicate it here.
 
 Some repeater targets fail on the upstream tree too and are deliberately left
@@ -349,9 +312,6 @@ These are accepted residuals, recorded so nobody re-flags them:
 - Observer builds always create the worker task (1 Hz idle, Wi-Fi off with no
   broker configured).
 - The fresh first boot writes `/filter_cfg` once (the Public provision).
-- The OTA engine is compiled into every repeater build, where its loop-path hook
-  is a flag test and its per-TX hook compares one payload length. A node with no
-  pending apply and no traffic on the wire does no OTA work.
 
 ## Compatibility & frozen contracts
 
@@ -440,33 +400,6 @@ These are accepted residuals, recorded so nobody re-flags them:
    Fixing an engine bug does not, but it must not grow into a second dialect in
    two places.
 
-### LoRa OTA wire contract
-
-`OtaUpdate.h` is the authoritative spec. The app side lives in
-`MeshCoreRepeaterManager`; the two halves must stay in sync.
-
-1. Ops ride inside ordinary encrypted REQ/RESPONSE datagrams (`REQ_TYPE_OTA`),
-   never a new payload type.
-2. The op stream is inert unless armed by an operator (`ota stage` plus token),
-   and a staged image boots only after a SHA-256 gate.
-3. `OP_INFO` is the capability handshake, answered in every state. Its report
-   carries target id, slot size, max literal, feature bits, running firmware
-   version and the running image's SHA-256, taken over exactly the bytes an
-   update wrote (image length from the ESP image header, appended digest
-   included), so it equals the hash of the app's own `.bin` and is the
-   delta-base identity. All zeros means "cannot tell".
-4. The wire contract is append-only and frozen: new features add new op codes
-   or report bits, never change existing ones.
-5. `REQ_TYPE_OTA` is fork-private `0xA0`, outside upstream's `0x01..0x09` REQ
-   range (`0x08` is upstream's `subscribe`); the app's `reqTypeOta` constant
-   changes with it.
-
-### Frozen terminology
-
-The OTA transport is the format, not a draft awaiting a successor. Do not
-introduce "wire v2" or similar naming in docs or comments, and do not rename
-the existing op stream. Nodes in the field predate any such release.
-
 ## Principle of least surprise
 
 CLI and filter semantics must work the way a user would guess without reading
@@ -523,22 +456,17 @@ Fork-owned files (free to edit):
 - `examples/simple_repeater/MeshClockSync.h/.cpp`, `MeshClockSyncConfig.h`,
   `BuildEpoch.h`
 - `examples/simple_repeater/Radio2.h/.cpp`, `Radio2Config.h`
-- `examples/simple_repeater/OtaUpdate.h/.cpp`, `NrfOtaLayout.h`,
-  `QspiStaging.h`, `boards/nrf_ota_stage0/`, `ota_targets.ini`
-- `examples/simple_repeater/OnlineOtaPolicy.h`, `OnlineOtaCore.h/.cpp`,
-  `OnlineOtaNet.h/.cpp`
 - `src/helpers/PowerProfile.h/.cpp`,
   `src/helpers/radiolib/RXPowerSaving.h/.cpp`, `RXPowerSavingCLI.h/.cpp`,
   `src/helpers/radiolib/SX1262RxPowerSaving.h`,
   `src/helpers/radiolib/RadioProfileControl.h`
 - `test/test_packet_filter/`, `test/test_fleet/`, `test/test_battery_gate/`,
   `test/test_mesh_clock/`, `test/test_rx_power_saving/`, `test/test_radio2/`,
-  `test/test_mqtt_observer/`, `test/test_ota/`, `test/test_online_ota/`
+  `test/test_mqtt_observer/`
 - `examples/mqtt_observer/`, `observer_targets.ini`
 - `FILTER.md`, `FLEET.md`, `BATTERY.md`, `MESHCLOCK.md`, `POWER.md`,
-  `RADIO2.md`, `MQTT_OBSERVER.md`, `ONLINE_OTA.md`
-- `scripts/local-release-build.sh`, `scripts/rename-ota-assets.py`,
-  `scripts/nrf52_seed_install.py`, `scripts/qspi-pins.py`, `scripts/tests/`
+  `RADIO2.md`, `MQTT_OBSERVER.md`
+- `scripts/local-release-build.sh`, `scripts/tests/`
 - `.github/workflows/filter-release.yml`, `sync-upstream.yml`,
   `.github/workflows/promote-stable.yml`
 - `.github/actions/open-conflict-issue/` (`setup-build-environment/` next to
@@ -549,7 +477,7 @@ handful of lines, not a fork interleaved into upstream code. Those files are
 `examples/simple_repeater/MyMesh.h/.cpp` (the hooks the features call),
 `build.sh` (observer commands and `build_observer_firmwares`), `platformio.ini`
 (the fork's native and sanitizer environments and the `observer_targets.ini`
-and `ota_targets.ini` includes), small patches in `examples/companion_radio/` and
+include), small patches in `examples/companion_radio/` and
 `test/mocks/SHA256.h`, plus `README.md`, which is the fork's own. Everything
 else is upstream; apply the change discipline even more strictly there and
 match the existing style (`.clang-format`: 2-space indent, `camelCase`
@@ -626,9 +554,6 @@ where an upstream sync is most likely to conflict. Resolutions are mechanical:
   log, prunes a failed target's build tree and retries the failed set once with
   two workers after the main pass, so runner-resource flakes do not leave
   assets missing; a deterministic failure simply fails again.
-- nRF52 Stage0 seeds go over serial DFU (`adafruit-nrfutil dfu serial
-  --singlebank`), not a UF2 drag. The Adafruit bootloader validates a stored
-  CRC that a UF2 write does not update; serial DFU refreshes it.
 - `RELEASE_NOTES.md` holds pending release notes and `filter-release.yml` uses
   it verbatim as the body of every dev release. A stable release collects the
   bodies of the dev releases since the previous stable one, so it needs no
@@ -636,10 +561,7 @@ where an upstream sync is most likely to conflict. Resolutions are mechanical:
   that collection when curated stable notes are wanted. Update the pending file
   as changes land, since the gate cuts a release only when code, not docs,
   changed. Release tags use the `v` prefix; branch names and the workflow file
-  name keep `filter` for now. `OnlineOtaPolicy.h` holds the single tag-prefix
-  macro. `scripts/rename-ota-assets.py` and `scripts/rename-ota-tags.py` renamed
-  existing assets and releases in place through the GitHub API, keeping old tag
-  refs as aliases.
+  name keep `filter` for now.
 
 ## Change & git discipline
 

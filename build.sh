@@ -139,7 +139,7 @@ build_firmware() {
   fi
 
   # One naming standard: release assets and the embedded version are both
-  # v<version>, matching the online-OTA URL <env>-v<version>.bin.
+  # v<version>, matching the release asset name <env>-v<version>.bin.
   case "$FIRMWARE_VERSION" in v*) ;; *) FIRMWARE_VERSION="v$FIRMWARE_VERSION" ;; esac
 
   # firmware version and asset name carry the same sha-free v<version>

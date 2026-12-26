@@ -243,39 +243,11 @@ bounded best-effort queue that rides out broker outages.
 → Full guide, including the build targets, broker setup, CLI reference, and the
 message schema: **[MQTT_OBSERVER.md](./MQTT_OBSERVER.md)**
 
-### 📲 LoRa OTA
+### 📲 Updating a repeater
 
-ESP32 repeaters are updated over the mesh with the
-**[MeshCoreRepeaterManager](https://github.com/jhuebert/MeshCoreRepeaterManager)** app, the supported
-way to run an update. It talks to a stock companion over Bluetooth or TCP,
-stages the image in the inactive A/B slot, verifies it before applying, and
-boots it only when you confirm. If the new image cannot start its radio, the
-repeater flips back on its own.
-
-nRF52 repeaters are also supported through `*_repeater_ota` builds: external
-QSPI staging on boards with external flash, and a stripped dual slot on boards
-without it. Boards without a supported slot report the feature unsupported.
-The `ota status`, `ota abort` and `ota rollback` CLI commands are for
-diagnostics.
-
-→ Full guide: **[OTA.md](./OTA.md)**
-
-> **Partition change:** the 28 ESP32 repeaters still using `default.csv`, and
-> the other roles on those boards, need a full erase and merged reflash for OTA
-> headroom: 20 move to `min_spiffs.csv`, 8 16 MB boards to `default_16MB.csv`.
-> See [OTA.md](./OTA.md#action-required-esp32-repeater-partition-change) for the
-> affected targets and the backup procedure.
-
-### 🌐 Online OTA (observer builds)
-
-Observer repeaters can update straight from a GitHub release over WiFi. Set
-the version and the expected SHA-256 with `ota fetch ver` and `ota fetch sha`,
-then `ota fetch start` downloads the board's image in the background; `ota
-status` shows progress and `ota apply` reboots into the verified image. No
-manifest, GitHub API call or phone is needed, and the usual SHA-256 gate and
-rollback still apply.
-
-→ Full guide: **[ONLINE_OTA.md](./ONLINE_OTA.md)**
+Repeaters update through the standard methods only: `start ota` (Bluetooth DFU
+on nRF52, the Wi-Fi update page on ESP32) or USB. They do not accept firmware
+over the mesh or download it themselves.
 
 ### 🤖 Chat bot
 
@@ -328,8 +300,7 @@ Flash as you would stock firmware, then follow
 [POWER.md](./POWER.md) if the node runs on solar or battery,
 [RADIO2.md](./RADIO2.md) if it should listen on a second preset,
 [HAM.md](./HAM.md) if you are a licensed operator using dual TX power,
-[MQTT_OBSERVER.md](./MQTT_OBSERVER.md) if you flashed an observer build, or
-[ONLINE_OTA.md](./ONLINE_OTA.md) to update one over WiFi.
+[MQTT_OBSERVER.md](./MQTT_OBSERVER.md) if you flashed an observer build.
 Observer builds ship in the same releases as the plain repeater firmware.
 
 

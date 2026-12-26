@@ -69,8 +69,6 @@ extern "C" {
 #define REQ_TYPE_GET_ACCESS_LIST    0x05
 #define REQ_TYPE_GET_NEIGHBOURS     0x06
 #define REQ_TYPE_GET_OWNER_INFO     0x07     // FIRMWARE_VER_LEVEL >= 2
-// Fork-private: upstream's REQ types live in 0x01..0x09 (0x08 is 'subscribe').
-#define REQ_TYPE_OTA                0xA0     // OTA ops (admin only)
 
 #define REQ_TYPE_SUBSCRIBE           0x08
 #define REQ_TYPE_UNSUBSCRIBE         0x09
@@ -306,9 +304,6 @@ int MyMesh::handleRequest(ClientInfo *sender, uint32_t sender_timestamp, uint8_t
   // uint32_t now = getRTCClock()->getCurrentTimeUnique();
   // memcpy(reply_data, &now, 4);   // response packets always prefixed with timestamp
   memcpy(reply_data, &sender_timestamp, 4); // reflect sender_timestamp back in response packet (kind of like a 'tag')
-
-  // REQ_TYPE_OTA from an admin never reaches here: onPeerDataRecv() hands it
-  // to otaDefer() and loop() applies it.
 
   if (payload[0] == REQ_TYPE_GET_STATUS) {  // guests can also access this now
     RepeaterStats stats;
@@ -776,7 +771,6 @@ void MyMesh::logTx(mesh::Packet *pkt, int len) {
     bridge.sendPacket(pkt);
   }
 #endif
-  ota.onTxResult(pkt, true);
 
   if (_logging) {
     File f = openAppend(PACKET_LOG_FILE);
@@ -798,7 +792,6 @@ void MyMesh::logTx(mesh::Packet *pkt, int len) {
 
 void MyMesh::logTxFail(mesh::Packet *pkt, int len) {
   _cli_trace.complete(pkt, false);
-  ota.onTxResult(pkt, false);
   if (_logging) {
     File f = openAppend(PACKET_LOG_FILE);
     if (f) {
@@ -1033,65 +1026,6 @@ void MyMesh::handleAdminRecovery(AdminRecovery::Action action, const ClientInfo*
   handleCommand(sender_timestamp ? sender_timestamp : 1, command, reply, client);
 }
 
-// OTA ops from an admin client. The companion zero-pads the request plaintext
-// to a 16-byte block, so the frame carries its own length:
-// [REQ_TYPE_OTA][frame_len][frame...]; anything after frame_len bytes is
-// padding. Nothing is applied here: the frame and what the reply needs are
-// parked for otaService(). Returns true when the request was an OTA op
-// (parked, truncated or dropped), false when it is not one.
-bool MyMesh::otaDefer(mesh::Packet* packet, ClientInfo* client, const uint8_t* secret,
-                      uint32_t timestamp, const uint8_t* payload, size_t payload_len) {
-  if (payload_len < 2 || payload[0] != REQ_TYPE_OTA || !client->isAdmin()) return false;
-  const uint8_t flen = payload[1];
-  if (payload_len < (size_t)2 + flen || flen > sizeof(ota_pending.frame)) return true;   // truncated: no reply
-  if (ota_pending.busy) return true;   // one frame per loop pass: drop, the client re-sends
-  OtaPending& p = ota_pending;
-  p.busy = true;
-  p.client = client;
-  p.timestamp = timestamp;
-  p.frame_len = flen;
-  memcpy(p.frame, payload + 2, flen);
-  memcpy(p.secret, secret, sizeof(p.secret));
-  p.flood = packet->isRouteFlood();
-  p.path_len = packet->path_len;
-  memcpy(p.path, packet->path, sizeof(p.path));
-  p.path_hash_size = packet->getPathHashSize();
-  return true;
-}
-
-// Apply the parked OTA frame and send its report, routed exactly as
-// onPeerDataRecv() routes a REQ's response. Called from loop() right after the
-// mesh loop, so the frame is handled in the pass it arrived in.
-void MyMesh::otaService() {
-  if (!ota_pending.busy) return;
-  OtaPending& p = ota_pending;
-  p.busy = false;
-  uint8_t report[OTA_REPORT_MAX];
-  size_t rlen = ota.onFrame(p.frame, p.frame_len, report, sizeof(report));
-  if (rlen == 0) return;   // non-ask op (or nothing accepted): no response, like any unknown REQ
-  ClientInfo* client = p.client;
-  memcpy(reply_data, &p.timestamp, 4);   // reflect the sender timestamp, as handleRequest() does
-  memcpy(&reply_data[4], report, rlen);
-  const int reply_len = 4 + (int)rlen;
-  client->last_req_timestamp = p.timestamp;
-  client->last_activity = getRTCClock()->getCurrentTime();
-  if (p.flood) {
-    mesh::Packet* path = createPathReturn(client->id, p.secret, p.path, p.path_len,
-                                          PAYLOAD_TYPE_RESPONSE, reply_data, reply_len);
-    if (path) sendFloodReply(path, SERVER_RESPONSE_DELAY, p.path_hash_size);
-  } else {
-    mesh::Packet* reply =
-        createDatagram(PAYLOAD_TYPE_RESPONSE, client->id, p.secret, reply_data, reply_len);
-    if (reply) {
-      if (client->out_path_len != OUT_PATH_UNKNOWN) {
-        sendDirect(reply, client->out_path, client->out_path_len, SERVER_RESPONSE_DELAY);
-      } else {
-        sendFloodReply(reply, SERVER_RESPONSE_DELAY, p.path_hash_size);
-      }
-    }
-  }
-}
-
 void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, const uint8_t *secret,
                             uint8_t *data, size_t len) {
   int i = matching_peer_indexes[sender_idx];
@@ -1106,7 +1040,6 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
     memcpy(&timestamp, data, 4);
 
     if (timestamp > client->last_req_timestamp) { // prevent replay attacks
-      if (otaDefer(packet, client, secret, timestamp, &data[4], len - 4)) return;
       int reply_len = handleRequest(client, timestamp, &data[4], len - 4);
       if (reply_len == 0) return; // invalid command
 
@@ -1513,21 +1446,6 @@ void MyMesh::mqttStatusStats(void* context, MQTTObserverFormat::StatusStats& sta
 }
 #endif
 
-// The OTA transfer rides inside an admin client's REQ and its OP_REPORT comes
-// back inside the RESPONSE, both routed by stock mesh paths — see handleRequest().
-// This sender originates only the boot health probe: a zero-hop RAW_CUSTOM
-// OP_NOP whose transmission is the freshly-applied image's liveness check.
-static bool otaSend(void* ctx, const uint8_t* payload, size_t len) {
-  MyMesh* m = (MyMesh*)ctx;
-  mesh::Packet* pkt = m->obtainNewPacket();
-  if (!pkt) return false;
-  pkt->header = (PAYLOAD_TYPE_RAW_CUSTOM << PH_TYPE_SHIFT);
-  pkt->payload_len = (uint16_t)len;
-  memcpy(pkt->payload, payload, len);
-  m->sendZeroHop(pkt, (uint32_t)0);
-  return true;
-}
-
 void MyMesh::begin(FILESYSTEM *fs) {
   // Use the platform identity generator's entropy rather than the fast packet RNG.
   const auto recovery_id = radio_new_identity();
@@ -1572,18 +1490,6 @@ void MyMesh::begin(FILESYSTEM *fs) {
     battGate.begin(fs);
   }
   resetLog.begin(fs, resetGuardCause());
-  ota.begin(fs, &battGate, &board, FIRMWARE_VERSION, getRNG());
-  ota.setSender(otaSend, this);
-#ifdef WITH_MQTT_OBSERVER
-  onlineOtaNet.begin(&mqttObserver);
-  onlineOta.begin(&onlineOtaNet, &ota,
- #if defined(OTA_PIO_ENV)
-                  OTA_PIO_ENV,
- #else
-                  "",
- #endif
-                  ota.slotSize());
-#endif
   fleet.setClock(fleetClock, this);
   fleet.setJitter(fleetJitter, this);
   fleet.setNameProvider(fleetNodeName, this);
@@ -2342,28 +2248,6 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char* command, char* reply
     // radio.rxps and radio2 are mutually exclusive; turning RXPS off stays
     // available so the operator can recover, and `get radio.rxps` is read-only.
     strcpy(reply, "Err - radio2 is on; set radio2 off first");
-#ifndef WITH_MQTT_OBSERVER
-  } else if ((memcmp(command, "ota fetch", 9) == 0 &&
-              (command[9] == ' ' || command[9] == 0)) ||
-             strcmp(command, "ota net") == 0) {
-    strcpy(reply, "Err - unsupported");
-#endif
-#ifdef WITH_MQTT_OBSERVER
-  } else if ((memcmp(command, "ota fetch", 9) == 0 &&
-              (command[9] == ' ' || command[9] == 0)) ||
-             strcmp(command, "ota net") == 0) {
-    const char* sub = command + 3;
-    while (*sub == ' ') sub++;
-    onlineOtaCLI(onlineOta, sub, reply);
-#endif
-  } else if (memcmp(command, "ota", 3) == 0 && (command[3] == ' ' || command[3] == 0)) {
-    const char* sub = command + 3;
-    while (*sub == ' ') sub++;
-#ifdef WITH_MQTT_OBSERVER
-    // The frozen reply comes from otaCLI; the online job must be dropped too.
-    if (strcmp(sub, "abort") == 0) onlineOta.abort();
-#endif
-    otaCLI(ota, sub, reply);
   } else if (memcmp(command, "clock mesh", 10) == 0 && (command[10] == 0 || command[10] == ' ')) {
     // before the common CLI's bare "clock" prefix match, which would swallow it
     char now[32];
@@ -2410,14 +2294,8 @@ void MyMesh::loop() {
   battGate.loop(_fs, board);
   batteryAlerts(battGate, fleet);
   if (prefs_save.due()) flushPrefs();
-  // OTA boot health check (only active right after a freshly-applied boot)
-  ota.loop();
-#ifdef WITH_MQTT_OBSERVER
-  onlineOta.loop();   // one bounded step of a release download, or inert
-#endif
 
   mesh::Mesh::loop();
-  otaService();   // the OTA frame this pass received, applied outside the receive path
   msync.loop(filter.uptimeSeconds());
   modelService();
 
@@ -2553,7 +2431,6 @@ bool MyMesh::hasPendingWork() const {
 #endif
 #ifdef WITH_MQTT_OBSERVER
   if (mqttObserver.needsAwake()) return true;
-  if (onlineOta.needsAwake()) return true;
 #endif
   if (prefs_save.isDirty()) return true;   // a `set` waits a few seconds for its save: stay awake for it
   return _mgr->getOutboundTotal() > 0;

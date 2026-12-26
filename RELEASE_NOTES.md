@@ -1,3 +1,11 @@
+- **LoRa and online firmware updates removed.** Repeaters no longer accept
+  firmware over the mesh or download it themselves: the `ota stage`, `ota apply`,
+  `ota fetch`, `ota status`, `ota abort`, `ota rollback` and `ota net` commands
+  and the mesh OTA frames are gone, as are the `*_repeater_ota` nRF52 builds and
+  their Stage0 loader and seed installer. Update with `start ota` (Bluetooth DFU
+  on nRF52, the Wi-Fi update page on ESP32) or over USB. A frame from an old
+  updater is ignored. Leftover update files on a board are ignored and settings
+  are kept. Partition tables are unchanged.
 - **Filter: match who a packet is from or to, and edit rules in place.**
   `src=`, `dst=` and `peer=` take up to 8 node IDs (public key prefixes) and
   match adverts, logins, private messages, requests, replies and path returns;
@@ -13,12 +21,7 @@
   on its wildcard Region); a direct or unresolved request still falls back to
   the default scope. The byte-identical retry reuses the captured scope. Battery
   alerts and adverts are unchanged. See [FLEET.md](./FLEET.md).
-- **nRF52 OTA has a one-command seed installer.** Releases ship a
-  `-seed.zip` serial DFU seed. `scripts/nrf52_seed_install.py` enters serial
-  DFU with the 1200-baud touch, writes Stage0 plus the app, and needs no BOOT
-  button. Later updates are LoRa only. See [OTA.md](./OTA.md).
 - **Radio2 deferred apply is bounded.** `radio2 off` used to wait for the outbound queue to drain before retuning to the primary preset. A reply the companion never acknowledged could keep that queue busy forever, leaving the node stuck on the secondary preset and unresponsive until a power cycle. The change now applies about ten seconds after the command even if a packet is still queued. See [RADIO2.md](./RADIO2.md).
-- **Online OTA follows redirects and tolerates long headers.** GitHub release downloads redirect to `objects.githubusercontent.com` and send a large `Content-Security-Policy` header. The fetch now follows the redirect and no longer overflows its line buffer on a long header.
 - **Release artifacts keep the `v` prefix.** The local release build and `build.sh` now produce `<env>-v<version>.<ext>` names that match the firmware's download URL. Existing dev.12 and dev.13 assets were renamed in place so published URLs work again.
 - **RXPS catch-up from EasySkyMesh.** The noise-floor estimate now skips the
   first 20 ms after every continuous-RX start, so an unsettled RSSI reading
@@ -27,31 +30,14 @@
   until the post-preamble timer expires, and levels 1-9 round the RX window
   down instead of up. Level 10 and raw periods are unchanged, and the off path
   is untouched.
-- **Online OTA for repeater observer builds.** `ota fetch ver <version>`,
-  `ota fetch sha <digest>` and `ota fetch start` download a release over HTTPS,
-  stage it with the existing SHA-256 gate, and `ota apply` reboots into it with
-  the usual boot health check and rollback. No manifest, GitHub API call or
-  companion app change is needed. See [ONLINE_OTA.md](./ONLINE_OTA.md).
-- The observer only brings up WiFi at `ota fetch start`. Setting the version or
-  digest touches no network, the observer's clock and heap gate are reused, the
-  station is released when the job ends, and a suspended battery gate refuses or
-  aborts a download. A 15-second no-progress timeout stops a stalled server from
-  holding the node awake.
-- `ota abort` now cancels an in-flight online fetch as well as the LoRa session,
-  clears the stored version and digest, and releases the station. A failed fetch
-  is terminal for powersaving and reports a real error code, not `err=0`.
 - **Release naming changed.** Tags are now `v<version>` instead of
   `filter-v<version>`, release titles say `Firmware <version>`, release app
   assets are `<env>-v<version>.bin`, and the firmware version string is the
   same sha-free `v<version>`. Existing tags, titles and assets were renamed in
   place, so older asset URLs no longer work. Old tag refs remain as aliases and
   branch names are unchanged.
-- `OP_INFO` reports one appended feature bit (`0x40`) for online fetch. No OTA
-  op codes, report layouts or frozen CLI replies changed.
 - The release build and local `build.sh` now produce matching sha-free version
-  strings and asset names. `scripts/rename-ota-tags.py`,
-  `scripts/rename-ota-assets.py` and `scripts/rename-ota-release-titles.py`
-  performed the one-time migration with dry-run reports.
+  strings and asset names.
 - **Advert rate limiter rebuilt as a time-bucketed Bloom filter.** It keeps the
   same ~4 KiB of RAM, remembers admitted origins without early eviction, and
   hashes the full 32-byte public key. With origins spread across the window,
@@ -61,8 +47,8 @@
   is no longer capped at 512, so the `cache` field in the status and
   `filter ratelimit` replies drops the old `/512` suffix. Changing the
   rate-limit window clears the advert history.
-- **Docs:** new `ONLINE_OTA.md`, a README paragraph that describes the fork as
-  more than a packet filter, fleet recipes and updated user guides.
+- **Docs:** a README paragraph that describes the fork as more than a packet
+  filter, fleet recipes and updated user guides.
 - **Battery gate:** suspending and resuming now each require three consecutive
   qualifying readings, about 60 seconds from the first qualifying reading to
   confirmation. Suspend latency rises from about 30 seconds to 60 seconds;

@@ -49,6 +49,16 @@ def check_artifact(build_dir, artifact_type):
                 raise ValueError(f"Corrupt DFU archive {artifact}")
 
 
+def check_update_method(build_dir, symbol):
+    """A repeater must still carry its standard update method (nRF52: BLEDfu,
+    ESP32: AsyncElegantOTA). The linked ELF names the symbol only if it was built in."""
+    elf = build_dir / "firmware.elf"
+    if not elf.is_file():
+        raise ValueError(f"Missing {elf}, cannot check for {symbol}")
+    if symbol.encode() not in elf.read_bytes():
+        raise ValueError(f"{elf} has no {symbol}: the standard update method was lost")
+
+
 def diagnostics(log, root):
     for line in log.read_text(errors="replace").splitlines():
         match = DIAGNOSTIC.search(line)
@@ -120,6 +130,8 @@ def main():
     parser.add_argument("build_dir", type=Path)
     parser.add_argument("artifact", choices=ARTIFACTS)
     parser.add_argument("--compare-vanilla", metavar="TARGET")
+    parser.add_argument("--require-symbol", metavar="SYMBOL",
+                        help="fail unless the linked firmware.elf contains SYMBOL")
     args = parser.parse_args()
 
     entries = list(diagnostics(args.log, Path.cwd()))
@@ -129,6 +141,12 @@ def main():
     except (OSError, ValueError, TypeError, AttributeError, KeyError, zipfile.BadZipFile) as exc:
         report_failure(f"Artifact check failed: {exc}")
         artifact_failed = True
+    if args.require_symbol:
+        try:
+            check_update_method(args.build_dir, args.require_symbol)
+        except (OSError, ValueError) as exc:
+            report_failure(f"Update method check failed: {exc}")
+            artifact_failed = True
 
     vanilla, vanilla_passed = [], False
     if args.compare_vanilla:

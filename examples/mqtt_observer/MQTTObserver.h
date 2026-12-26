@@ -111,7 +111,6 @@ class MQTTObserver {
   BrokerRuntime _brokers[MQTT_OBSERVER_MAX_BROKERS];
   bool _wifi_started;
   std::atomic<bool> _recover_requested;   // reset the Wi-Fi station and reconnect
-  std::atomic<bool> _station_request;     // online fetch requested the station
   std::atomic<bool> _web_ota_hold;        // `start ota` uploader, held until reboot
   uint32_t _queue_disconnected_since;
   uint32_t _last_ntp_request;
@@ -160,12 +159,8 @@ public:
   void loop();
   void setRadio(float freq, float bw, uint8_t sf, uint8_t cr);
   bool needsAwake() const;
-  // The PSRAM-aware heap gate, shared with the online OTA HTTPS client.
+  // The PSRAM-aware heap gate for opening a broker connection.
   bool hasConnectHeadroom(bool secure) const;
-  // Request (or release) the station for a consumer with no broker.
-  void requestStation(bool want) {
-    _station_request.store(want, std::memory_order_relaxed);
-  }
   void stageRaw(float snr, float rssi, const uint8_t raw[], int len);
   void capture(mesh::Packet* packet, float score);
   void captureTx(mesh::Packet* packet);
