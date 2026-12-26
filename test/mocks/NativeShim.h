@@ -1,12 +1,12 @@
-// NativeShim.h — host-test support for the repeater packet filter, force-
-// included by [env:native_packet_filter] in platformio.ini.
+// NativeShim.h — host-test support for the repeater's added features, force-
+// included by [native_repeater] in platformio.ini.
 //
-// PacketFilter (and the core helpers it pulls in) use the Arduino-flavoured
+// The features (and the core helpers they pull in) use the Arduino-flavoured
 // FILESYSTEM/File typedefs and ltoa(); neither exists on the host. This shim
-// provides minimal in-memory stand-ins so the filter code builds unmodified.
+// provides minimal in-memory stand-ins so that code builds unmodified.
 //
-// Must be force-included (-include) BEFORE any filter/core header, because
-// PacketFilter.h declares FILESYSTEM* parameters.
+// Must be force-included (-include) BEFORE any feature/core header, because
+// those declare FILESYSTEM* parameters.
 
 #pragma once
 
@@ -21,7 +21,12 @@
 #include <string>
 #include <vector>
 
-char* ltoa(long value, char* str, int base);   // Arduino libc extra; defined in NativeTestStubs.cpp
+// Arduino libc extra. The tests use base 10 only.
+inline char* ltoa(long value, char* str, int base) {
+  str[0] = 0;
+  if (base == 10) sprintf(str, "%ld", value);
+  return str;
+}
 
 // In-memory stand-in for the Arduino File class (only the operations
 // FilterRules::load()/save() use). Writes go straight to the owning NativeFS
