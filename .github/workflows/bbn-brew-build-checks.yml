@@ -24,6 +24,7 @@ jobs:
         include:
           - {target: Heltec_v3_repeater, artifact: merged, update: AsyncElegantOTA}
           - {target: Heltec_v3_room_server, artifact: merged}
+          - {target: Heltec_v3_repeater_observer, artifact: merged, update: AsyncElegantOTA}
           - {target: heltec_v4_repeater, artifact: merged, update: AsyncElegantOTA}
           - {target: heltec_v4_companion_radio_ble, artifact: merged}
           - {target: heltec_v4_r8_repeater, artifact: merged, update: AsyncElegantOTA}
