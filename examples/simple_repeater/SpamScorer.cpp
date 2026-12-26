@@ -481,3 +481,8 @@ bool SpamScorer::mentionsFlagged(uint32_t now_s, const char* text, size_t text_l
   }
   return false;
 }
+
+bool SpamScorer::isUnfamiliarName(const char* sender, uint32_t now_s) {
+  return *sender && !warmRemaining(now_s) &&
+         !bloomTest(fnv1a32((const uint8_t*)sender, strlen(sender)), now_s);
+}

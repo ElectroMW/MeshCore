@@ -50,6 +50,10 @@ public:
     return score;
   }
 
+  bool isUnfamiliarName(const char* sender, uint32_t now) {
+    return _scorer && _scorer->isUnfamiliarName(sender, now);
+  }
+
   bool shouldDrop(uint8_t score) const { return _scorer && _scorer->shouldDrop(score); }
   uint32_t warmRemainingSeconds(uint32_t now) const {
     return _scorer ? _scorer->warmRemaining(now) : SPAM_WARMUP_S;

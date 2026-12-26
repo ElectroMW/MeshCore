@@ -10,6 +10,11 @@ struct NocRuleMatch {
   bool hasOrigin = false;
   uint8_t order = 0x80;
   uint8_t leaseUnits = 4;
+  uint8_t literalMode = 0;
+  uint8_t nameBytes = 0;
+  bool shadowFresh = false;
+  uint8_t renewUnits = 0;
+  uint8_t maxUnits = 0;
 };
 
 class NocFilterSchema final : public mesh::noc::Handler, public FilterRuleOverlay {
@@ -17,6 +22,14 @@ public:
   static constexpr size_t MaxRules = 16;
   explicit NocFilterSchema(FilterRules& filter) : _filter(filter) {}
   void begin();
+  void formatRuleStatus(const char* arg, char* reply);
+  bool contentOnly(int index) const override;
+  bool customSender(int index) const override;
+  bool customText(int index) const override;
+  bool matchesContent(int index, const char* sender, const char* text,
+                      uint64_t now) const override;
+  bool shadowMatch(int index) override;
+  void recordDrop(int index, uint64_t now) override;
   bool supports(uint8_t schema, uint8_t version) const override;
   bool apply(const mesh::noc::Part& part) override;
   void publisherRemoved(const uint8_t* publisher) override;
@@ -32,6 +45,7 @@ public:
 private:
   struct Slot {
     uint64_t expires = 0;
+    uint64_t renewalDeadline = 0;
     uint8_t publisher[mesh::noc::PublicKeySize];
     uint8_t schema;
     uint8_t id;

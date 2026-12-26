@@ -243,6 +243,12 @@ public:
   virtual void applySpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const = 0;
   virtual void clearSpamPolicy() = 0;
   virtual bool matchesChannel(int index, const mesh::GroupChannel& channel) = 0;
+  virtual bool contentOnly(int) const { return false; }
+  virtual bool customSender(int) const { return false; }
+  virtual bool customText(int) const { return false; }
+  virtual bool matchesContent(int, const char*, const char*, uint64_t) const { return true; }
+  virtual bool shadowMatch(int) { return false; }
+  virtual void recordDrop(int, uint64_t) {}
   virtual bool matchesVerifiedOrigin(int index, const uint8_t* advertKey) const = 0;
   virtual bool admitsAdvert(int index, const uint8_t* advertKey, uint64_t now) = 0;
 
@@ -416,6 +422,7 @@ public:
 
   // Spam scorer (state lives in SpamScorer, RAM-only; config in fork store)
   FilterSpamScorer& spamScorer() { return spam; }
+  bool isUnfamiliarName(const char* sender, uint32_t now) { return spam.isUnfamiliarName(sender, now); }
   uint8_t getSpamMode() const { return local_spam_mode; }
   void setSpamMode(uint8_t mode);
   uint8_t getSpamThreshold() const { return local_spam_threshold; }

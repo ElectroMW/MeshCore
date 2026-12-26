@@ -609,4 +609,100 @@ TEST_F(NocFilterTest, FeedCannotDropAnAuthenticatedNocPacket) {
   filter.clearContentVerdict();
   EXPECT_EQ(filter.checkPacket(&packet, millis(), nullptr), FILTER_ACT_DROP);
 }
+
+TEST_F(NocFilterTest, LiteralAndNameListRequireDecryptedText) {
+  ASSERT_NE(filter.addChannel("Public", MESHCORE_PUBLIC_PSK_HEX), nullptr);
+  const auto channel = channelFromStore(filter, filter.indexOfChannel("Public"));
+  constexpr char phrase[] = "a much longer literal with [brackets] and .dots";
+  const auto assertion = [&](uint8_t mode) {
+    std::vector<uint8_t> fields{0x31, 1, 1, 1, 0x17, 6, 2, 'A', 'l', 2, 'B', 'o',
+                                0x16, sizeof(phrase), mode};
+    fields.insert(fields.end(), phrase, phrase + strlen(phrase));
+    std::vector<uint8_t> target{0, uint8_t(fields.size() + 2), 0xE0, uint8_t(fields.size())};
+    target.insert(target.end(), fields.begin(), fields.end());
+    return target;
+  };
+  ASSERT_EQ(send(assertion(2), Epoch, nullptr, nullptr, 1, nullptr, 0, 2), Result::Applied);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_GRP_TXT), FILTER_ACT_ALLOW);
+  const auto verdict = [&](const char* name, const char* message) {
+    auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+    const auto body = makeGroupText(name, message);
+    return filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, channel, body.data, body.len, nullptr);
+  };
+  EXPECT_EQ(verdict("Al", phrase), FILTER_ACT_DROP);
+  EXPECT_EQ(verdict("Bo", phrase), FILTER_ACT_DROP);
+  EXPECT_EQ(verdict("al", phrase), FILTER_ACT_ALLOW);
+  EXPECT_EQ(verdict("Alice", phrase), FILTER_ACT_ALLOW);
+  const std::string quoted = std::string("Quote: ") + phrase;
+  EXPECT_EQ(verdict("Al", quoted.c_str()), FILTER_ACT_ALLOW);
+  ASSERT_EQ(send(assertion(1), Epoch + 1), Result::Applied);
+  EXPECT_EQ(verdict("Al", quoted.c_str()), FILTER_ACT_DROP);
+  EXPECT_EQ(verdict("Al", "a much longer literal with brackets and .dots"), FILTER_ACT_ALLOW);
+  char reply[CLI_REPLY_BUFFER_MAX];
+  handler.formatRuleStatus("1", reply);
+  EXPECT_NE(strstr(reply, "schema=01 id=31 drops=1"), nullptr);
+}
+
+TEST_F(NocFilterTest, InvalidAdditiveFieldsRejectWholePart) {
+  EXPECT_EQ(send(all({0x13, 0xE0, 8, 0x31, 1, 1, 1, 0x16, 2, 3, 'a'})), Result::Rejected);
+  EXPECT_EQ(send(all({0x13, 0xE0, 8, 0x31, 1, 1, 1, 0x17, 2, 2, 'a'})), Result::Rejected);
+  EXPECT_EQ(send(all({0x13, 0xE0, 8, 0x31, 1, 1, 1, 0x18, 2, 2, 1})), Result::Rejected);
+  EXPECT_EQ(send(all({0x13, 0xE0, 9, 0x31, 1, 1, 1, 0x15, 0, 0x0C, 1, 1})), Result::Rejected);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_ALLOW);
+}
+
+TEST_F(NocFilterTest, ShadowFreshCountsOnlyAfterWarmupAndNeverDrops) {
+  ASSERT_NE(filter.addChannel("Public", MESHCORE_PUBLIC_PSK_HEX), nullptr);
+  const auto channel = channelFromStore(filter, filter.indexOfChannel("Public"));
+  auto rule = all({0xE0, 6, 0x31, 1, 1, 1, 0x15, 0});
+  ASSERT_EQ(send(rule), Result::Applied);
+  const auto verdict = [&](const char* name) {
+    auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+    const auto text = makeGroupText(name, "An ordinary chat message.");
+    return filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, channel, text.data, text.len, nullptr);
+  };
+  EXPECT_EQ(verdict("No memory"), FILTER_ACT_ALLOW);
+  EXPECT_EQ(handler.ruleAt(0)->hits, 0u);
+  filter.setSpamMode(1);
+  EXPECT_EQ(verdict("Known"), FILTER_ACT_ALLOW);
+  EXPECT_EQ(handler.ruleAt(0)->hits, 0u);
+  g_mock_millis += (SPAM_WARMUP_S + 1) * 1000;
+  EXPECT_EQ(verdict("Known"), FILTER_ACT_ALLOW);
+  ASSERT_EQ(send(rule, Epoch + 1), Result::Applied);
+  EXPECT_EQ(verdict("Known"), FILTER_ACT_ALLOW);
+  EXPECT_EQ(handler.ruleAt(0)->hits, 0u);
+  EXPECT_EQ(verdict("New name"), FILTER_ACT_ALLOW);
+  EXPECT_EQ(handler.ruleAt(0)->hits, 1u);
+  char reply[CLI_REPLY_BUFFER_MAX];
+  handler.formatRuleStatus("", reply);
+  EXPECT_NE(strstr(reply, "shadow=1"), nullptr);
+}
+
+TEST_F(NocFilterTest, SelfRenewalRequiresActualDropsAndStopsAtTheSignedDeadline) {
+  constexpr uint32_t unit = 15 * 60 * 1000;
+  const auto rule = all({0xE3, 12, 0x31, 8, 2, 0x01, 0,
+                         0x14, 1, 1, 0x18, 2, 1, 3});
+  ASSERT_EQ(send(rule), Result::Applied);
+  auto* local = filter.addRule();
+  ASSERT_NE(local, nullptr);
+  local->type_mask = FILTER_TYPE_REQ;
+  local->action = FILTER_ACT_FORWARD;
+  g_mock_millis = unit - 1;
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_FORWARD);
+  g_mock_millis = unit;
+  filter.clearRules();
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_ALLOW);
+  ASSERT_EQ(send(rule, Epoch + 1), Result::Applied);
+  for (unsigned i = 1; i <= 3; i++) {
+    g_mock_millis = unit + i * (unit - 1);
+    EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);
+  }
+  g_mock_millis = 4 * unit;
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_ALLOW);
+  ASSERT_EQ(send(rule, Epoch + 2), Result::Applied);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);
+  ASSERT_EQ(send(all({0xE2, 1, 0x31}), Epoch + 3), Result::Applied);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_ALLOW);
+}
+
 }  // namespace
