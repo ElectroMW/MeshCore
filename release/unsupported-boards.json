@@ -8,11 +8,11 @@
   "reasons": {
     "stm32-flash": {
       "title": "Boards with too little program space",
-      "text": "These boards use the STM32WLE5 chip, which has 256 KB of program space. The repeater firmware in this build is far bigger than that, so it can't be built for them."
+      "text": "These boards use the STM32WL chip, which has 256 KB of program space. The repeater firmware in this build is far bigger than that, so it can't be built for them."
     },
     "stm32-compile": {
       "title": "Boards the repeater firmware does not build for",
-      "text": "These boards use the STM32WLE5 chip, which has 256 KB of program space. This build's spam scoring code doesn't compile for the chip, and the repeater would be far too big for it anyway."
+      "text": "These boards use the STM32WL chip, which has 256 KB of program space. This build's spam scoring code doesn't compile for the chip, and the repeater would be far too big for it anyway."
     },
     "esp32-app-slot": {
       "title": "Boards whose firmware slot is too small",
