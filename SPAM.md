@@ -406,107 +406,13 @@ of a busy mesh it was a few pages where the full log was over twenty.
 Mode and threshold are saved in `/spam_cfg`. Counters and the `last` list live
 in RAM and reset on reboot.
 
-## Updating the model without new firmware
+## The model comes with the firmware
 
-The weights built into the firmware are the starting model. An operator can
-replace them with their own, and repeaters can pass a new model on to each
-other over LoRa, without reflashing.
-
-### Who may change the model
-
-Two keys decide it, and a model needs both:
-
-- **The owner key** says what may be installed. You sign each model package
-  with your own Ed25519 key, and a repeater installs only packages signed by
-  the owner key it was given. Without an owner key it installs nothing.
-- **The trusted list** says where a model may be fetched from: up to 8
-  neighbouring repeaters, by public key. A repeater only acts on offers from a
-  trusted neighbour, and the offer itself is signed by that neighbour.
-
-So a stranger can neither push a model nor pose as a trusted neighbour.
-
-### How a model spreads
-
-It moves one hop at a time and is never flooded:
-
-1. A repeater holding a signed model announces it to its direct neighbours
-   (a zero-hop beacon: version, size, its own key and a hash of each chunk,
-   signed) every 6 to 6.5
-   hours, and within a few minutes of installing a new one.
-2. A neighbour with an older model, which trusts the sender, asks for it.
-3. The signed package (764 bytes) comes over in six zero-hop chunks of up to
-   136 bytes, at most one burst a minute. Requests heard between bursts are
-   answered together in the next one, so one station asking over and over
-   cannot keep another from the model. A chunk is only kept if it arrives
-   within two minutes of this repeater's own request and its bytes hash to
-   what the signed announcement says for that chunk (8 bytes of SHA-512).
-   Requests and chunks are not signed, but a junk or damaged chunk fails its
-   hash and is dropped as it arrives, so it cannot take the real one's place
-   or spoil a download. Chunks still missing are asked for again (after 2
-   minutes, then 4, up to an hour) while the announcement stays valid.
-   The announcement format is versioned: firmware from before the chunk
-   hashes and this firmware ignore each other's announcements, so update the
-   repeaters that pass models to each other together.
-4. The complete package must carry the owner's signature, be in the current
-   package format, be built for the inputs this firmware computes (its feature
-   set), hold only usable numbers, and be newer than the model in use. Only
-   then is it installed, saved and announced onwards.
-
-A firmware that adds a new input ignores packages for the old inputs and keeps
-its built-in model until a matching package arrives. Every number in a package
-is checked before it is used: one that is not a finite number, or is beyond
-any real weight, refuses the whole package even with a valid signature
-(`last: unusable values`). Packages made by an older `spam_model_tool.py` are
-refused as `old package format`: pack them again.
-
-### Setting it up
-
-```text
-model owner <your 64-hex-digit public key>   # on every repeater
-model trust add <neighbour's public key>     # the repeaters it may fetch from
-model trust list
-model                                        # status
-```
-
-A repeater's public key is shown by `get public.key`. Trust works per
-direction: for two repeaters to swap models both ways, each trusts the other.
-
-### Making and loading a model
-
-`bin/spam_model_tool.py` (Python 3, `cryptography` and `pyserial`) does the
-signing and loading over USB serial:
-
-```text
-bin/spam_model_tool.py keygen              # once: your owner key, kept off the repeaters
-bin/spam_model_tool.py pubkey              # the key for `model owner`
-bin/spam_model_tool.py pack SpamModel.h --version 2027010100
-bin/spam_model_tool.py sign spam_2027010100.unsigned.bin
-bin/spam_model_tool.py push spam_2027010100.signed.bin --port /dev/ttyACM0
-```
-
-`pack` turns any `SpamModel.h` for this firmware's feature set into a
-700-byte package. Its version must be higher than the model in use. The
-private key stays on your computer (`~/.config/meshcore/model_owner.key`, or
-`MODEL_OWNER_KEY`): anyone holding it can sign models your repeaters accept.
-
-### Commands
-
-| Command | Effect |
-|---|---|
-| `model` | Status, e.g. `model spam v2026120830 (lora); sync on; owner 1a2b3c4d; trusted 2; in 1 out 3 refused 0 served 4` |
-| `model sync on` / `off` | Take part in LoRa model sync (saved) |
-| `model owner <hex>` | Set the owner key (saved) |
-| `model trust add <hex>` / `trust del <8+ hex>` / `trust list` | Manage the trusted repeaters (saved) |
-| `model put <offset> <hex>` / `model commit` | Load a signed package in pieces and check and install it (the tool does this) |
-| `model rollback` | Back to the previous package, or the built-in model. The rolled-back version is never installed again |
-| `model beacon` | Announce the held model now |
-
-`in` counts models installed, `out` beacons sent, `refused` packages turned
-down and `served` chunks sent to neighbours. A refusal shows its reason after
-`last:`. The installed package and the one before it are kept in flash
-(`/spam_model`, `/spam_model_prev`) and restored at boot. The settings live in
-`/model_cfg`. Saves happen outside the command handler, so the commands are
-safe over remote admin.
+The weights are built into the firmware and change only when the firmware is
+updated. Nothing can load or send a model to a repeater over the mesh, serial
+or a file. Firmware from before this change left `/spam_model`,
+`/spam_model_prev` and `/model_cfg` in flash: they are deleted once at boot if
+present, and ignored until then.
 
 ## Limits and good to know
 
@@ -524,8 +430,7 @@ safe over remote admin.
   4 KB Bloom generations, 1.2 KB of convicted lines, the 1 KB line-week sketch,
   1.5 KB of slow-repeat counts and the flagged-sender list) and gives it
   back when switched off. If that memory cannot be had, nothing is scored and
-  everything is forwarded. The built-in weights are read from flash; a model
-  received as a package takes another 0.7 KB of heap. On flash: an 8 KB names
+  everything is forwarded. The built-in weights are read from flash. On flash: an 8 KB names
   file and a 1 KB lines file. The line-week sketch and the slow-repeat counts
   are not saved: they start again after a reboot.
 - **The first name of a burst is learned.** After a quiet spell, the first

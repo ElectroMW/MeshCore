@@ -2140,6 +2140,22 @@ TEST_F(FilterTest, SamePointerNewPathAfterACompletedReceiveIsRescanned) {
 // good file is kept as a backup. At every point a reset can happen, a fresh load
 // must yield the complete old config or the complete new one — never a mixture.
 
+TEST_F(FilterTest, BootRemovesRetiredSpamModelFilesAndWritesNothingWhenAbsent) {
+  // Models used to arrive over LoRa and be kept in these files. Now the model is the built-in one only.
+  const char* old[] = { "/spam_model", "/spam_model_prev", "/model_cfg", "/spam_model.tmp", "/model_cfg.bak" };
+  for (const char* f : old) fs.files[f] = std::vector<uint8_t>(4, 1);
+  fs.files["/keep_me"] = std::vector<uint8_t>(4, 2);   // a neighbour that must stay
+  FilterRules booted;
+  booted.begin(&fs);
+  for (const char* f : old) EXPECT_FALSE(fs.exists(f)) << f;
+  EXPECT_TRUE(fs.exists("/keep_me"));
+  // absent: no file is opened for writing
+  FilterRules again;
+  const size_t opens = fs.write_open_attempts;
+  again.begin(&fs);
+  EXPECT_EQ(fs.write_open_attempts, opens);
+}
+
 TEST_F(FilterTest, SaveLeavesNoScratchOrBackupOnAFreshDevice) {
   filter.addRule();
   filter.markDirty();

@@ -514,7 +514,7 @@ public:
   // filter is on), so its history is complete; it decides a packet only when
   // no rule did, so an explicit forward or drop rule always wins. Shadow mode
   // scores and counts but never drops. Config lives in SPAM_CFG_FILE.
-  SpamScorer& spamScorer() { return spam; }   // model sync swaps its weights; the lines file writer reads it
+  SpamScorer& spamScorer() { return spam; }   // the lines file writer reads it
   bool isUnfamiliarName(const char* sender, uint32_t now) { return spam.isUnfamiliarName(sender, now); }
   uint8_t getSpamMode() const { return spam.getMode(); }
   void setSpamMode(uint8_t m) { spam.setMode(m); clearContentVerdict(); spam_save.markDirty(); }

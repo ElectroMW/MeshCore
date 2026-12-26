@@ -1481,7 +1481,6 @@ void MyMesh::begin(FILESYSTEM *fs) {
   _noc.begin(fs, self_id.pub_key);
   filter.setNocChannelHashEnabled(_noc.channelHashEnabled());
 #endif
-  modelBegin(fs);
 #if defined(ESP32)
   if (!forkConfig.loaded())
 #endif
@@ -1682,237 +1681,6 @@ void MyMesh::dumpLogFile() {
 void MyMesh::setTxPower(int8_t power_dbm) {
   radio_driver.setTxPower(power_dbm);
   ham.noteRadioPower(power_dbm, radio_driver.lastTxPowerOk());
-}
-
-// ---------------------------------------------------------------- spam model sync over LoRa
-#define MODEL_CFG_FILE  "/model_cfg"
-#define MODEL_FILE      "/spam_model"
-#define MODEL_PREV_FILE "/spam_model_prev"
-
-static bool modelCfgValid(File& f, void* ctx) {
-  (void)ctx;
-  static uint8_t b[MS_CFG_BYTES];   // static: off the small loop-task stack (single-threaded use)
-  return f.read(b, MS_CFG_BYTES) == MS_CFG_BYTES && ModelSync::cfgValid(b, MS_CFG_BYTES);
-}
-static bool modelPkgValid(File& f, void* ctx) {
-  (void)ctx;
-  uint8_t b[16];
-  size_t n = 0;
-  int r;
-  while ((r = f.read(b, sizeof(b))) > 0) n += r;
-  return n == MS_PKG_MAX;   // the signature is checked again on every load
-}
-struct ModelBlob { const uint8_t* d; size_t n; };
-static bool modelBlobWrite(File& f, void* ctx) {
-  const ModelBlob* b = (const ModelBlob*)ctx;
-  return f.write(b->d, b->n) == b->n;
-}
-static bool modelSaveFile(FILESYSTEM* fs, const char* name, const uint8_t* d, size_t n, PersistValidateFn valid) {
-  ModelBlob b = { d, n };
-  return saveStaged(fs, name, modelBlobWrite, &b, valid, NULL, valid, NULL);
-}
-static bool modelLoadFile(FILESYSTEM* fs, const char* name, uint8_t* d, size_t n, PersistValidateFn valid) {
-  char path[64];
-  if (chooseConfigToLoad(fs, name, valid, NULL, path, sizeof(path)) == PERSIST_LOAD_NONE) return false;
-  File f = fsOpenRead(fs, path);
-  if (!f) return false;
-  const bool ok = f.read(d, n) == (int)n;
-  f.close();
-  return ok;
-}
-
-bool MyMesh::saveModelCfg() {
-  static uint8_t b[MS_CFG_BYTES];   // static: off the small loop-task stack
-  msync.cfgBytes(b);
-  return modelSaveFile(_fs, MODEL_CFG_FILE, b, sizeof(b), modelCfgValid);
-}
-
-bool MyMesh::modelInstall(void* ctx, const uint8_t* sp, size_t len) {
-  MyMesh* m = (MyMesh*)ctx;
-  if (!m->filter.spamScorer().useModelPackage(sp, len - MS_SIG)) return false;
-  if (m->model_io == 0 && m->msync.heldLen() == MS_PKG_MAX) {   // the model it replaces becomes the rollback copy
-    memcpy(m->model_prev_buf, m->msync.held(), MS_PKG_MAX);
-    m->model_prev_pending = true;
-  }
-  if (m->model_io != 1) m->model_pkg_pending = true;   // loop() writes msync.held() once it holds the new one
-  (void)len;
-  return true;
-}
-
-bool MyMesh::modelSend(void* ctx, const uint8_t* p, size_t len, uint32_t delay_ms) {
-  MyMesh* m = (MyMesh*)ctx;
-  mesh::Packet* pkt = m->obtainNewPacket();
-  if (!pkt) return false;
-  pkt->header = (PAYLOAD_TYPE_RAW_CUSTOM << PH_TYPE_SHIFT);
-  pkt->payload_len = (uint16_t)len;
-  memcpy(pkt->payload, p, len);
-  m->sendZeroHop(pkt, delay_ms);
-  return true;
-}
-
-void MyMesh::modelSign(void* ctx, uint8_t* sig, const uint8_t* msg, size_t len) {
-  ((MyMesh*)ctx)->self_id.sign(sig, msg, (int)len);
-}
-
-bool MyMesh::modelVerify(const uint8_t* sig, const uint8_t* pub, const uint8_t* msg, size_t len) {
-  mesh::Identity id(pub);
-  return id.verify(sig, msg, (int)len);
-}
-
-float MyMesh::modelBusy(void* ctx) {
-  (void)ctx;
-  return 0.0f;   // no channel-busy measure in this build: treat as quiet (chunks stay rate-limited)
-}
-
-uint32_t MyMesh::modelRand(void* ctx, uint32_t lo, uint32_t hi) {
-  return ((MyMesh*)ctx)->getRNG()->nextInt(lo, hi + 1);
-}
-
-void MyMesh::modelBegin(FILESYSTEM* fs) {
-  model_local_len = 0;
-  static uint8_t cfg[MS_CFG_BYTES];
-  if (modelLoadFile(fs, MODEL_CFG_FILE, cfg, sizeof(cfg), modelCfgValid)) msync.loadCfg(cfg, sizeof(cfg));
-  ModelSyncIO io = { this, modelSend, modelSign, modelVerify, modelInstall, modelBusy, modelRand, { 0 } };
-  memcpy(io.self_pub, self_id.pub_key, MS_KEY);
-  msync.begin(io, filter.uptimeSeconds(), filter.spamScorer().modelVersion());
-  if (modelLoadFile(fs, MODEL_FILE, model_local, MS_PKG_MAX, modelPkgValid)) {
-    model_io = 1;   // restoring: no file writes
-    msync.offer(model_local, MS_PKG_MAX, filter.uptimeSeconds(), true);
-  }
-  model_io = 0;
-}
-
-// Deferred model and settings work, from loop(): never inside a command or receive handler.
-void MyMesh::modelService() {
-  if (model_commit_pending) {
-    model_commit_pending = false;
-    const uint8_t r = msync.offer(model_local, model_local_len, filter.uptimeSeconds());
-    model_local_len = 0;
-    if (r != MS_OK) MESH_DEBUG_PRINTLN("model commit refused: %s", ModelSync::resultText(r));
-  }
-  if (model_rollback_pending) {
-    model_rollback_pending = false;
-    const bool have_prev = modelLoadFile(_fs, MODEL_PREV_FILE, model_local, MS_PKG_MAX, modelPkgValid);
-    model_io = 2;
-    const bool prev = msync.rollback(have_prev ? model_local : NULL, MS_PKG_MAX, SpamScorer::builtinVersion());
-    model_io = 0;
-    if (!prev) {
-      filter.spamScorer().useBuiltinModel();
-      _fs->remove(MODEL_FILE);
-      model_pkg_pending = false;
-    }
-    model_cfg_save.markDirty();
-  }
-  if (model_prev_pending) {
-    model_prev_pending = false;
-    modelSaveFile(_fs, MODEL_PREV_FILE, model_prev_buf, MS_PKG_MAX, modelPkgValid);
-  }
-  if (model_pkg_pending && msync.heldLen() == MS_PKG_MAX) {
-    model_pkg_pending = false;
-    modelSaveFile(_fs, MODEL_FILE, msync.held(), MS_PKG_MAX, modelPkgValid);
-    model_cfg_save.markDirty();   // blocked version / owner travel with the model
-  }
-  if (model_cfg_save.due()) { if (saveModelCfg()) model_cfg_save.clear(); else model_cfg_save.retryLater(); }
-}
-
-void MyMesh::onRawDataRecv(mesh::Packet* packet) {
-  if (packet->payload_len >= 2 && packet->payload[0] == 'M' && packet->payload[1] == 'D')
-    msync.onRaw(filter.uptimeSeconds(), packet->payload, packet->payload_len);
-}
-
-static int modelHexNibble(char c) {
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
-}
-// Parse hex into out; returns bytes written, or -1 on bad hex / too long.
-static int parseHex(const char* s, uint8_t* out, size_t max) {
-  size_t n = 0;
-  while (s[0] && s[0] != ' ') {
-    const int hi = modelHexNibble(s[0]), lo = s[1] ? modelHexNibble(s[1]) : -1;
-    if (hi < 0 || lo < 0 || n >= max) return -1;
-    out[n++] = (uint8_t)(hi << 4 | lo);
-    s += 2;
-  }
-  return (int)n;
-}
-
-
-#define MODEL_USAGE "Err - usage: model [sync on|off|owner <hex>|trust add <hex>|trust del <hex>|trust list|put <off> <hex>|commit|rollback|beacon]"
-void MyMesh::modelCLI(const char* sub, char* reply) {
-  const uint32_t now_s = filter.uptimeSeconds();
-  if (*sub == 0) {
-    msync.formatStatus(reply, CLI_REPLY_MAX, filter.spamScorer().modelBuiltin());
-  } else if (strcmp(sub, "sync on") == 0 || strcmp(sub, "sync off") == 0) {
-    msync.enabled = sub[6] == 'n';
-    model_cfg_save.markDirty();
-    snprintf(reply, CLI_REPLY_MAX, "OK - model %s", sub);
-  } else if (memcmp(sub, "owner ", 6) == 0 || memcmp(sub, "trust add ", 10) == 0) {
-    const bool owner = sub[0] == 'o';
-    uint8_t k[MS_KEY];
-    if (parseHex(sub + (owner ? 6 : 10), k, sizeof(k)) != MS_KEY) {
-      strcpy(reply, "Err - need a 64-hex-digit public key");
-      return;
-    }
-    if (owner) msync.setOwner(k);
-    else if (!msync.addTrust(k)) {
-      snprintf(reply, CLI_REPLY_MAX, "Err - trusted list full (%d)", MS_TRUST_MAX);
-      return;
-    }
-    model_cfg_save.markDirty();
-    snprintf(reply, CLI_REPLY_MAX, "OK - %s %02x%02x%02x%02x", owner ? "owner" : "trusted", k[0], k[1], k[2], k[3]);
-  } else if (memcmp(sub, "trust del ", 10) == 0) {
-    uint8_t k[MS_KEY];
-    const int n = parseHex(sub + 10, k, sizeof(k));
-    if (n < 4 || !msync.delTrust(k, (size_t)n)) {
-      strcpy(reply, "Err - no trusted key starts with that (give 8+ hex digits)");
-      return;
-    }
-    model_cfg_save.markDirty();
-    strcpy(reply, "OK - removed");
-  } else if (strcmp(sub, "trust list") == 0) {
-    int w = snprintf(reply, CLI_REPLY_MAX, "trusted %u:", msync.n_trust);
-    for (int i = 0; i < msync.n_trust && w > 0 && w + 10 < CLI_REPLY_MAX; i++) {
-      w += snprintf(reply + w, CLI_REPLY_MAX - w, " %02x%02x%02x%02x", msync.trust[i][0], msync.trust[i][1],
-                    msync.trust[i][2], msync.trust[i][3]);
-    }
-  } else if (memcmp(sub, "put ", 4) == 0) {
-    const long off = atol(sub + 4);
-    const char* hex = strchr(sub + 4, ' ');
-    if (off < 0 || off >= MS_PKG_MAX || !hex) {
-      strcpy(reply, MODEL_USAGE);
-      return;
-    }
-    const int n = parseHex(hex + 1, model_local + off, MS_PKG_MAX - off);
-    if (n <= 0) {
-      strcpy(reply, "Err - bad hex or past the end of the package");
-      return;
-    }
-    if (off == 0) model_local_len = 0;   // a new upload starts at offset 0
-    if (off + n > model_local_len) model_local_len = (uint16_t)(off + n);
-    snprintf(reply, CLI_REPLY_MAX, "OK - %u/%u bytes", model_local_len, (unsigned)MS_PKG_MAX);
-  } else if (strcmp(sub, "commit") == 0) {
-    if (model_local_len != MS_PKG_MAX) {
-      snprintf(reply, CLI_REPLY_MAX, "Err - have %u of %u bytes", model_local_len, (unsigned)MS_PKG_MAX);
-      return;
-    }
-    model_commit_pending = true;   // checked and installed by loop(); see `model`
-    strcpy(reply, "OK - checking; run `model` in a few seconds");
-  } else if (strcmp(sub, "rollback") == 0) {
-    model_rollback_pending = true;
-    snprintf(reply, CLI_REPLY_MAX, "OK - rolling back from v%lu; run `model` in a few seconds",
-             (unsigned long)msync.active_version);
-  } else if (strcmp(sub, "beacon") == 0) {
-    if (msync.heldLen() == 0) {
-      strcpy(reply, "Err - no signed model held (the built-in one is not sent)");
-      return;
-    }
-    msync.beaconNow(now_s);
-    strcpy(reply, "OK - beacon queued");
-  } else {
-    strcpy(reply, MODEL_USAGE);
-  }
 }
 
 bool MyMesh::onBeforeTransmit(mesh::Packet* pkt) {
@@ -2207,10 +1975,6 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char* command, char* reply
     const char* sub = command + 6;
     while (*sub == ' ') sub++;
     filterCLI(filter, sub, reply, &region_map);
-  } else if (memcmp(command, "model", 5) == 0 && (command[5] == ' ' || command[5] == 0)) {
-    const char* sub = command + 5;
-    while (*sub == ' ') sub++;
-    modelCLI(sub, reply);
   } else if (memcmp(command, "battery", 7) == 0 && (command[7] == ' ' || command[7] == 0)) {
     const char* sub = command + 7;
     while (*sub == ' ') sub++;
@@ -2296,8 +2060,6 @@ void MyMesh::loop() {
   if (prefs_save.due()) flushPrefs();
 
   mesh::Mesh::loop();
-  msync.loop(filter.uptimeSeconds());
-  modelService();
 
   if (radio2.needsService()) {
     radio2.loop(_fs, _mgr->getOutboundTotal() == 0);

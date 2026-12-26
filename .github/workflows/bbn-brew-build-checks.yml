@@ -2,9 +2,9 @@ name: BBN Brew Build Checks
 
 on:
   push:
-    branches: [bbn-brew, bbn-brew-dev]
+    branches: [bbn-brew]
   pull_request:
-    branches: [bbn-brew, bbn-brew-dev]
+    branches: [bbn-brew]
   workflow_call:
   workflow_dispatch:
 
