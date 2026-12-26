@@ -258,7 +258,7 @@ flood requests,
 [HAM.md](./HAM.md) if you are a licensed operator using dual TX power,
 [MQTT_OBSERVER.md](./MQTT_OBSERVER.md) if you flashed an observer build, or
 [ONLINE_OTA.md](./ONLINE_OTA.md) to update one over WiFi.
-Observer builds ship in the same releases as the plain repeater firmware.
+Releases don't include observer builds. Build one yourself if you need it.
 
 <!-- unsupported-boards:start -->
 ## Boards this build doesn't support
@@ -267,7 +267,7 @@ Standard MeshCore has firmware for these boards, but this build ships no file fo
 
 ### Boards with too little program space
 
-These boards use the STM32WLE5 chip, which has 256 KB of program space. The repeater firmware in this build is far bigger than that, so it can't be built for them.
+These boards use the STM32WL chip, which has 256 KB of program space. The repeater firmware in this build is far bigger than that, so it can't be built for them.
 
 - **LilyGo T3-STM32** (`LilyGo_T3_STM32_repeater`): no repeater firmware (about 78 KB too big). Still in the release as companion radio firmware.
 - **LilyGo T3-STM32 with INA219 power monitor** (`LilyGo_T3_STM32_repeater_ina219`): no repeater firmware (about 82 KB too big). Still in the release as companion radio firmware.
