@@ -1,3 +1,4 @@
+#include "ForkConfig.h"
 // ChatBot.cpp — see ChatBot.h for the wiring contract and BOT.md for behaviour.
 
 #include "ChatBot.h"
@@ -29,11 +30,11 @@ void ChatBot::begin(FILESYSTEM* fs, void* ctx, SendFn send, JitterFn jitter) {
   this->ctx = ctx;
   this->send = send;
   this->jitter = jitter;
-  load(fs);
+  if (!fork_managed_) load(fs);
 }
 
 void ChatBot::loop(FILESYSTEM* fs) {
-  if (save_flag.due()) save(fs);
+  if (!fork_managed_ && save_flag.due()) save(fs);
 }
 
 void ChatBot::setEnabled(bool on) {
@@ -221,13 +222,23 @@ static bool botValidateFile(File& f, void* ctx) {
   return crc == crc16_ccitt((const uint8_t*)&rec, sizeof(rec));
 }
 
-void ChatBot::save(FILESYSTEM* fs) {
-  if (saveStaged(fs, BOT_CFG_FILE, botWriteFile, this,
-                 botValidateFile, NULL, botValidateFile, NULL)) {
+bool ChatBot::save(FILESYSTEM* fs) {
+  const bool ok = saveStaged(fs, BOT_CFG_FILE, botWriteFile, this,
+                             botValidateFile, NULL, botValidateFile, NULL);
+  if (ok) {
     save_flag.clear();
   } else {
     save_flag.retryLater();
   }
+  return ok;
+}
+
+void ChatBot::applyRecord(const BotCfgRecord& rec) {
+  enabled = (rec.enabled == 1);
+  memcpy(name, rec.name, sizeof(name));
+  psk_len = rec.psk_len;
+  memcpy(psk, rec.psk, sizeof(psk));
+  if (psk_len) mesh::Utils::sha256(&chan_hash, 1, psk, psk_len);
 }
 
 void ChatBot::load(FILESYSTEM* fs) {
@@ -243,12 +254,56 @@ void ChatBot::load(FILESYSTEM* fs) {
   file.close();
   if (!ok || !botRecordValid(rec)) return;   // chooseConfigToLoad checked the CRC
 
-  enabled = (rec.enabled == 1);
-  memcpy(name, rec.name, sizeof(name));
-  psk_len = rec.psk_len;
-  memcpy(psk, rec.psk, sizeof(psk));
-  if (psk_len) mesh::Utils::sha256(&chan_hash, 1, psk, psk_len);
+  applyRecord(rec);
   if (src == PERSIST_LOAD_RECOVERED) save_flag.markDirty();
+}
+
+bool ChatBot::forkWrite(ForkWriter& out) {
+  return out.boolf(1, enabled) &&
+         out.strf(2, name, sizeof(name)) &&
+         out.bytesf(3, psk, psk_len);
+}
+
+bool ChatBot::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
+  // Decode into the same record load() validates and applies.
+  BotCfgRecord rec;
+  memset(&rec, 0, sizeof(rec));
+  memcpy(rec.magic, BOT_CFG_MAGIC, 4);
+  rec.version = BOT_CFG_VERSION;
+  bool enabledFlag = false;
+  uint16_t pskLen = 0;
+  bool invalid = false;
+  uint16_t id;
+  uint16_t len;
+  while (in.nextField(endPos, id, len)) {
+    switch (id) {
+      case 1:
+        if (!in.boolValue(len, enabledFlag, invalid)) return false;
+        break;
+      case 2:
+        if (!in.stringValue(len, rec.name, sizeof(rec.name), invalid)) return false;
+        break;
+      case 3:
+        pskLen = len;
+        if (!in.bytesValue(len, rec.psk, sizeof(rec.psk), invalid)) return false;
+        break;
+      default:
+        if (!in.skip(len)) return false;
+        break;
+    }
+  }
+  if (in.failed()) return false;
+  rec.enabled = enabledFlag ? 1 : 0;
+  rec.psk_len = (uint8_t)pskLen;
+  if (invalid || ! botRecordValid(rec)) {
+    if (apply) resetToDefaults();
+    return false;
+  }
+  if (apply) {
+    resetToDefaults();
+    applyRecord(rec);
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------- CLI

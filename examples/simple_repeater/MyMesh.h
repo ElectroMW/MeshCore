@@ -14,6 +14,7 @@
 #elif defined(ESP32)
   #include <SPIFFS.h>
   using File = fs::File;
+  #include "ForkConfig.h"
 #endif
 
 #ifdef WITH_RS232_BRIDGE
@@ -186,6 +187,9 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   Radio2DeviceImpl radio2_device;
   Radio2 radio2;
   HamMode ham;
+#if defined(ESP32)
+  ForkConfig forkConfig{filter, battGate, fleet, bot, meshClock, radio2, ham};
+#endif
   HamAdvertName hamAdvertName() const {
     return HamAdvertName(_prefs.node_name, _prefs.advert_loc_policy != ADVERT_LOC_NONE);
   }

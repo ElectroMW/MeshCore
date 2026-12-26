@@ -93,8 +93,7 @@ public:
 // CRC-16/CCITT-FALSE: poly 0x1021, init 0xFFFF, no reflection, no final xor.
 // Bitwise and table-free — config records are tiny and flash is scarcer than
 // cycles here. First user: the filter's v7 rule record, over its payload bytes.
-inline uint16_t crc16_ccitt(const uint8_t* data, size_t len) {
-  uint16_t crc = 0xFFFF;
+inline uint16_t crc16_ccitt_update(uint16_t crc, const uint8_t* data, size_t len) {
   for (size_t i = 0; i < len; i++) {
     crc ^= (uint16_t)data[i] << 8;
     for (uint8_t b = 0; b < 8; b++) {
@@ -102,6 +101,10 @@ inline uint16_t crc16_ccitt(const uint8_t* data, size_t len) {
     }
   }
   return crc;
+}
+
+inline uint16_t crc16_ccitt(const uint8_t* data, size_t len) {
+  return crc16_ccitt_update(0xFFFF, data, len);
 }
 
 // Open for reading, whatever the platform's default mode is.

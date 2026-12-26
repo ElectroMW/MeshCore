@@ -31,6 +31,9 @@
 #define BATT_MV_MIN  1
 #define BATT_MV_MAX  10000
 
+class ForkWriter;
+class ForkReader;
+
 class BatteryGate {
   bool enabled;
   bool suspended;             // RAM-only; never persisted
@@ -52,9 +55,18 @@ class BatteryGate {
   // millis() wrap.
   uint32_t last_sample_ms;
   bool sample_pending;
+  friend class ForkConfig;
+  bool fork_managed_ = false;
   LazySave save_flag;         // needs save, written back by loop()
 
 public:
+  bool forkWrite(ForkWriter& out);
+  bool forkRead(ForkReader& in, uint32_t end, bool apply);
+  void forkReset() { resetToDefaults(); save_flag.reset(); }
+  bool forkDirty() const { return save_flag.isDirty(); }
+  void forkClearDirty() { save_flag.clear(); }
+  void setForkManaged(bool managed) { fork_managed_ = managed; }
+
   BatteryGate();
 
   void begin(FILESYSTEM* fs);                      // load persisted config
@@ -94,7 +106,7 @@ public:
 
   // persistence: thresholds and enabled flag only (never the suspended state)
   void load(FILESYSTEM* fs);
-  void save(FILESYSTEM* fs);
+  bool save(FILESYSTEM* fs);
 
 private:
   // state of a fresh node, and the baseline load() resets to before reading

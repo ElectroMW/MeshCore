@@ -94,6 +94,13 @@ An admin can run `identity sign <data_hex>` over the mesh or USB to sign a
 verification challenge from a service. The reply contains the signature in
 hex. [Identity signing CLI reference](./docs/cli_commands.md#sign-data-with-this-nodes-identity)
 
+### Repeater settings on ESP32
+
+BBN Brew imports existing filter rules and channels, battery gate, fleet,
+bot, mesh clock, radio2 and ham settings into one file on first boot. USB
+export prepares those settings for an earlier BBN Brew build.
+[Upgrade and rollback commands](./docs/cli_commands.md#repeater-settings-upgrade-and-rollback)
+
 ### Radio and telemetry fixes
 
 The SX1262 AGC workaround helps prevent receive lockup after strong off-channel

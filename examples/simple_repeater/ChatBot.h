@@ -16,8 +16,19 @@
 #include "ChatBotConfig.h"
 #include "PersistUtil.h"
 
+class ForkWriter;
+class ForkReader;
+struct BotCfgRecord;
+
 class ChatBot {
 public:
+  bool forkWrite(ForkWriter& out);
+  bool forkRead(ForkReader& in, uint32_t end, bool apply);
+  void forkReset() { resetToDefaults(); save_flag.reset(); }
+  bool forkDirty() const { return save_flag.isDirty(); }
+  void forkClearDirty() { save_flag.clear(); }
+  void setForkManaged(bool managed) { fork_managed_ = managed; }
+
   // Compose nothing on air: MyMesh builds the group datagram from the text.
   // Returns true iff a packet was created and queued.
   using SendFn = bool (*)(void* ctx, const uint8_t* secret, uint8_t chan_hash,
@@ -36,6 +47,9 @@ private:
   void* ctx;
   SendFn send;
   JitterFn jitter;
+  friend class ForkConfig;
+  bool fork_managed_ = false;
+  void applyRecord(const BotCfgRecord& rec);
   LazySave save_flag;
 
   void resetToDefaults();
@@ -46,7 +60,7 @@ public:
   void begin(FILESYSTEM* fs, void* ctx, SendFn send, JitterFn jitter);
   void loop(FILESYSTEM* fs);        // lazy dirty-save only
   void load(FILESYSTEM* fs);
-  void save(FILESYSTEM* fs);
+  bool save(FILESYSTEM* fs);
 
   // Receive hook, called below the battery gate and after the filter verdict.
   void onGroupData(const mesh::Packet* pkt, uint8_t type, const mesh::GroupChannel& channel,

@@ -27,7 +27,7 @@ jobs:
         run: >-
           pio test
           -e native -e native_kiss_modem
-          -e native_region_scope -e native_packet_filter
+          -e native_region_scope -e native_packet_filter -e native_bbn_fork_config
           -e native_spam_scorer -e native_model_sync -e native_flow_guard -e native_reliability
           -e native_mesh_clock -e native_sys_stats -vv
 

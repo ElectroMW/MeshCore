@@ -1,3 +1,4 @@
+#include "ForkConfig.h"
 // MeshClockSync.cpp — see MeshClockSync.h for the design overview and
 // MESHCLOCK.md for the user manual.
 
@@ -65,7 +66,7 @@ void MeshClockSync::begin(FILESYSTEM* fs) {
 }
 
 void MeshClockSync::loop(FILESYSTEM* fs) {
-  if (save_flag.due()) save(fs);
+  if (!fork_managed_ && save_flag.due()) save(fs);
 }
 
 void MeshClockSync::setClockFn(void (*fn)(void* ctx, uint32_t epoch), void* ctx) {
@@ -279,13 +280,14 @@ static bool clockValidateFileAnyFormat(File& f, void* ctx) {
   return clockRecordValid(rec);
 }
 
-void MeshClockSync::save(FILESYSTEM* fs) {
+bool MeshClockSync::save(FILESYSTEM* fs) {
   // Staged save: scratch file, read back, keep the previous good file as a
   // backup, then promote — the same transaction every persisted config here uses.
   bool ok = saveStaged(fs, MESHCLOCK_CFG_FILE, clockWriteFile, this,
                        clockValidateFile, NULL, clockValidateFileAnyFormat, NULL);
   if (ok) save_flag.clear();
   else save_flag.retryLater();
+  return ok;
 }
 
 void MeshClockSync::load(FILESYSTEM* fs) {
@@ -334,6 +336,38 @@ void MeshClockSync::load(FILESYSTEM* fs) {
 
   enabled = (rec.enabled == 1);
   markDirty();   // nothing was read into the knobs: reset() holds the defaults
+}
+
+bool MeshClockSync::forkWrite(ForkWriter& out) {
+  return out.boolf(1, enabled) && out.u8f(2, slots) &&
+         out.u8f(3, min_agree) && out.u16f(4, tolerance) && out.u16f(5, min_diff);
+}
+
+bool MeshClockSync::forkRead(ForkReader& in, uint32_t end, bool apply) {
+  MeshClockCfg rec = {};
+  rec.version = MESHCLOCK_CFG_VERSION;
+  uint16_t id, len;
+  while (in.nextField(end, id, len)) {
+    switch (id) {
+      case 1: if (!in.u8Value(len, rec.enabled)) return false; break;
+      case 2: if (!in.u8Value(len, rec.slots)) return false; break;
+      case 3: if (!in.u8Value(len, rec.min_agree)) return false; break;
+      case 4: if (!in.u16Value(len, rec.tolerance)) return false; break;
+      case 5: if (!in.u16Value(len, rec.min_diff)) return false; break;
+      default: if (!in.skip(len)) return false; break;
+    }
+  }
+  rec.crc = crc16_ccitt((const uint8_t*)&rec, offsetof(MeshClockCfg, crc));
+  if (in.failed() || !clockRecordValid(rec)) return false;
+  if (apply) {
+    reset();
+    enabled = rec.enabled == 1;
+    slots = rec.slots;
+    min_agree = rec.min_agree;
+    tolerance = rec.tolerance;
+    min_diff = rec.min_diff;
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------- CLI

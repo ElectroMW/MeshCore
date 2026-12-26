@@ -1,3 +1,4 @@
+#include "ForkConfig.h"
 // Radio2.cpp — second radio preset: config, policy, scheduler and CLI.
 // Fork-owned; see RADIO2.md.
 
@@ -318,7 +319,7 @@ bool Radio2::selectTxProfile(uint8_t profile) {
 }
 
 void Radio2::loop(FILESYSTEM* fs, bool quiet) {
-  if (save_flag.due()) save(fs);
+  if (!fork_managed_ && save_flag.due()) save(fs);
 
   uint32_t now = millis();
 
@@ -580,11 +581,20 @@ static bool radio2ValidateFile(File& f, void* ctx) {
   return radio2ValidateRecord(rec);
 }
 
-void Radio2::save(FILESYSTEM* fs) {
+bool Radio2::save(FILESYSTEM* fs) {
   bool ok = saveStaged(fs, RADIO2_CFG_FILE, radio2WriteFile, this,
                        radio2ValidateFile, NULL, radio2ValidateFile, NULL);
   if (ok) save_flag.clear();
   else save_flag.retryLater();
+  return ok;
+}
+
+void Radio2::applyRecord(const Radio2CfgRecord& rec) {
+  cfg = rec;
+  secondary.freq = rec.freq_mhz;
+  secondary.bw = rec.bw_khz;
+  secondary.sf = rec.sf;
+  secondary.cr = rec.cr;
 }
 
 void Radio2::load(FILESYSTEM* fs) {
@@ -614,13 +624,53 @@ void Radio2::load(FILESYSTEM* fs) {
   memcpy(&rec, buf, sizeof(rec));
   if (!radio2ValidateRecord(rec)) return;
 
-  cfg = rec;
-  secondary.freq = rec.freq_mhz;
-  secondary.bw = rec.bw_khz;
-  secondary.sf = rec.sf;
-  secondary.cr = rec.cr;
-
+  applyRecord(rec);
   if (src == PERSIST_LOAD_RECOVERED) markDirty();
+}
+
+bool Radio2::forkWrite(ForkWriter& out) {
+  return out.u8f(1, cfg.enabled) &&
+         out.u8f(2, cfg.policy_primary) &&
+         out.u8f(3, cfg.policy_secondary) &&
+         out.u8f(4, cfg.advert) &&
+         out.u8f(5, secondary.sf) &&
+         out.u8f(6, secondary.cr) &&
+         out.floatf(7, secondary.freq) &&
+         out.floatf(8, secondary.bw);
+}
+
+bool Radio2::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
+  Radio2CfgRecord rec;
+  memset(&rec, 0, sizeof(rec));
+  memcpy(rec.magic, RADIO2_CFG_MAGIC, 4);
+  rec.version = RADIO2_CFG_VERSION;
+  rec.policy_primary = RADIO2_ACTION_SAME;
+  rec.policy_secondary = RADIO2_ACTION_SAME;
+  rec.advert = RADIO2_ADVERT_PRIMARY;
+  uint16_t id;
+  uint16_t len;
+  while (in.nextField(endPos, id, len)) {
+    switch (id) {
+      case 1: if (!in.u8Value(len, rec.enabled)) return false; break;
+      case 2: if (!in.u8Value(len, rec.policy_primary)) return false; break;
+      case 3: if (!in.u8Value(len, rec.policy_secondary)) return false; break;
+      case 4: if (!in.u8Value(len, rec.advert)) return false; break;
+      case 5: if (!in.u8Value(len, rec.sf)) return false; break;
+      case 6: if (!in.u8Value(len, rec.cr)) return false; break;
+      case 7: if (!in.floatValue(len, rec.freq_mhz)) return false; break;
+      case 8: if (!in.floatValue(len, rec.bw_khz)) return false; break;
+      default: if (!in.skip(len)) return false; break;
+    }
+  }
+  if (in.failed() || !radio2ValidateRecord(rec)) {
+    if (apply) resetToDefaults();
+    return false;
+  }
+  if (apply) {
+    resetToDefaults();
+    applyRecord(rec);
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------- CLI

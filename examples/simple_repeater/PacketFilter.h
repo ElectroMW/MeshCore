@@ -286,6 +286,9 @@ protected:
   ~FilterRuleOverlay() = default;
 };
 
+class ForkWriter;
+class ForkReader;
+
 class FilterRules {
   FilterRule rules[FILTER_MAX_RULES];
   int num_rules;
@@ -341,6 +344,10 @@ class FilterRules {
     uint8_t verdict;          // FILTER_ACT_* (allow included), with FILTER_STASH_NO_FLOOD
   } content_verdict;
   bool enabled;
+  friend class ForkConfig;
+  void loadLegacyRules(FILESYSTEM* fs);
+  void applyLoadedRules(bool enabled, uint8_t rules, uint8_t channels, uint16_t hours);
+  bool fork_managed_ = false;
   LazySave save_flag;         // needs save, written back by loop()
   bool (*fits_fn)(void* ctx, const char* file, uint32_t bytes) = nullptr;
   void* fits_ctx = nullptr;
@@ -359,6 +366,12 @@ class FilterRules {
 public:
   FilterRules();
 
+  bool forkWrite(ForkWriter& out);
+  bool forkRead(ForkReader& in, uint32_t end, bool apply);
+  void forkReset() { resetToDefaults(); save_flag.reset(); }
+  bool forkDirty() const { return save_flag.isDirty(); }
+  void forkClearDirty() { save_flag.clear(); }
+  void setForkManaged(bool managed) { fork_managed_ = managed; }
   void begin(FILESYSTEM* fs);      // load persisted config, pre-provision Public channel
   void loop(FILESYSTEM* fs);       // lazy dirty-flag save (same pattern as ClientACL)
 
@@ -546,7 +559,7 @@ public:
 
   // persistence
   void load(FILESYSTEM* fs);
-  void save(FILESYSTEM* fs);
+  bool save(FILESYSTEM* fs);
 
 private:
   // state of a fresh node, and the baseline load() resets to before reading

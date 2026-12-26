@@ -59,8 +59,18 @@ struct MeshClockCfg {
 };
 static_assert(sizeof(MeshClockCfg) == 10, "clock config must stay 10 bytes");
 
+class ForkWriter;
+class ForkReader;
+
 class MeshClockSync {
 public:
+  bool forkWrite(ForkWriter& out);
+  bool forkRead(ForkReader& in, uint32_t end, bool apply);
+  void forkReset() { reset(); save_flag.reset(); }
+  bool forkDirty() const { return save_flag.isDirty(); }
+  void forkClearDirty() { save_flag.clear(); }
+  void setForkManaged(bool managed) { fork_managed_ = managed; }
+
   enum Result { IDLE = 0, SET_CLOCK, IN_SYNC, NO_CONSENSUS };
 
   MeshClockSync();
@@ -118,6 +128,8 @@ private:
   uint16_t min_diff;       // runtime deadband, seconds
   Result last_result;
   int32_t last_delta;
+  friend class ForkConfig;
+  bool fork_managed_ = false;
   LazySave save_flag;      // needs save, written back by loop()
 
   // device service (see setClockFn); NULL = unset. Wiring, not state: it has an
@@ -131,7 +143,7 @@ private:
 
   // persistence
   void load(FILESYSTEM* fs);
-  void save(FILESYSTEM* fs);
+  bool save(FILESYSTEM* fs);
   void markDirty() { save_flag.markDirty(); }
 };
 

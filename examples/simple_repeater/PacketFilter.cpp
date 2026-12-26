@@ -1,3 +1,4 @@
+#include "ForkConfig.h"
 // PacketFilter.cpp — remote-configurable packet drop rules for simple_repeater.
 // See PacketFilter.h for the rule model.
 
@@ -88,9 +89,16 @@ void FilterRules::freeSpamCopies(FILESYSTEM* fs) {
   }
 }
 
-void FilterRules::begin(FILESYSTEM* fs) {
-  bool fresh = !bootFileExists(fs, FILTER_CFG_FILE);
+void FilterRules::loadLegacyRules(FILESYSTEM* fs) {
+  const bool fresh = !bootFileExists(fs, FILTER_CFG_FILE);
   load(fs);
+  if (fresh && findChannel("Public") == nullptr) {
+    addChannel("Public", MESHCORE_PUBLIC_PSK_HEX);
+  }
+}
+
+void FilterRules::begin(FILESYSTEM* fs) {
+  if (!fork_managed_) loadLegacyRules(fs);
   loadSpam(fs);
   loadForwarding(fs);
   loadSpamState(fs);
@@ -98,10 +106,6 @@ void FilterRules::begin(FILESYSTEM* fs) {
   loadFlow(fs);
   loadFlowState(fs);
 
-  // pre-provision the well-known Public channel on a fresh node
-  if (fresh && findChannel("Public") == NULL) {
-    addChannel("Public", MESHCORE_PUBLIC_PSK_HEX);
-  }
 }
 
 void FilterRules::loop(FILESYSTEM* fs) {
@@ -109,7 +113,7 @@ void FilterRules::loop(FILESYSTEM* fs) {
   // repeater still has to notice the 32-bit wrap, and it gets at least one loop
   // per 49.7 days without trying.
   uptimeMillis(millis());
-  if (save_flag.due()) save(fs);
+  if (!fork_managed_ && save_flag.due()) save(fs);
   if (spam_save.due()) saveSpam(fs);
   if (forwarding_save.due()) saveForwarding(fs);
   if (enabled) flow.tick(uptimeSeconds());
@@ -1114,9 +1118,10 @@ static bool validChannel(const FilterChannel* c) {
 // header, or a ratelimit outside the documented range). A bad RECORD ends the
 // RULE list at that point and leaves the rule count short: sizes are fixed, so
 // the valid prefix is what loads and surviving rules keep their indices.
-static bool parseConfigFile(File& file, FilterRule* rules_out, FilterChannel* chans_out,
+template <typename Input>
+static bool parseConfigFile(Input& file, FilterRule* rules_out, FilterChannel* chans_out,
                             bool& out_enabled, uint8_t& out_nr, uint8_t& out_nc,
-                            uint16_t& out_rl) {
+                            uint16_t& out_rl, bool strict = false) {
   out_enabled = true;
   out_nr = 0;
   out_nc = 0;
@@ -1176,7 +1181,7 @@ static bool parseConfigFile(File& file, FilterRule* rules_out, FilterChannel* ch
   }
   // A truncated rule region leaves the channel offset unknown, so channels are
   // read only when every rule record the header promised was there.
-  if (truncated) return true;
+  if (truncated) return !strict;
 
   for (int i = 0; i < nc; i++) {
     FilterChannel probe;
@@ -1191,9 +1196,12 @@ static bool parseConfigFile(File& file, FilterRule* rules_out, FilterChannel* ch
   // src=/dst=/peer= rule whose list does not come back here keeps an empty
   // one: it matches nothing, it never turns into a rule for every sender.
   uint8_t fld[2 + FILTER_FLD_MAX + 2];
+  if (strict && (out_nr != nr || out_nc != nc)) return false;
   while (out_nc == nc && file.read(fld, 2) == 2) {
     const size_t n = fld[1];
-    if (n > FILTER_FLD_MAX || file.read(&fld[2], n + 2) != n + 2 || filterCrc(fld, n + 4) != 0) break;
+    if (n > FILTER_FLD_MAX || file.read(&fld[2], n + 2) != n + 2 || filterCrc(fld, n + 4) != 0) {
+      return !strict;
+    }
     const uint8_t idx = fld[2];
     bool ok = fld[0] == FILTER_FLD_PEERS && rules_out != NULL && n > 1 && (n - 1) % 5 == 0 &&
               idx < out_nr && (rules_out[idx].ext & FILTER_EXT_PEER);
@@ -1216,8 +1224,8 @@ struct FilterFileCtx {
   int expect_channels;
 };
 
-static bool filterWriteFile(File& f, void* ctx) {
-  FilterRules& filter = *(FilterRules*)ctx;
+template <typename Output>
+static bool writeFilterRecord(Output& f, FilterRules& filter) {
   uint8_t hdr[5];
   hdr[0] = FILTER_CFG_VERSION;
   hdr[1] = filter.isEnabled() ? 1 : 0;
@@ -1256,6 +1264,10 @@ static bool filterWriteFile(File& f, void* ctx) {
   return true;
 }
 
+static bool filterWriteFile(File& f, void* ctx) {
+  return writeFilterRecord(f, *static_cast<FilterRules*>(ctx));
+}
+
 static bool filterValidateFile(File& f, void* ctx) {
   const FilterFileCtx* want = (const FilterFileCtx*)ctx;
   bool en;
@@ -1289,29 +1301,57 @@ void FilterRules::load(FILESYSTEM* fs) {
   bool en = true;
   uint8_t nr = 0, nc = 0;
   uint16_t rl = 0;
-  if (parseConfigFile(file, rules, channels, en, nr, nc, rl)) {
-    file.close();
-    enabled = en;
-    limiter.setHours(rl);
-    num_rules = nr;
-    num_channels = nc;
-    // a rule whose chan_mask named a channel we did not adopt still counts, but
-    // its mask is confined to the channels that exist: MASK_SET with no bits is
-    // the documented inert rule, never a catch-all
-    for (int i = 0; i < num_rules; i++) {
-      uint32_t keep = 0;
-      for (int c = 0; c < num_channels; c++) if (rules[i].chan_mask & (1u << c)) keep |= (1u << c);
-      rules[i].chan_mask = keep;
-    }
-  } else {
-    file.close();
-    resetToDefaults();   // a partial parse must not leave half a store behind
-  }
+  const bool ok = parseConfigFile(file, rules, channels, en, nr, nc, rl);
+  file.close();
+  if (ok) applyLoadedRules(en, nr, nc, rl);
+  else resetToDefaults();
 
   // Loaded from the backup, so the canonical file is missing or unusable: get a
   // good one back on disk at the next opportunity. The backup itself stays valid
   // in the meantime, so a further failure costs nothing.
   if (src == PERSIST_LOAD_RECOVERED) markDirty();
+}
+
+void FilterRules::applyLoadedRules(bool en, uint8_t nr, uint8_t nc, uint16_t hours) {
+  enabled = en;
+  limiter.setHours(hours);
+  num_rules = nr;
+  num_channels = nc;
+  // Keep channel masks confined to channels that actually loaded.
+  const uint32_t keep = nc == 32 ? UINT32_MAX : (1u << nc) - 1;
+  for (int i = 0; i < num_rules; i++) rules[i].chan_mask &= keep;
+}
+
+namespace {
+struct ForkFilterOutput {
+  ForkWriter& out;
+  size_t write(const uint8_t* data, size_t len) { return out.emitRaw(data, len) ? len : 0; }
+};
+
+struct ForkFilterInput {
+  ForkReader& in;
+  uint32_t end;
+  size_t read(uint8_t* data, size_t len) {
+    return len <= end - in.position() && in.readRaw(data, len) ? len : 0;
+  }
+};
+}
+
+bool FilterRules::forkWrite(ForkWriter& out) {
+  ForkFilterOutput output{out};
+  return writeFilterRecord(output, *this);
+}
+
+bool FilterRules::forkRead(ForkReader& in, uint32_t end, bool apply) {
+  ForkFilterInput input{in, end};
+  bool en;
+  uint8_t nr, nc;
+  uint16_t hours;
+  if (apply) resetToDefaults();
+  if (!parseConfigFile(input, apply ? rules : nullptr, apply ? channels : nullptr,
+                       en, nr, nc, hours, true) || in.position() != end) return false;
+  if (apply) applyLoadedRules(en, nr, nc, hours);
+  return true;
 }
 
 // The size filterWriteFile() writes for the config as it stands: header,
@@ -1328,7 +1368,7 @@ bool FilterRules::configFitsStorage() const {
 
 #define FILTER_STORAGE_FULL "Err - storage full: not added, it could not be saved. Delete rules or channels first"
 
-void FilterRules::save(FILESYSTEM* fs) {
+bool FilterRules::save(FILESYSTEM* fs) {
   // Staged: write a scratch file, read it back through the same parser, keep the
   // current good file as a backup, and only then promote. Either the complete
   // old config or the complete new one survives a failure or a brownout.
@@ -1339,6 +1379,7 @@ void FilterRules::save(FILESYSTEM* fs) {
   // Dirty state is cleared only once the new file is committed and validated.
   if (ok) save_flag.clear();
   else save_flag.retryLater();
+  return ok;
 }
 
 // ---------------------------------------------------------------- CLI

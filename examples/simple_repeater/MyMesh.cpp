@@ -1540,7 +1540,13 @@ void MyMesh::begin(FILESYSTEM *fs) {
 #endif
   // load persisted prefs
   _cli.loadPrefs(_fs);
-  radio2.begin(_fs);
+#if defined(ESP32)
+  // Load consolidated settings before starting any consumers. The standby
+  // legacy path stays live if the first staged migration cannot be committed.
+  forkConfig.begin(fs);
+  if (!forkConfig.loaded())
+#endif
+    radio2.begin(fs);
 #ifdef WITH_MQTT_OBSERVER
   mqttObserver.begin(_fs, &self_id, _prefs.node_name, board.getManufacturerName(),
                      FIRMWARE_VERSION, _prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
@@ -1558,8 +1564,13 @@ void MyMesh::begin(FILESYSTEM *fs) {
   filter.setNocChannelHashEnabled(_noc.channelHashEnabled());
 #endif
   modelBegin(fs);
-  ham.load(_fs);
-  battGate.begin(fs);
+#if defined(ESP32)
+  if (!forkConfig.loaded())
+#endif
+  {
+    ham.load(fs);
+    battGate.begin(fs);
+  }
   resetLog.begin(fs, resetGuardCause());
   ota.begin(fs, &battGate, &board, FIRMWARE_VERSION, getRNG());
   ota.setSender(otaSend, this);
@@ -1580,7 +1591,10 @@ void MyMesh::begin(FILESYSTEM *fs) {
   fleet.begin(fs);
   bot.begin(fs, this, botSend, botJitter);
   meshClock.setClockFn(meshClockSet, this);
-  meshClock.begin(fs);
+#if defined(ESP32)
+  if (!forkConfig.loaded())
+#endif
+    meshClock.begin(fs);
   // TODO: key_store.begin();
   region_map.load(_fs);
 
@@ -2205,6 +2219,25 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char* command, char* reply
     command += 3;
   }
 
+#if defined(ESP32)
+  if (strcmp(command, "forkcfg") == 0) {
+    strcpy(reply, forkConfig.loaded() ? "forkcfg consolidated" : "forkcfg legacy");
+    return;
+  }
+  const bool legacy_export = strcmp(command, "forkcfg export legacy") == 0;
+  const bool dev8_export = strcmp(command, "forkcfg export legacy dev8") == 0;
+  if (legacy_export || dev8_export || strcmp(command, "forkcfg export status") == 0) {
+    if (!usb) {
+      strcpy(reply, "Err - USB serial required");
+    } else if (strcmp(command, "forkcfg export status") == 0) {
+      strcpy(reply, forkConfig.legacyExportStatus());
+    } else {
+      const char* error = forkConfig.startLegacyExport(_fs, dev8_export);
+      strcpy(reply, error ? error : "OK - legacy export queued");
+    }
+    return;
+  }
+#endif
 #if WITH_NOC_RECEIVER
   if (_noc.handleCommand(command, reply, client, usb, filter.spamFeedEnabled())) {
     filter.setNocChannelHashEnabled(_noc.channelHashEnabled());
@@ -2365,6 +2398,10 @@ static void execCliLine(void* ctx, const char* key, char* line, char* reply) {
 void MyMesh::loop() {
 #ifdef WITH_BRIDGE
   bridge.loop();
+#endif
+
+#if defined(ESP32)
+  forkConfig.loop(_fs);
 #endif
 
   // Battery FIRST, before any receive can be dispatched: at a sampling boundary

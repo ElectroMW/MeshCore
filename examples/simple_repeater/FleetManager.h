@@ -88,6 +88,9 @@ static_assert(sizeof(FleetCfgRecord) == 180,
 #define FLEET_CFG_PAYLOAD_BYTES 180
 #define FLEET_CFG_RECORD_BYTES  182   // payload + 2 B CRC-16
 
+class ForkWriter;
+class ForkReader;
+
 class FleetManager {
   bool enabled;
   uint8_t psk[32];           // zero-padded channel key (16 or 32 bytes used)
@@ -160,6 +163,9 @@ class FleetManager {
   // repeated in time (the "not propagating" signal)
   uint32_t reply_retries;
 
+  friend class ForkConfig;
+  bool fork_managed_ = false;
+  void applyRecord(const FleetCfgRecord& rec);
   LazySave save_flag;        // needs save, written back by loop()
 
   // Replay floor: the message timestamp of the newest job this node accepted.
@@ -186,6 +192,13 @@ class FleetManager {
   FleetSendFn send_fn = NULL;       void* send_ctx = NULL;
 
 public:
+  bool forkWrite(ForkWriter& out);
+  bool forkRead(ForkReader& in, uint32_t end, bool apply);
+  void forkReset() { resetToDefaults(); save_flag.reset(); }
+  bool forkDirty() const { return save_flag.isDirty(); }
+  void forkClearDirty() { save_flag.clear(); }
+  void setForkManaged(bool managed) { fork_managed_ = managed; }
+
   FleetManager();
 
   void begin(FILESYSTEM* fs);      // load persisted config
@@ -303,7 +316,7 @@ public:
 
   // persistence
   void load(FILESYSTEM* fs);
-  void save(FILESYSTEM* fs);
+  bool save(FILESYSTEM* fs);
 
 private:
   // state of a fresh node, and the baseline load() resets to before reading

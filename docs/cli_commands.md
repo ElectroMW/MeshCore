@@ -1405,3 +1405,29 @@ Ethernet support is available on RAK4631 boards with a RAK13800 (W5100S) Etherne
 - Connect with any TCP client (e.g. `nc`, PuTTY) to access the same CLI available over serial.
 
 ---
+
+
+## Repeater settings upgrade and rollback
+
+On ESP32 repeaters, `forkcfg` reports `forkcfg consolidated` when the
+BBN settings store is active. The first boot imports supported settings from
+older BBN Brew firmware or uses the BBN defaults on a vanilla installation.
+Identity, admin credentials and core MeshCore settings stay in their existing
+stores. Flash the board's app while retaining the existing filesystem to keep
+those settings. The first boot can take longer while it imports the files.
+
+- `forkcfg export legacy` (USB serial) prepares the settings for BBN Brew
+  0.3.2 or 0.3.3. It refuses filter rules using newer node or exact-name
+  selectors that those releases would silently ignore.
+- `forkcfg export legacy dev8` (USB serial) prepares them for BBN Brew
+  0.7.0-dev.8, which understands those rules.
+- `forkcfg export status` (USB serial) reports progress. Wait for
+  `OK - legacy config verified` before flashing the older app. Complete the
+  flash directly. Editing settings or booting the new app before the flash
+  can invalidate the export. On return to the consolidated firmware, it
+  imports changes made in an older BBN build after the export.
+
+Stock MeshCore uses its normal files and ignores the BBN settings store.
+Stock MeshCore cannot use Brew-specific filter settings. The export is useful
+when switching to an earlier **BBN Brew** build. The ESP32 migration does not
+apply to nRF52 repeaters.

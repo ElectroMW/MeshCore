@@ -1,3 +1,4 @@
+#include "ForkConfig.h"
 // FleetManager.cpp — see FleetManager.h for the design overview.
 
 #include "FleetManager.h"
@@ -44,12 +45,12 @@ FleetManager::FleetManager()
 }
 
 void FleetManager::begin(FILESYSTEM* fs) {
-  load(fs);
+  if (!fork_managed_) load(fs);
   loadFloor(fs);
 }
 
 void FleetManager::loop(FILESYSTEM* fs) {
-  if (save_flag.due()) save(fs);
+  if (!fork_managed_ && save_flag.due()) save(fs);
   if (floor_flag.isDirty() && (floor_urgent || floor_flag.due())) {
     floor_urgent = false;
     if (saveFloor(fs)) floor_flag.clear();
@@ -575,13 +576,41 @@ static bool fleetValidateFile(File& f, void* ctx) {
   return fleetValidateRecord(rec);
 }
 
-void FleetManager::save(FILESYSTEM* fs) {
+bool FleetManager::save(FILESYSTEM* fs) {
   // Staged save: scratch file, read back, keep the previous good file as a
   // backup, then promote — the same transaction every persisted config here uses.
   bool ok = saveStaged(fs, FLEET_CFG_FILE, fleetWriteFile, this,
                        fleetValidateFile, NULL, fleetValidateFile, NULL);
   if (ok) save_flag.clear();
   else save_flag.retryLater();
+  return ok;
+}
+
+void FleetManager::applyRecord(const FleetCfgRecord& rec) {
+  enabled = (rec.enabled == 1);
+  psk_len = rec.psk_len;
+  memcpy(psk, rec.psk, sizeof(psk));
+  chan_hash = 0;
+  if (psk_len > 0) {
+    mesh::Utils::sha256(&chan_hash, sizeof(chan_hash), psk, psk_len);
+  }
+
+  // out-of-range tag_count clamps to the valid prefix; a slot that does not
+  // terminate inside its own storage, or holds an empty string, ends the
+  // prefix (fail-soft for string arrays)
+  int n = rec.tag_count > FLEET_MAX_TAGS ? FLEET_MAX_TAGS : rec.tag_count;
+  for (int i = 0; i < n; i++) {
+    if (memchr(rec.tags[i], 0, sizeof(rec.tags[i])) == NULL) break;
+    if (rec.tags[i][0] == 0) break;
+    memcpy(tags[i], rec.tags[i], sizeof(rec.tags[i]));
+    tag_count++;
+  }
+
+  // an out-of-range reply window means a build wrote it with different bounds:
+  // fall back to the default rather than schedule replies outside it
+  if (rec.reply_window_ms > 0 && rec.reply_window_ms <= FLEET_REPLY_WINDOW_MAX_MS) {
+    reply_window_ms = rec.reply_window_ms;
+  }
 }
 
 void FleetManager::load(FILESYSTEM* fs) {
@@ -613,34 +642,75 @@ void FleetManager::load(FILESYSTEM* fs) {
   memcpy(&rec, buf, sizeof(rec));
   if (!fleetValidateRecord(rec)) return;
 
-  enabled = (rec.enabled == 1);
-  psk_len = rec.psk_len;
-  memcpy(psk, rec.psk, sizeof(psk));
-  chan_hash = 0;
-  if (psk_len > 0) {
-    mesh::Utils::sha256(&chan_hash, sizeof(chan_hash), psk, psk_len);
-  }
-
-  // out-of-range tag_count clamps to the valid prefix; a slot that does not
-  // terminate inside its own storage, or holds an empty string, ends the
-  // prefix (fail-soft for string arrays)
-  int n = rec.tag_count > FLEET_MAX_TAGS ? FLEET_MAX_TAGS : rec.tag_count;
-  for (int i = 0; i < n; i++) {
-    if (memchr(rec.tags[i], 0, sizeof(rec.tags[i])) == NULL) break;
-    if (rec.tags[i][0] == 0) break;
-    memcpy(tags[i], rec.tags[i], sizeof(rec.tags[i]));
-    tag_count++;
-  }
-
-  // an out-of-range reply window means a build wrote it with different bounds:
-  // fall back to the default rather than schedule replies outside it
-  if (rec.reply_window_ms > 0 && rec.reply_window_ms <= FLEET_REPLY_WINDOW_MAX_MS) {
-    reply_window_ms = rec.reply_window_ms;
-  }
-
-  // Loaded from the backup, so put a good canonical file back at the next
-  // opportunity; the backup stays valid meanwhile.
+  applyRecord(rec);
   if (src == PERSIST_LOAD_RECOVERED) markDirty();
+}
+
+bool FleetManager::forkWrite(ForkWriter& out) {
+  if (!out.boolf(1, enabled) || !out.bytesf(2, psk, psk_len)) return false;
+  for (int i = 0; i < tag_count; i++) {
+    if (!out.strf(3, tags[i], sizeof(tags[i]))) return false;
+  }
+  return out.u32f(4, reply_window_ms);
+}
+
+bool FleetManager::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
+  // Decode into the same record load() validates and applies (see
+  // applyRecord); a missing reply window reads as 0 there and keeps the
+  // reset default, exactly as the fail-soft in applyRecord prescribes.
+  FleetCfgRecord rec;
+  memset(&rec, 0, sizeof(rec));
+  memcpy(rec.magic, FLEET_CFG_MAGIC, 4);
+  rec.version = FLEET_CFG_VERSION;
+  bool enabledFlag = false;
+  uint16_t pskLen = 0;
+  int tagCount = 0;
+  bool badTags = false;
+  bool invalid = false;
+  uint16_t id;
+  uint16_t len;
+  while (in.nextField(endPos, id, len)) {
+    switch (id) {
+      case 1:
+        if (!in.boolValue(len, enabledFlag, invalid)) return false;
+        break;
+      case 2:
+        pskLen = len;
+        if (!in.bytesValue(len, rec.psk, sizeof(rec.psk), invalid)) return false;
+        break;
+      case 3:
+        if (badTags || tagCount >= FLEET_MAX_TAGS) {
+          badTags = true;
+          if (!in.skip(len)) return false;
+        } else {
+          bool bad = false;
+          if (!in.stringValue(len, rec.tags[tagCount], sizeof(rec.tags[0]), bad)) return false;
+          // An oversize or empty slot ends the prefix (the load() rule).
+          if (bad || len == 0) badTags = true;
+          else tagCount++;
+        }
+        break;
+      case 4:
+        if (!in.u32Value(len, rec.reply_window_ms)) return false;
+        break;
+      default:
+        if (!in.skip(len)) return false;
+        break;
+    }
+  }
+  if (in.failed()) return false;
+  rec.enabled = enabledFlag ? 1 : 0;
+  rec.psk_len = (uint8_t)pskLen;
+  rec.tag_count = (uint8_t)tagCount;
+  if (invalid || ! fleetValidateRecord(rec)) {
+    if (apply) resetToDefaults();
+    return false;
+  }
+  if (apply) {
+    resetToDefaults();
+    applyRecord(rec);
+  }
+  return true;
 }
 
 // The replay floor is its own tiny file, not a /fleet_cfg field: it changes

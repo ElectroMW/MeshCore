@@ -81,8 +81,18 @@ public:
   virtual float captureCostSymbols() const = 0;
 };
 
+class ForkWriter;
+class ForkReader;
+
 class Radio2 : public RadioProfileControl {
 public:
+  bool forkWrite(ForkWriter& out);
+  bool forkRead(ForkReader& in, uint32_t end, bool apply);
+  void forkReset() { resetToDefaults(); save_flag.reset(); }
+  bool forkDirty() const { return save_flag.isDirty(); }
+  void forkClearDirty() { save_flag.clear(); }
+  void setForkManaged(bool managed) { fork_managed_ = managed; }
+
   explicit Radio2(Radio2Device& device);
 
   // RadioProfileControl: the dispatcher asks before every transmission.
@@ -160,7 +170,7 @@ public:
   uint32_t getAborts() const { return aborts; }
 
   // persistence
-  void save(FILESYSTEM* fs);
+  bool save(FILESYSTEM* fs);
   void load(FILESYSTEM* fs);
   void markDirty() { save_flag.markDirty(); }
 
@@ -190,6 +200,9 @@ private:
   uint32_t both = 0, both_drop = 0, policy_drop = 0, aborts = 0;
   uint32_t switches = 0, switch_errors = 0;
 
+  friend class ForkConfig;
+  bool fork_managed_ = false;
+  void applyRecord(const Radio2CfgRecord& rec);
   LazySave save_flag;
 
   void resetToDefaults();
