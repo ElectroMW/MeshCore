@@ -100,6 +100,10 @@ jobs:
             exit 1
           fi
           git checkout --detach "$commit"
+          if [[ "$(git rev-parse HEAD)" != "$commit" ]]; then
+            echo "::error::HEAD is not the resolved commit $commit"
+            exit 1
+          fi
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "short=${commit:0:12}" >> "$GITHUB_OUTPUT"
           echo "Building ${REQ_REF} at ${commit}" >> "$GITHUB_STEP_SUMMARY"
@@ -111,8 +115,13 @@ jobs:
       - name: Build
         env:
           PIO_TARGET: ${{ matrix.target }}
+          COMMIT: ${{ steps.ref.outputs.commit }}
         run: |
           set -euo pipefail
+          if [[ "$(git rev-parse HEAD)" != "$COMMIT" ]]; then
+            echo "::error::HEAD $(git rev-parse HEAD) is not the requested commit $COMMIT"
+            exit 1
+          fi
           nice pio run -e "$PIO_TARGET" -j 2 2>&1 | tee firmware-build.log
           # ESP32 builds produce partitions.bin; those also get the merged image.
           if [[ -f ".pio/build/$PIO_TARGET/partitions.bin" ]]; then
@@ -127,6 +136,10 @@ jobs:
           REQ_REF: ${{ matrix.ref }}
         run: |
           set -euo pipefail
+          if [[ "$(git rev-parse HEAD)" != "$COMMIT" ]]; then
+            echo "::error::HEAD $(git rev-parse HEAD) is not the requested commit $COMMIT"
+            exit 1
+          fi
           build=".pio/build/$PIO_TARGET"
           out="bench-out"
           mkdir -p "$out"
