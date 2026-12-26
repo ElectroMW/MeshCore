@@ -9,6 +9,7 @@
 #include <Mesh.h>
 #include <helpers/IdentityStore.h>
 #include <helpers/NocReceiver.h>
+#include <helpers/BbnBrewVersion.h>
 
 struct ClientInfo;
 
@@ -31,6 +32,11 @@ class NocRepeater {
   mesh::noc::Receiver _receiver{verify, saveRevision, this};
   mesh::GroupChannel _channel;
   Config _config;
+  // Result of the most recent feed part, shown by `noc caps`. Not persisted.
+  bool _haveLast = false;
+  mesh::noc::Result _lastResult = mesh::noc::Result::Invalid;
+  uint32_t _lastRevision = 0;
+  uint32_t _lastAtMillis = 0;
 
   static bool verify(const uint8_t*, const uint8_t*, const uint8_t*, size_t);
   static bool read(File& file, Config& config);
@@ -42,6 +48,7 @@ class NocRepeater {
   bool save(Config& config);
   void updateChannel();
   void updateConfig(const char* command, char* reply);
+  static const char* resultName(mesh::noc::Result result);
 
 public:
   void begin(FILESYSTEM* fs, const uint8_t* localKey);

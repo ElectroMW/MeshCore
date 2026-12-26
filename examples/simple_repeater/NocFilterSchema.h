@@ -22,6 +22,8 @@ public:
   static constexpr size_t MaxRules = 16;
   explicit NocFilterSchema(FilterRules& filter) : _filter(filter) {}
   void begin();
+  // Highest rule field this build understands; a rule with a higher one is skipped whole.
+  static uint8_t lastRuleField();
   void formatRuleStatus(const char* arg, char* reply);
   bool contentOnly(int index) const override;
   bool customSender(int index) const override;

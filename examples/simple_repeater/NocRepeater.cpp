@@ -199,8 +199,26 @@ bool NocRepeater::handleCommand(const char* command, char* reply, const ClientIn
     const bool schema02 = _receiver.supportsSchema(0x02, 0x01);
     const char* schemas = schema01 ? (schema02 ? "01,02" : "01") : (schema02 ? "02" : "none");
     const char* spam = schema02 ? (spamFeedEnabled ? "on" : "off") : "unsupported";
-    snprintf(reply, CLI_REPLY_MAX, "NOC schemas=%s chanhash=%s spamfeed=%s",
-             schemas, channelHashEnabled() ? "on" : "off", spam);
+    size_t used = snprintf(reply, CLI_REPLY_MAX, "NOC schemas=%s chanhash=%s spamfeed=%s",
+                           schemas, channelHashEnabled() ? "on" : "off", spam);
+    // Appended fields: highest rule field this build understands (a rule carrying a
+    // higher one is skipped whole), the firmware version, and the last feed part.
+    if (filter) used += snprintf(reply + used, CLI_REPLY_MAX - used, " fields=%02X", NocFilterSchema::lastRuleField());
+#ifdef BBN_BREW_VERSION
+    used += snprintf(reply + used, CLI_REPLY_MAX - used, " fw=%s", BBN_BREW_VERSION);
+#endif
+    if (!_haveLast) {
+      snprintf(reply + used, CLI_REPLY_MAX - used, " last=none");
+    } else {
+      const char* name = resultName(_lastResult);
+      if (_lastRevision) {
+        snprintf(reply + used, CLI_REPLY_MAX - used, " last=%s rev=%lu ago=%lus", name,
+                 (unsigned long)_lastRevision, (unsigned long)((uint32_t)(millis() - _lastAtMillis) / 1000));
+      } else {
+        snprintf(reply + used, CLI_REPLY_MAX - used, " last=%s ago=%lus", name,
+                 (unsigned long)((uint32_t)(millis() - _lastAtMillis) / 1000));
+      }
+    }
     return true;
   }
 
@@ -303,10 +321,26 @@ int NocRepeater::appendChannels(const uint8_t* hash, mesh::GroupChannel* channel
   return count;
 }
 
+const char* NocRepeater::resultName(mesh::noc::Result result) {
+  switch (result) {
+    case mesh::noc::Result::Applied: return "applied";
+    case mesh::noc::Result::Invalid: return "invalid";
+    case mesh::noc::Result::Untrusted: return "untrusted";
+    case mesh::noc::Result::Unsupported: return "unsupported";
+    case mesh::noc::Result::Replay: return "replay";
+    case mesh::noc::Result::NoTarget: return "notarget";
+    case mesh::noc::Result::Rejected: return "rejected";
+  }
+  return "unknown";
+}
+
 uint32_t NocRepeater::onGroupData(const mesh::GroupChannel& channel, const uint8_t* data, size_t len) {
   uint32_t verified = 0;
   if (memcmp(channel.secret, _channel.secret, sizeof(channel.secret)) == 0) {
-    _receiver.receiveGroupData(nullptr, data, len, &verified);
+    _lastResult = _receiver.receiveGroupData(nullptr, data, len, &verified);
+    _lastRevision = verified;
+    _lastAtMillis = millis();
+    _haveLast = true;
   }
   return verified;
 }

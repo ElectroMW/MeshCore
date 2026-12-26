@@ -21,7 +21,15 @@ the receiver.
 | `noc chanhash on` / `noc chanhash off` | Allow feed rules that match a Group Data or group-text channel tag |
 | `noc reset` | Clear all publisher and group enrollment, restore `#noc` and turn off channel-tag opt-in |
 
-`noc caps` returns one line, for example `NOC schemas=01,02 chanhash=off spamfeed=on`.
+`noc caps` returns one line, for example
+`NOC schemas=01,02 chanhash=off spamfeed=on fields=18 fw=0.7.0-dev.12 last=applied rev=7 ago=34s`.
+`fields` is the highest rule field the build understands, as two hex digits. A rule that carries a
+higher field is skipped whole, so a publisher can use it to decide whether to send a fallback rule.
+`fw` is the BBN Brew version (builds without one omit it). `last` is the result of the most recent
+feed part received on the NOC channel: `applied`, `replay`, `rejected`, `untrusted`, `unsupported`,
+`notarget` (valid but addressed to someone else), `invalid`, or `none` since boot. `rev` is the signed
+revision, present only when the signature verified. `ago` is seconds since it arrived. The result is
+kept in RAM only. Fields are appended, so parse by `key=value`.
 Schema IDs are two-digit hexadecimal values separated by commas, or `none`
 when no filter schema handler is registered. `chanhash` is `on` or `off`.
 `spamfeed` is `on`, `off`, or `unsupported` on builds without schema `02`.

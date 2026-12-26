@@ -99,20 +99,84 @@ TEST_F(NocAdminCli, OtherAclRolesAndCallsWithoutLoginCannotReadOrWrite) {
 }
 
 TEST_F(NocAdminCli, CapabilitiesReportRegisteredSchemasAndLiveOptIns) {
-  EXPECT_EQ(run("noc caps"), "NOC schemas=none chanhash=off spamfeed=unsupported");
+  const std::string tail = std::string(" fw=") + BBN_BREW_VERSION + " last=none";
+  EXPECT_EQ(run("noc caps"), "NOC schemas=none chanhash=off spamfeed=unsupported" + tail);
   FilterRules filter;
   NocFilterSchema schema(filter);
   ASSERT_TRUE(repeater.addHandler(schema));
   const bool dual = schema.supports(2, 1);
   const std::string schemas = dual ? "NOC schemas=01,02" : "NOC schemas=01";
-  EXPECT_EQ(run("noc caps"), schemas + " chanhash=off spamfeed=" + (dual ? "off" : "unsupported"));
+  EXPECT_EQ(run("noc caps"), schemas + " chanhash=off spamfeed=" + (dual ? "off" : "unsupported") + tail);
   ASSERT_EQ(run("noc chanhash on"), "OK");
   const size_t writes = fs.write_open_attempts;
-  const std::string expected = schemas + " chanhash=on spamfeed=" + (dual ? "on" : "unsupported");
+  const std::string expected = schemas + " chanhash=on spamfeed=" + (dual ? "on" : "unsupported") + tail;
   EXPECT_EQ(command(repeater, "noc caps", &admin, nullptr, true), expected);
   SerialCapture serial;
   EXPECT_EQ(command(repeater, "noc caps", nullptr, &serial, true), expected);
   EXPECT_EQ(fs.write_open_attempts, writes);
+}
+
+TEST_F(NocAdminCli, CapabilitiesReportHighestRuleFieldWhenAFilterIsAttached) {
+  FilterRules filter;
+  NocFilterSchema schema(filter);
+  ASSERT_TRUE(repeater.addHandler(schema));
+  char reply[CLI_REPLY_BUFFER_MAX];
+  ASSERT_TRUE(repeater.handleCommand("noc caps", reply, &admin, nullptr, false, &schema));
+  EXPECT_EQ(std::string(reply), std::string("NOC schemas=01,02 chanhash=off spamfeed=off fields=18 fw=") +
+                                    BBN_BREW_VERSION + " last=none");
+  EXPECT_EQ(NocFilterSchema::lastRuleField(), 0x18);
+}
+
+TEST_F(NocAdminCli, CapabilitiesShowTheLastFeedPartResultAndItsAge) {
+  const uint8_t seed[32] = {9}, otherSeed[32] = {10};
+  uint8_t key[32], secret[64], otherKey[32], otherSecret[64];
+  ed25519_create_keypair(key, secret, seed);
+  ed25519_create_keypair(otherKey, otherSecret, otherSeed);
+  char hex[65];
+  mesh::Utils::toHex(hex, key, sizeof(key));
+  ASSERT_EQ(run(std::string("noc trust ") + hex).substr(0, 3), "OK ");
+  FilterRules filter;
+  NocFilterSchema schema(filter);
+  ASSERT_TRUE(repeater.addHandler(schema));
+  mesh::GroupChannel channel{};
+  constexpr char hashtag[] = "#noc";
+  mesh::Utils::sha256(channel.secret, CIPHER_KEY_SIZE, reinterpret_cast<const uint8_t*>(hashtag), sizeof(hashtag) - 1);
+  // Schema 01 part for everyone carrying the fixed profiles 0x12 and 0x13 (as in the schema tests).
+  auto part = [&](uint32_t revision, const uint8_t* publicKey, const uint8_t* privateKey) {
+    std::vector<uint8_t> bytes{0xB7, 0xFF, uint8_t(revision), uint8_t(revision >> 8), 0, 0, 0, 1, 1,
+                               0, 2, 0x12, 0x13};
+    uint8_t signature[64];
+    ed25519_sign(signature, bytes.data(), bytes.size(), publicKey, privateKey);
+    std::vector<uint8_t> payload{0xB7, 0xFF, static_cast<uint8_t>(bytes.size() - 2 + sizeof(signature))};
+    payload.insert(payload.end(), bytes.begin() + 2, bytes.end());
+    payload.insert(payload.end(), signature, signature + sizeof(signature));
+    payload.resize((payload.size() + 15) & ~size_t(15));
+    return payload;
+  };
+  auto caps = [&]() {
+    char reply[CLI_REPLY_BUFFER_MAX];
+    EXPECT_TRUE(repeater.handleCommand("noc caps", reply, &admin, nullptr, false, &schema));
+    return std::string(reply);
+  };
+  const std::string head = std::string(" fw=") + BBN_BREW_VERSION;
+  g_mock_millis = 1000;
+  const auto good = part(7, key, secret);
+  EXPECT_EQ(repeater.onGroupData(channel, good.data(), good.size()), 7u);
+  g_mock_millis = 6000;
+  EXPECT_NE(caps().find(head + " last=applied rev=7 ago=5s"), std::string::npos) << caps();
+  // The same revision and part again is a replay, still verified.
+  g_mock_millis = 7000;
+  repeater.onGroupData(channel, good.data(), good.size());
+  EXPECT_NE(caps().find(" last=replay rev=7 ago=0s"), std::string::npos) << caps();
+  // Signed by a key that is not trusted: untrusted, and no verified revision.
+  const auto stranger = part(8, otherKey, otherSecret);
+  repeater.onGroupData(channel, stranger.data(), stranger.size());
+  EXPECT_NE(caps().find(" last=untrusted ago=0s"), std::string::npos) << caps();
+  // Not a NOC frame at all.
+  const std::vector<uint8_t> junk(16, 0x5A);
+  repeater.onGroupData(channel, junk.data(), junk.size());
+  EXPECT_NE(caps().find(" last=invalid ago=0s"), std::string::npos) << caps();
+  EXPECT_LT(caps().size(), size_t(CLI_REPLY_MAX));
 }
 
 TEST_F(NocAdminCli, FeedRuleStatusRequiresAdminOrUsb) {

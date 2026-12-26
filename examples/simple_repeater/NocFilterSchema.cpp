@@ -431,7 +431,7 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
     if (entry.encoding == ClearRule) continue;
     Slot& slot = _slots[entry.slot];
     decodeRule(entry.encoding, entry.fields, entry.size, decoded, match);
-    if (slot.expires <= now || !sameRule(slot.rule, decoded) ||
+    const bool changed = slot.expires <= now || !sameRule(slot.rule, decoded) ||
         strcmp(slot.match.channel, match.channel) != 0 ||
         slot.match.literalMode != match.literalMode ||
         slot.match.nameBytes != match.nameBytes ||
@@ -440,7 +440,11 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
         slot.match.maxUnits != match.maxUnits ||
         slot.match.hasOrigin != match.hasOrigin ||
         slot.match.originThrottleSeconds != match.originThrottleSeconds ||
-        memcmp(slot.match.origin, match.origin, sizeof(match.origin)) != 0) {
+        memcmp(slot.match.origin, match.origin, sizeof(match.origin)) != 0;
+    // A refresh of an unchanged, live, renewing rule must not shorten a lease
+    // that drops have already extended.
+    const uint64_t keptExpiry = (!changed && match.renewUnits) ? slot.expires : 0;
+    if (changed) {
       clearAdvertBudgets(entry.slot);
       slot.rule = decoded;
       slot.match = match;
@@ -451,6 +455,7 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
     slot.match.order = match.order;
     slot.expires = now + uint64_t(match.leaseUnits) * LeaseUnitMillis;
     slot.renewalDeadline = match.renewUnits ? now + uint64_t(match.maxUnits) * LeaseUnitMillis : 0;
+    if (keptExpiry > slot.expires) slot.expires = keptExpiry < slot.renewalDeadline ? keptExpiry : slot.renewalDeadline;
   }
   if (spamSlot) {
     const uint64_t expires = now + mesh::noc::LeaseMillis;
@@ -468,6 +473,8 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
   updateExpiry(now);
   return true;
 }
+
+uint8_t NocFilterSchema::lastRuleField() { return LastField; }
 
 void NocFilterSchema::updateExpiry(uint64_t now) {
   _nextExpiry = UINT64_MAX;

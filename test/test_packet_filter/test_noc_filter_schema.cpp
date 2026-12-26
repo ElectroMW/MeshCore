@@ -781,4 +781,40 @@ TEST_F(NocFilterTest, SelfRenewalRequiresActualDropsAndStopsAtTheSignedDeadline)
   EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_ALLOW);
 }
 
+TEST_F(NocFilterTest, RefreshOfAnUnchangedRenewingRuleNeverShortensTheLease) {
+  constexpr uint32_t unit = 15 * 60 * 1000;
+  // Lease 1 unit, renewal 4 units per drop, at most 8 units after the latest signed assertion.
+  const auto rule = all({0xE3, 12, 0x31, 8, 2, 0x01, 0,
+                         0x14, 1, 1, 0x18, 2, 4, 8});
+  ASSERT_EQ(send(rule), Result::Applied);
+  g_mock_millis = unit - 1;
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);  // expiry is now 5 units - 1 ms
+  g_mock_millis = unit;
+  ASSERT_EQ(send(rule, Epoch + 1), Result::Applied);      // refresh would otherwise set 2 units
+  g_mock_millis = 2 * unit + 1;                           // past the refresh's own 2 units
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);
+}
+
+TEST_F(NocFilterTest, RefreshThatChangesRenewalSettingsResetsTheLease) {
+  constexpr uint32_t unit = 15 * 60 * 1000;
+  ASSERT_EQ(send(all({0xE3, 12, 0x31, 8, 2, 0x01, 0, 0x14, 1, 1, 0x18, 2, 4, 8})), Result::Applied);
+  g_mock_millis = unit - 1;
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);  // expiry 5 units - 1 ms
+  g_mock_millis = unit;
+  ASSERT_EQ(send(all({0xE3, 12, 0x31, 8, 2, 0x01, 0, 0x14, 1, 1, 0x18, 2, 2, 2}), Epoch + 1), Result::Applied);
+  g_mock_millis = 2 * unit;                               // a changed rule gets its own 1 unit lease
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_ALLOW);
+}
+
+TEST_F(NocFilterTest, RefreshOfANonRenewingRuleStillResetsToItsOwnLease) {
+  constexpr uint32_t unit = 15 * 60 * 1000;
+  const auto rule = all({0xE3, 8, 0x31, 8, 2, 0x01, 0, 0x14, 1, 2});
+  ASSERT_EQ(send(rule), Result::Applied);
+  g_mock_millis = unit;
+  const auto shorter = all({0xE3, 8, 0x31, 8, 2, 0x01, 0, 0x14, 1, 1});
+  ASSERT_EQ(send(shorter, Epoch + 1), Result::Applied);
+  g_mock_millis = 2 * unit;
+  EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_ALLOW);
+}
+
 }  // namespace
