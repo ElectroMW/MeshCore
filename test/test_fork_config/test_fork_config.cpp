@@ -403,7 +403,7 @@ TEST(ForkConfig, SpamModeAndThresholdPersistAndDefaultOff) {
   EXPECT_EQ(b.filter.getSpamThreshold(), 60);
   EXPECT_EQ(b.filter.getSpamScored(), 0u);   // learned state and counters are RAM-only
 
-  // An older filter message without fields 6 and 7 loads as off, threshold 80.
+  // An older filter message without fields 6 and 7 loads as off, threshold 90 (the schema-02 default, see SPAM.md).
   std::vector<uint8_t> msg;
   appendField(msg, 1, { 1 });
   appendField(msg, 2, u16le(0));
@@ -415,7 +415,7 @@ TEST(ForkConfig, SpamModeAndThresholdPersistAndDefaultOff) {
   forkC.begin(&c.fs);
   EXPECT_TRUE(forkC.loaded());
   EXPECT_EQ(c.filter.getSpamMode(), SPAM_MODE_OFF);
-  EXPECT_EQ(c.filter.getSpamThreshold(), 80);
+  EXPECT_EQ(c.filter.getSpamThreshold(), 90);
 
   // Invalid stored values fall back to the defaults, not clamped garbage.
   std::vector<uint8_t> bad;
@@ -431,7 +431,7 @@ TEST(ForkConfig, SpamModeAndThresholdPersistAndDefaultOff) {
   forkD.begin(&d.fs);
   EXPECT_TRUE(forkD.loaded());
   EXPECT_EQ(d.filter.getSpamMode(), SPAM_MODE_OFF);
-  EXPECT_EQ(d.filter.getSpamThreshold(), 80);
+  EXPECT_EQ(d.filter.getSpamThreshold(), 90);
 }
 
 TEST(ForkConfig, UnknownTopLevelFieldPreservedVerbatim) {
