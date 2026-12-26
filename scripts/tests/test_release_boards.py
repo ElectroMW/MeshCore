@@ -248,6 +248,16 @@ class ReadmeTests(unittest.TestCase):
             data['release_types']['bbn-brew'].pop()
             self.assertEqual(len(rb.readme_problems(body, 'bbn-brew', data, NAMES)), 1)
 
+    def test_section_goes_in_when_getting_the_firmware_is_the_last_section(self):
+        data = sample_data()
+        with tempfile.TemporaryDirectory() as tmp:
+            readme = Path(tmp) / 'README.md'
+            readme.write_text('# T\n\n## Getting the firmware\n\ntext\n')
+            rb.write_readme(readme, 'bbn-brew', data, NAMES)
+            body = readme.read_text()
+            self.assertTrue(body.endswith(rb.SECTION_END + '\n'))
+            self.assertEqual(rb.readme_problems(body, 'bbn-brew', data, NAMES), [])
+
     def test_every_real_entry_is_an_upstream_target(self):
         import subprocess
         data = rb.load_data(ROOT / 'release' / 'unsupported-boards.json')

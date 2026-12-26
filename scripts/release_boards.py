@@ -243,10 +243,12 @@ def write_readme(path, release_type, data, names):
         start, end = text.find(SECTION_START), text.find(SECTION_END) + len(SECTION_END)
         text = text[:start] + section.rstrip('\n') + text[end:]
     else:
-        match = re.search(r'^## Getting the firmware\n.*?(?=^## )', text, re.M | re.S)
+        match = re.search(r'^## Getting the firmware\n.*?(?=^## |\Z)', text, re.M | re.S)
         if not match:
             raise DataError('README has no "Getting the firmware" section')
-        text = text[:match.end()] + section + '\n' + text[match.end():]
+        head = text[:match.end()].rstrip('\n') + '\n\n'
+        tail = text[match.end():]
+        text = head + section + ('\n' + tail if tail else '')
     Path(path).write_text(text)
 
 
