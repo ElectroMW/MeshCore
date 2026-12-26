@@ -235,16 +235,18 @@ fork is for operators who want policy and resilience at the node:
 
 ## Getting the firmware
 
-Prebuilt binaries for all supported boards are on the
-[Releases page](https://github.com/jhuebert/MeshCore/releases), except the
-STM32WLE5 boards (wio-e5, wio-e5-mini, the wio-e5 bridge, RAK3172 and Tiny
-Relay), which no longer fit the fork's repeater firmware and ship no build.
-Two channels:
+Prebuilt firmware for each release is on the
+[Releases page](https://github.com/ElectroMW/MeshCore/releases). Boards that
+standard MeshCore supports but this build can't run are listed under
+[Boards this build doesn't support](#boards-this-build-doesnt-support), and
+have no file in the release.
+There are three releases, each built from its own branch:
 
-| Channel | Branch | Based on | Tags |
+| Release | What it is | Branch | Tags |
 |---|---|---|---|
-| dev | `repeater-filter` | `repeater-filter-stable` (fork work, lands on stable) | `v*-dev.N` |
-| stable | `repeater-filter-stable` | upstream `main` releases | `v*` |
+| BBN Brew | Everything in this fork | `bbn-brew` | `bbn-brew-v*` |
+| NOC schema 01 | jhuebert's packet filtering and the NOC feed, nothing more | `repeater-filter-noc-schema-01` | `noc-schema-01-v*` |
+| NOC schema 02 | Schema 01 plus Dale's spam scoring | `repeater-filter-noc-schema-02` | `noc-schema-02-v*` |
 
 Flash as you would stock firmware, then follow
 [FILTER.md](./FILTER.md) to set your first rules over the CLI,
@@ -257,3 +259,30 @@ flood requests,
 [MQTT_OBSERVER.md](./MQTT_OBSERVER.md) if you flashed an observer build, or
 [ONLINE_OTA.md](./ONLINE_OTA.md) to update one over WiFi.
 Observer builds ship in the same releases as the plain repeater firmware.
+
+<!-- unsupported-boards:start -->
+## Boards this build doesn't support
+
+Standard MeshCore has firmware for these boards, but this build ships no file for them. You won't find a download for them in the release, and the release build leaves them out rather than publish firmware that can't run.
+
+### Boards with too little program space
+
+These boards use the STM32WLE5 chip, which has 256 KB of program space. The repeater firmware in this build is far bigger than that, so it can't be built for them.
+
+- **LilyGo T3-STM32** (`LilyGo_T3_STM32_repeater`): no repeater firmware (about 76 KB too big). Still in the release as companion radio firmware.
+- **LilyGo T3-STM32 with INA219 power monitor** (`LilyGo_T3_STM32_repeater_ina219`): no repeater firmware (about 79 KB too big). Still in the release as companion radio firmware.
+- **RAKwireless RAK3172 (RAK3x72)** (`RAK_3x72_repeater`): no repeater firmware (about 59 KB too big). Still in the release as companion radio firmware.
+- **Seeed Wio-E5 dev board** (`wio-e5_repeater`): no repeater firmware (about 59 KB too big). Still in the release as companion radio firmware.
+- **Seeed Wio-E5 mini** (`wio-e5-mini_repeater`): no repeater firmware (about 66 KB too big). Still in the release as companion radio firmware.
+- **ST NUCLEO-WL55JC dev board** (`nucleo_wl55jc_repeater`): no repeater firmware (about 56 KB too big). Still in the release as companion radio and room server firmware.
+- **Tiny Relay** (`Tiny_Relay_repeater`): no repeater firmware (about 59 KB too big). Still in the release as companion radio firmware.
+
+### Boards whose firmware slot is too small
+
+The ESP32 on this board is set up with a 1.875 MB slot for the firmware, to leave room for storage on its 4 MB flash. The repeater firmware in this build is bigger than that slot.
+
+- **LilyGo T-LoRa V2.1-1.6** (`LilyGo_TLora_V2_1_1_6_repeater`): no repeater firmware (about 10 KB too big). Still in the release as companion radio and room server firmware.
+
+This build only makes repeater, room server and companion radio (USB and Bluetooth) firmware. Other kinds of firmware that standard MeshCore offers for some boards, such as KISS modem, sensor, terminal chat and Wi-Fi, Ethernet or serial companions, aren't built here.
+
+<!-- unsupported-boards:end -->
