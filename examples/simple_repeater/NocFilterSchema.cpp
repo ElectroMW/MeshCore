@@ -1,4 +1,5 @@
 #include "NocFilterSchema.h"
+#include "CliUtil.h"
 #include <string.h>
 #include <helpers/UTF8Helpers.h>
 
@@ -9,7 +10,11 @@ constexpr uint8_t ExtendedDrop = 0xE0;
 constexpr uint8_t ClearRule = 0xE2;
 constexpr uint8_t PacketDrop = 0xE3;
 constexpr uint8_t EntryRelay = 0x0B;
-constexpr uint8_t LastField = 0x14;
+constexpr uint8_t ShadowFresh = 0x15;
+constexpr uint8_t LiteralText = 0x16;
+constexpr uint8_t ExactNames = 0x17;
+constexpr uint8_t RenewOnDrop = 0x18;
+constexpr uint8_t LastField = RenewOnDrop;
 constexpr uint32_t LeaseUnitMillis = 15 * 60 * 1000;
 constexpr size_t MaxUpdates =
     (mesh::noc::MaxPayloadSize - mesh::noc::SignatureSize - mesh::noc::HeaderSize) / 3 + 2;
@@ -69,7 +74,7 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
     if (!tag || (seen[tag / 32] & bit) || length > size) return Decode::Invalid;
     seen[tag / 32] |= bit;
     if (tag <= LastField) {
-      if (packetRule && (tag < 4 || tag == 7 || tag == 0x12)) return Decode::Invalid;
+      if (packetRule && (tag < 4 || tag == 7 || tag == 0x12 || (tag >= ShadowFresh && tag <= ExactNames))) return Decode::Invalid;
       if (!packetRule && ((tag >= 8 && tag <= 10) || tag == 0x13)) return Decode::Invalid;
     }
 
@@ -214,6 +219,35 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
         if (length != 1 || !fields[0] || fields[0] > 0x60) return Decode::Invalid;
         match.leaseUnits = fields[0];
         break;
+      case ShadowFresh:
+        if (length != 0) return Decode::Invalid;
+        match.shadowFresh = true;
+        break;
+      case LiteralText:
+        if (length < 2 || length > sizeof(rule.text) || fields[0] < 1 ||
+            fields[0] > 2 || memchr(fields + 1, 0, length - 1)) return Decode::Invalid;
+        match.literalMode = fields[0];
+        memcpy(rule.text, fields + 1, length - 1);
+        break;
+      case ExactNames: {
+        if (!length || length >= sizeof(rule.sender)) return Decode::Invalid;
+        unsigned names = 0;
+        for (size_t offset = 0; offset < length;) {
+          const uint8_t n = fields[offset++];
+          if (!n || n > length - offset || ++names > 4 ||
+              memchr(fields + offset, 0, n)) return Decode::Invalid;
+          offset += n;
+        }
+        match.nameBytes = length;
+        memcpy(rule.sender, fields, length);
+        break;
+      }
+      case RenewOnDrop:
+        if (length != 2 || !fields[0] || fields[1] > 0x60 ||
+            fields[0] > fields[1]) return Decode::Invalid;
+        match.renewUnits = fields[0];
+        match.maxUnits = fields[1];
+        break;
       default:
         skip = unknownField = true;
         break;
@@ -226,6 +260,12 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
   const auto has = [tags](unsigned tag) { return (tags & (uint32_t(1) << tag)) != 0; };
   if (size || (has(EntryRelay) && has(0x0E)) || (has(2) && has(0x12)) ||
       (has(6) && has(0x13)) || (rule.action == FILTER_ACT_FORWARD && (has(4) || has(10)))) {
+    return Decode::Invalid;
+  }
+  if ((has(3) && match.literalMode) ||
+      ((has(2) || has(0x12)) && match.nameBytes) ||
+      (match.shadowFresh && (rule.action != FILTER_ACT_DROP || rule.throttle || rule.prob || match.renewUnits)) ||
+      (match.renewUnits && (rule.action != FILTER_ACT_DROP || match.leaseUnits > match.maxUnits))) {
     return Decode::Invalid;
   }
   if (minimumWidth) {
@@ -249,7 +289,7 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
     if ((unsigned)alias + (unsigned)named + (unsigned)hash != 1) return Decode::Invalid;
     if (!hash && !rule.sender[0] && !rule.text[0] && !rule.throttle && !rule.hops.flags &&
         !rule.path.count && !rule.len.flags && !rule.regions[0] && !has(0x11) &&
-        !has(0x12) && !unknownField) return Decode::Invalid;
+        !has(0x12) && !match.shadowFresh && !unknownField) return Decode::Invalid;
   }
   return skip ? Decode::Skip : Decode::Apply;
 }
@@ -368,6 +408,11 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
     decodeRule(entry.encoding, entry.fields, entry.size, decoded, match);
     if (slot.expires <= now || !sameRule(slot.rule, decoded) ||
         strcmp(slot.match.channel, match.channel) != 0 ||
+        slot.match.literalMode != match.literalMode ||
+        slot.match.nameBytes != match.nameBytes ||
+        slot.match.shadowFresh != match.shadowFresh ||
+        slot.match.renewUnits != match.renewUnits ||
+        slot.match.maxUnits != match.maxUnits ||
         slot.match.hasOrigin != match.hasOrigin ||
         slot.match.originThrottleSeconds != match.originThrottleSeconds ||
         memcmp(slot.match.origin, match.origin, sizeof(match.origin)) != 0) {
@@ -380,6 +425,7 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
     slot.id = entry.id;
     slot.match.order = match.order;
     slot.expires = now + uint64_t(match.leaseUnits) * LeaseUnitMillis;
+    slot.renewalDeadline = match.renewUnits ? now + uint64_t(match.maxUnits) * LeaseUnitMillis : 0;
   }
   updateExpiry(now);
   return true;
@@ -433,6 +479,80 @@ FilterRule* NocFilterSchema::ruleAt(int index) {
 
 uint16_t NocFilterSchema::publisherBit(int index) const {
   return _publisherBits[_ordered[index]];
+}
+
+bool NocFilterSchema::contentOnly(int index) const {
+  const NocRuleMatch& match = _slots[_ordered[index]].match;
+  return match.nameBytes || match.literalMode || match.shadowFresh;
+}
+
+bool NocFilterSchema::customSender(int index) const {
+  return _slots[_ordered[index]].match.nameBytes != 0;
+}
+
+bool NocFilterSchema::customText(int index) const {
+  return _slots[_ordered[index]].match.literalMode != 0;
+}
+
+bool NocFilterSchema::matchesContent(int index, const char* sender, const char* text,
+                                    uint64_t now) const {
+  const Slot& slot = _slots[_ordered[index]];
+  const NocRuleMatch& match = slot.match;
+  if (match.nameBytes) {
+    if (!sender) return false;
+    const size_t length = strlen(sender);
+    bool found = false;
+    for (size_t offset = 0; offset < match.nameBytes;) {
+      const uint8_t n = slot.rule.sender[offset++];
+      if (length == n && memcmp(sender, slot.rule.sender + offset, n) == 0) {
+        found = true;
+        break;
+      }
+      offset += n;
+    }
+    if (!found) return false;
+  }
+  if (match.literalMode) {
+    if (!text) return false;
+    if (match.literalMode == 1 && !strstr(text, slot.rule.text)) return false;
+    if (match.literalMode == 2 && strncmp(text, slot.rule.text, strlen(slot.rule.text)) != 0) return false;
+  }
+  return !match.shadowFresh || (sender && _filter.isUnfamiliarName(sender, now / 1000));
+}
+
+bool NocFilterSchema::shadowMatch(int index) {
+  Slot& slot = _slots[_ordered[index]];
+  if (!slot.match.shadowFresh) return false;
+  slot.rule.hits++;
+  return true;
+}
+
+void NocFilterSchema::recordDrop(int index, uint64_t now) {
+  Slot& slot = _slots[_ordered[index]];
+  if (!slot.match.renewUnits) return;
+  uint64_t extended = now + uint64_t(slot.match.renewUnits) * LeaseUnitMillis;
+  if (extended > slot.renewalDeadline) extended = slot.renewalDeadline;
+  if (extended > slot.expires) slot.expires = extended;
+}
+
+void NocFilterSchema::formatRuleStatus(const char* arg, char* reply) {
+  const uint64_t now = _filter.uptimeMillis(millis());
+  const int count = ruleCount(now);
+  long page = 1;
+  if (!count) {
+    strcpy(reply, "NOC has no active rules");
+  } else if (*arg && (!allDigits(arg) || !parseIntRange(arg, 1, count, &page))) {
+    snprintf(reply, CLI_REPLY_MAX, "Err - use noc rules <1-%d>", count);
+  } else {
+    const Slot& slot = _slots[_ordered[page - 1]];
+    char key[2 * mesh::noc::PublicKeySize + 1];
+    mesh::Utils::toHex(key, slot.publisher, sizeof(slot.publisher));
+    const char* counter = slot.match.shadowFresh ? "shadow" :
+                          slot.rule.action == FILTER_ACT_DROP ? "drops" : "forwards";
+    snprintf(reply, CLI_REPLY_MAX, "%ld/%d schema=%02X id=%02X %s=%lu left=%lus key=%s",
+             page, count, slot.schema, slot.id, counter, (unsigned long)slot.rule.hits,
+             (unsigned long)((slot.expires - now + 999) / 1000), key);
+  }
 }
 
 bool NocFilterSchema::matchesVerifiedOrigin(int index, const uint8_t* advertKey) const {

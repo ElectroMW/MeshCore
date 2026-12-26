@@ -241,6 +241,12 @@ public:
   virtual FilterRule* ruleAt(int index) = 0;
   virtual uint16_t publisherBit(int index) const = 0;
   virtual bool matchesChannel(int index, const mesh::GroupChannel& channel) = 0;
+  virtual bool contentOnly(int) const { return false; }
+  virtual bool customSender(int) const { return false; }
+  virtual bool customText(int) const { return false; }
+  virtual bool matchesContent(int, const char*, const char*, uint64_t) const { return true; }
+  virtual bool shadowMatch(int) { return false; }
+  virtual void recordDrop(int, uint64_t) {}
   virtual bool matchesVerifiedOrigin(int index, const uint8_t* advertKey) const = 0;
   virtual bool admitsAdvert(int index, const uint8_t* advertKey, uint64_t now) = 0;
 
@@ -410,6 +416,7 @@ public:
 
   // Spam scorer (state lives in SpamScorer, RAM-only; config in fork store)
   SpamScorer& spamScorer() { return spam; }
+  bool isUnfamiliarName(const char* sender, uint32_t now) { return spam.isUnfamiliarName(sender, now); }
   uint8_t getSpamMode() const { return spam.getMode(); }
   void setSpamMode(uint8_t m) {
     spam.setMode(m, uptimeSeconds());

@@ -66,6 +66,7 @@ public:
   bool shouldDrop(uint8_t score) const;
   void noteDropped() { dropped_++; }
 
+  bool isUnfamiliarName(const char* sender, uint32_t now_s);
   bool isWarming() const;
   uint32_t warmRemainingSeconds(uint32_t now_s) const;
 

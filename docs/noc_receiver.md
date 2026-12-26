@@ -10,6 +10,7 @@ the receiver.
 | Command | Effect |
 | --- | --- |
 | `noc` | Show the channel, key and group counts, channel-tag opt-in and schema handler count. USB also lists the keys and groups |
+| `noc rules [n]` | Show one active feed rule, with its schema, ID, publisher, seconds left and drop, forward or shadow count |
 | `noc caps` | Report the supported filter schema IDs and current channel-tag and spam-feed opt-ins |
 | `noc keys [n]` | Read one full public key with its index and total |
 | `noc groups [n]` | Read one full group name with its index and total |
@@ -95,3 +96,14 @@ Feed filters skip verified NOC packets in both forwarding modes.
 Local filter rules remain in force.
 
 Disable the firmware receiver with `-DWITH_NOC_RECEIVER=0`.
+
+
+### Additive filter rules
+
+Schema version `02` adds shadow-only unfamiliar sender names (`15`),
+literal text (`16`), exact display name lists (`17`), and bounded
+self-renewal after a drop (`18`). Normal signed asserts and clears still
+apply, and local filter rules still run first. Use `noc rules [n]` over
+USB or as an authenticated admin. Its counters are held in RAM and renewals
+of the same rule preserve the counters. Changing the rule's match or
+renewal policy starts a fresh counter.

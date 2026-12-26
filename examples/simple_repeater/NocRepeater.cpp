@@ -1,6 +1,7 @@
 #include "NocRepeater.h"
 #if WITH_NOC_RECEIVER
 #include "CliUtil.h"
+#include "NocFilterSchema.h"
 #include "PersistUtil.h"
 #include <helpers/UTF8Helpers.h>
 #include <helpers/ClientACL.h>
@@ -165,7 +166,7 @@ bool NocRepeater::save(Config& config) {
 }
 
 bool NocRepeater::handleCommand(const char* command, char* reply, const ClientInfo* client, Stream* usb,
-                                 bool spamFeedEnabled) {
+                                 bool spamFeedEnabled, NocFilterSchema* filter) {
   if (strncmp(command, "noc", 3) != 0 || (command[3] != 0 && command[3] != ' ')) return false;
   if (!usb && (!client || !client->isAdmin())) {
     strcpy(reply, "Err - NOC requires admin login or USB");
@@ -200,6 +201,13 @@ bool NocRepeater::handleCommand(const char* command, char* reply, const ClientIn
     const char* spam = schema02 ? (spamFeedEnabled ? "on" : "off") : "unsupported";
     snprintf(reply, CLI_REPLY_MAX, "NOC schemas=%s chanhash=%s spamfeed=%s",
              schemas, channelHashEnabled() ? "on" : "off", spam);
+    return true;
+  }
+
+  if (filter && strncmp(sub, "rules", 5) == 0 && (sub[5] == 0 || sub[5] == ' ')) {
+    const char* arg = sub + 5;
+    while (*arg == ' ') ++arg;
+    filter->formatRuleStatus(arg, reply);
     return true;
   }
 

@@ -115,6 +115,22 @@ TEST_F(NocAdminCli, CapabilitiesReportRegisteredSchemasAndLiveOptIns) {
   EXPECT_EQ(fs.write_open_attempts, writes);
 }
 
+TEST_F(NocAdminCli, FeedRuleStatusRequiresAdminOrUsb) {
+  FilterRules filter;
+  NocFilterSchema schema(filter);
+  schema.begin();
+  char reply[CLI_REPLY_BUFFER_MAX];
+  ClientInfo guest{};
+  guest.permissions = PERM_ACL_GUEST;
+  EXPECT_TRUE(repeater.handleCommand("noc rules", reply, &guest, nullptr, false, &schema));
+  EXPECT_STREQ(reply, "Err - NOC requires admin login or USB");
+  EXPECT_TRUE(repeater.handleCommand("noc rules", reply, &admin, nullptr, false, &schema));
+  EXPECT_STREQ(reply, "NOC has no active rules");
+  SerialCapture serial;
+  EXPECT_TRUE(repeater.handleCommand("noc rules", reply, nullptr, &serial, false, &schema));
+  EXPECT_STREQ(reply, "NOC has no active rules");
+}
+
 TEST_F(NocAdminCli, RepliesAreBoundedAndJoinAndTrustAreIdempotent) {
   for (unsigned i = 0; i < 4; ++i) {
     const auto key = Key.substr(0, 63) + char('0' + i);
