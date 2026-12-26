@@ -1,0 +1,220 @@
+{
+  "format": 1,
+  "comment": "Boards each release type cannot build. The release workflow leaves these targets out; scripts/release_boards.py writes the README section from this file. Special builds left out on purpose (bridge, observer, room_hybrid, OTA) are not listed here. Facts below were taken from GitHub builds of the branch heads on 26 Dec 2026 and must be re-checked at release time, because sizes change.",
+  "upstream_release": {
+    "version": "v1.19.0",
+    "commit": "cc2c3fa0e7e4af94dc0baeb966501174dc1538cf"
+  },
+  "reasons": {
+    "stm32-flash": {
+      "title": "Boards with too little program space",
+      "text": "These boards use the STM32WLE5 chip, which has 256 KB of program space. The repeater firmware in this build is far bigger than that, so it can't be built for them."
+    },
+    "stm32-compile": {
+      "title": "Boards the repeater firmware does not build for",
+      "text": "These boards use the STM32WLE5 chip, which has 256 KB of program space. This build's spam scoring code doesn't compile for the chip, and the repeater would be far too big for it anyway."
+    },
+    "esp32-app-slot": {
+      "title": "Boards whose firmware slot is too small",
+      "text": "The ESP32 on this board is set up with a 1.875 MB slot for the firmware, to leave room for storage on its 4 MB flash. The repeater firmware in this build is bigger than that slot."
+    }
+  },
+  "release_types": {
+    "bbn-brew": [
+      {
+        "target": "wio-e5_repeater",
+        "board": "Seeed Wio-E5 dev board",
+        "role": "repeater",
+        "reason": "stm32-flash",
+        "over_by_bytes": 75024,
+        "evidence": "GitHub build of bbn-brew 3c307c7c: linker says region FLASH overflowed by 75024 bytes"
+      },
+      {
+        "target": "wio-e5-mini_repeater",
+        "board": "Seeed Wio-E5 mini",
+        "role": "repeater",
+        "reason": "stm32-flash",
+        "over_by_bytes": 82232,
+        "evidence": "GitHub build of bbn-brew 3c307c7c: linker says region FLASH overflowed by 82232 bytes"
+      },
+      {
+        "target": "RAK_3x72_repeater",
+        "board": "RAKwireless RAK3172 (RAK3x72)",
+        "role": "repeater",
+        "reason": "stm32-flash",
+        "over_by_bytes": 74872,
+        "evidence": "GitHub build of bbn-brew 3c307c7c: linker says region FLASH overflowed by 74872 bytes"
+      },
+      {
+        "target": "Tiny_Relay_repeater",
+        "board": "Tiny Relay",
+        "role": "repeater",
+        "reason": "stm32-flash",
+        "over_by_bytes": 74880,
+        "evidence": "GitHub build of bbn-brew 3c307c7c: linker says region FLASH overflowed by 74880 bytes"
+      },
+      {
+        "target": "LilyGo_T3_STM32_repeater",
+        "board": "LilyGo T3-STM32",
+        "role": "repeater",
+        "reason": "stm32-compile",
+        "evidence": "GitHub build of bbn-brew 3c307c7c: SpamScorer.cpp fails to compile for the STM32 target (macro \"bit\" clashes with the Arduino core); the same board is over its flash by about 76 KB on noc-schema-01"
+      },
+      {
+        "target": "LilyGo_T3_STM32_repeater_ina219",
+        "board": "LilyGo T3-STM32 with INA219 power monitor",
+        "role": "repeater",
+        "reason": "stm32-compile",
+        "evidence": "GitHub build of bbn-brew 3c307c7c: SpamScorer.cpp fails to compile for the STM32 target (macro \"bit\" clashes with the Arduino core); the same board is over its flash by about 76 KB on noc-schema-01"
+      },
+      {
+        "target": "nucleo_wl55jc_repeater",
+        "board": "ST NUCLEO-WL55JC dev board",
+        "role": "repeater",
+        "reason": "stm32-flash",
+        "over_by_bytes": 71808,
+        "evidence": "GitHub build of bbn-brew 3c307c7c: linker says region FLASH overflowed by 71808 bytes"
+      },
+      {
+        "target": "LilyGo_TLora_V2_1_1_6_repeater",
+        "board": "LilyGo T-LoRa V2.1-1.6",
+        "role": "repeater",
+        "reason": "esp32-app-slot",
+        "over_by_bytes": 37333,
+        "evidence": "GitHub build of bbn-brew 3c307c7c: program size 2003413 bytes is greater than the maximum allowed 1966080 bytes (min_spiffs app slot)"
+      }
+    ],
+    "noc-schema-01": [
+      {
+        "target": "wio-e5_repeater",
+        "board": "Seeed Wio-E5 dev board",
+        "role": "repeater",
+        "reason": "stm32-flash",
+        "over_by_bytes": 60848,
+        "evidence": "GitHub build of noc-schema-01 360af4aa: linker says region FLASH overflowed by 60848 bytes"
+      },
+      {
+        "target": "wio-e5-mini_repeater",
+        "board": "Seeed Wio-E5 mini",
+        "role": "repeater",
+        "reason": "stm32-flash",
+        "over_by_bytes": 68040,
+        "evidence": "GitHub build of noc-schema-01 360af4aa: linker says region FLASH overflowed by 68040 bytes"
+      },
+      {
+        "target": "RAK_3x72_repeater",
+        "board": "RAKwireless RAK3172 (RAK3x72)",
+        "role": "repeater",
+        "reason": "stm32-flash",
+        "over_by_bytes": 60704,
+        "evidence": "GitHub build of noc-schema-01 360af4aa: linker says region FLASH overflowed by 60704 bytes"
+      },
+      {
+        "target": "Tiny_Relay_repeater",
+        "board": "Tiny Relay",
+        "role": "repeater",
+        "reason": "stm32-flash",
+        "over_by_bytes": 60704,
+        "evidence": "GitHub build of noc-schema-01 360af4aa: linker says region FLASH overflowed by 60704 bytes"
+      },
+      {
+        "target": "LilyGo_T3_STM32_repeater",
+        "board": "LilyGo T3-STM32",
+        "role": "repeater",
+        "reason": "stm32-flash",
+        "over_by_bytes": 77340,
+        "evidence": "GitHub build of noc-schema-01 360af4aa: linker says region FLASH overflowed by 77340 bytes"
+      },
+      {
+        "target": "LilyGo_T3_STM32_repeater_ina219",
+        "board": "LilyGo T3-STM32 with INA219 power monitor",
+        "role": "repeater",
+        "reason": "stm32-flash",
+        "over_by_bytes": 80532,
+        "evidence": "GitHub build of noc-schema-01 360af4aa: linker says region FLASH overflowed by 80532 bytes"
+      },
+      {
+        "target": "nucleo_wl55jc_repeater",
+        "board": "ST NUCLEO-WL55JC dev board",
+        "role": "repeater",
+        "reason": "stm32-flash",
+        "over_by_bytes": 57632,
+        "evidence": "GitHub build of noc-schema-01 360af4aa: linker says region FLASH overflowed by 57632 bytes"
+      },
+      {
+        "target": "LilyGo_TLora_V2_1_1_6_repeater",
+        "board": "LilyGo T-LoRa V2.1-1.6",
+        "role": "repeater",
+        "reason": "esp32-app-slot",
+        "over_by_bytes": 9737,
+        "evidence": "GitHub build of noc-schema-01 360af4aa: program size 1975817 bytes is greater than the maximum allowed 1966080 bytes (min_spiffs app slot)"
+      }
+    ],
+    "noc-schema-02": [
+      {
+        "target": "wio-e5_repeater",
+        "board": "Seeed Wio-E5 dev board",
+        "role": "repeater",
+        "reason": "stm32-flash",
+        "over_by_bytes": 63816,
+        "evidence": "GitHub build of noc-schema-02 e384c15d: linker says region FLASH overflowed by 63816 bytes"
+      },
+      {
+        "target": "wio-e5-mini_repeater",
+        "board": "Seeed Wio-E5 mini",
+        "role": "repeater",
+        "reason": "stm32-flash",
+        "over_by_bytes": 71008,
+        "evidence": "GitHub build of noc-schema-02 e384c15d: linker says region FLASH overflowed by 71008 bytes"
+      },
+      {
+        "target": "RAK_3x72_repeater",
+        "board": "RAKwireless RAK3172 (RAK3x72)",
+        "role": "repeater",
+        "reason": "stm32-flash",
+        "over_by_bytes": 63672,
+        "evidence": "GitHub build of noc-schema-02 e384c15d: linker says region FLASH overflowed by 63672 bytes"
+      },
+      {
+        "target": "Tiny_Relay_repeater",
+        "board": "Tiny Relay",
+        "role": "repeater",
+        "reason": "stm32-flash",
+        "over_by_bytes": 63664,
+        "evidence": "GitHub build of noc-schema-02 e384c15d: linker says region FLASH overflowed by 63664 bytes"
+      },
+      {
+        "target": "LilyGo_T3_STM32_repeater",
+        "board": "LilyGo T3-STM32",
+        "role": "repeater",
+        "reason": "stm32-flash",
+        "over_by_bytes": 80308,
+        "evidence": "GitHub build of noc-schema-02 e384c15d: linker says region FLASH overflowed by 80308 bytes"
+      },
+      {
+        "target": "LilyGo_T3_STM32_repeater_ina219",
+        "board": "LilyGo T3-STM32 with INA219 power monitor",
+        "role": "repeater",
+        "reason": "stm32-flash",
+        "over_by_bytes": 83492,
+        "evidence": "GitHub build of noc-schema-02 e384c15d: linker says region FLASH overflowed by 83492 bytes"
+      },
+      {
+        "target": "nucleo_wl55jc_repeater",
+        "board": "ST NUCLEO-WL55JC dev board",
+        "role": "repeater",
+        "reason": "stm32-flash",
+        "over_by_bytes": 60600,
+        "evidence": "GitHub build of noc-schema-02 e384c15d: linker says region FLASH overflowed by 60600 bytes"
+      },
+      {
+        "target": "LilyGo_TLora_V2_1_1_6_repeater",
+        "board": "LilyGo T-LoRa V2.1-1.6",
+        "role": "repeater",
+        "reason": "esp32-app-slot",
+        "over_by_bytes": 13473,
+        "evidence": "GitHub build of noc-schema-02 e384c15d: program size 1979553 bytes is greater than the maximum allowed 1966080 bytes (min_spiffs app slot)"
+      }
+    ]
+  }
+}

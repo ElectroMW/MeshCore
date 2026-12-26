@@ -51,8 +51,8 @@ jobs:
             exit 1
           fi
           for t in "${list[@]}"; do
-            if [[ ! "$t" =~ ^[A-Za-z0-9_]{1,80}$ ]]; then
-              echo "::error::target names may only contain A-Z a-z 0-9 and _"
+            if [[ ! "$t" =~ ^[A-Za-z0-9_-]{1,80}$ || "$t" == -* ]]; then
+              echo "::error::target names may only contain A-Z a-z 0-9 _ and - (not first)"
               exit 1
             fi
           done
