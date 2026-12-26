@@ -389,7 +389,7 @@ TEST(ForkConfig, DeadPairFlagPersistsAndDefaultsOff) {
 
 TEST(ForkConfig, SpamModeAndThresholdPersistAndDefaultOff) {
   Fixture a;
-  a.filter.setSpamMode(SpamScorer::MODE_DROP);
+  a.filter.setSpamMode(SPAM_MODE_DROP);
   a.filter.setSpamThreshold(60);
   {
     ForkConfig forkA(a.filter, a.batt, a.fleet, a.bot, a.clock, a.radio2, a.ham);
@@ -399,7 +399,7 @@ TEST(ForkConfig, SpamModeAndThresholdPersistAndDefaultOff) {
   b.copyFilesFrom(a);
   ForkConfig forkB(b.filter, b.batt, b.fleet, b.bot, b.clock, b.radio2, b.ham);
   forkB.begin(&b.fs);
-  EXPECT_EQ(b.filter.getSpamMode(), SpamScorer::MODE_DROP);
+  EXPECT_EQ(b.filter.getSpamMode(), SPAM_MODE_DROP);
   EXPECT_EQ(b.filter.getSpamThreshold(), 60);
   EXPECT_EQ(b.filter.getSpamScored(), 0u);   // learned state and counters are RAM-only
 
@@ -414,7 +414,7 @@ TEST(ForkConfig, SpamModeAndThresholdPersistAndDefaultOff) {
   ForkConfig forkC(c.filter, c.batt, c.fleet, c.bot, c.clock, c.radio2, c.ham);
   forkC.begin(&c.fs);
   EXPECT_TRUE(forkC.loaded());
-  EXPECT_EQ(c.filter.getSpamMode(), SpamScorer::MODE_OFF);
+  EXPECT_EQ(c.filter.getSpamMode(), SPAM_MODE_OFF);
   EXPECT_EQ(c.filter.getSpamThreshold(), 80);
 
   // Invalid stored values fall back to the defaults, not clamped garbage.
@@ -430,7 +430,7 @@ TEST(ForkConfig, SpamModeAndThresholdPersistAndDefaultOff) {
   ForkConfig forkD(d.filter, d.batt, d.fleet, d.bot, d.clock, d.radio2, d.ham);
   forkD.begin(&d.fs);
   EXPECT_TRUE(forkD.loaded());
-  EXPECT_EQ(d.filter.getSpamMode(), SpamScorer::MODE_OFF);
+  EXPECT_EQ(d.filter.getSpamMode(), SPAM_MODE_OFF);
   EXPECT_EQ(d.filter.getSpamThreshold(), 80);
 }
 
