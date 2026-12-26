@@ -46,7 +46,6 @@
 #if WITH_NOC_RECEIVER
 #include "NocFilterSchema.h"
 #endif
-#include "ModelSync.h"
 #include "BatteryGate.h"
 #include "ResetGuard.h"
 #include "FleetManager.h"
@@ -148,19 +147,10 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
 #endif
   BatteryGate battGate;
   ResetLog resetLog;   // abnormal-reset counters, `resets` CLI
-  ModelSync msync;             // spam model updates over LoRa (owner-signed, from trusted repeaters)
-  uint8_t model_io = 0;        // install callback: 0 save files, 1 boot restore (no save), 2 rollback
-  uint8_t model_local[MS_PKG_MAX];   // `model put` staging
-  uint16_t model_local_len = 0;
-  // File writes and heavy model work never run inside a command handler: a
-  // remote-admin command arrives deep in the radio receive path, where the
-  // stack is small. Commands mark work here; loop() does it.
-  LazySave model_cfg_save;
+  // File writes never run inside a command handler: a remote-admin command
+  // arrives deep in the radio receive path, where the stack is small. Commands
+  // mark work here; loop() does it.
   LazySave prefs_save;
-  bool model_pkg_pending = false, model_prev_pending = false;
-  bool model_commit_pending = false, model_rollback_pending = false;
-  uint8_t model_prev_buf[MS_PKG_MAX];
-  void modelService();
   FleetManager fleet;
   ChatBot bot;
   MeshClockSync meshClock;
@@ -249,16 +239,6 @@ protected:
   void logRx(mesh::Packet* pkt, int len, float score) override;
   void logTx(mesh::Packet* pkt, int len) override;
   void logTxFail(mesh::Packet* pkt, int len) override;
-  void modelBegin(FILESYSTEM* fs);
-  void modelCLI(const char* sub, char* reply);
-  bool saveModelCfg();
-  static bool modelInstall(void* ctx, const uint8_t* sp, size_t len);
-  static bool modelSend(void* ctx, const uint8_t* p, size_t len, uint32_t delay_ms);
-  static void modelSign(void* ctx, uint8_t* sig, const uint8_t* msg, size_t len);
-  static bool modelVerify(const uint8_t* sig, const uint8_t* pub, const uint8_t* msg, size_t len);
-  static float modelBusy(void* ctx);
-  static uint32_t modelRand(void* ctx, uint32_t lo, uint32_t hi);
-  void onRawDataRecv(mesh::Packet* packet) override;
   // Pick public or private TX power for this one physical transmit. The radio2
   // profile has already been selected by the dispatcher at this point.
   bool onBeforeTransmit(mesh::Packet* pkt) override;
