@@ -18,8 +18,8 @@ minor version and resets the patch in [BbnBrewVersion.h](./src/helpers/BbnBrewVe
 
 ## Pre-release checks
 
-Merge firmware changes into `bbn-brew-dev` first. Promote a tested candidate
-to `bbn-brew` manually when cutting a release.
+Make each feature or fix on its own branch and merge it into `bbn-brew` once
+CI passes. Releases are tags on `bbn-brew`.
 
 The BBN Brew build check runs on branch updates, pull requests, and before
 the firmware release workflow builds its assets. It runs the native tests
