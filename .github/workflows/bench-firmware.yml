@@ -7,8 +7,6 @@ name: Bench Firmware
 # scripts) come from the ref being built.
 
 on:
-  push: # TEMPORARY: proof run, removed before merge
-    branches: [ci/bench-firmware]
   workflow_dispatch:
     inputs:
       ref:
@@ -39,12 +37,6 @@ jobs:
           INPUT_TARGETS: ${{ inputs.targets }}
         run: |
           set -euo pipefail
-          # TEMPORARY proof-run block
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            matrix=$(for r in f446d27dd232653fcc5c2d34c7b9214908fd41b6 7da0d3c528c358bccabd6f50d9a644a6fb3e764c b0494c0ad959492bf60adea068c1ad2e869807f4; do for t in heltec_v4_repeater RAK_4631_repeater; do jq -nc --arg r "$r" --arg t "$t" '{ref:$r,target:$t}'; done; done | jq -sc '{include: .}')
-            echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           ref="$INPUT_REF"
           targets="$INPUT_TARGETS"
           # Strict allow-lists: no quotes, spaces, $, `, ;, | or & can get through.
