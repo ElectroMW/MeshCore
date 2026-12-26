@@ -48,6 +48,12 @@ bool wireText(char (&out)[N], const uint8_t* bytes, size_t size) {
   return mesh::validUtf8PrefixLength(out, size) == size;
 }
 
+// A display name on the wire: no control characters, valid UTF-8 (the same rule as tag 12).
+bool wireName(const uint8_t* bytes, size_t size) {
+  char name[32];
+  return size < sizeof(name) && wireText(name, bytes, size);
+}
+
 Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
                 FilterRule& rule, NocRuleMatch& match) {
   rule = FilterRule{};
@@ -237,7 +243,7 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
         for (size_t offset = 0; offset < length;) {
           const uint8_t n = fields[offset++];
           if (!n || n > length - offset || ++names > 4 ||
-              memchr(fields + offset, 0, n)) return Decode::Invalid;
+              !wireName(fields + offset, n)) return Decode::Invalid;
           offset += n;
         }
         match.nameBytes = length;

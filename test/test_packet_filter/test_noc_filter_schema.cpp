@@ -763,6 +763,23 @@ TEST_F(NocFilterTest, InvalidAdditiveFieldsRejectWholePart) {
   EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_ALLOW);
 }
 
+TEST_F(NocFilterTest, ExactNameListFollowsExactNameRulesForControlBytesAndUtf8) {
+  // One two-byte name inside tag 17, on an alias rule.
+  const auto withName = [](uint8_t first, uint8_t second) {
+    return all({0xE0, 9, 0x31, 1, 1, 1, 0x17, 3, 2, first, second});
+  };
+  for (const uint8_t bad : {uint8_t(0x09), uint8_t(0x0A), uint8_t(0x1F), uint8_t(0x7F)}) {
+    EXPECT_EQ(send(withName('a', bad), Epoch, nullptr, nullptr, 1, nullptr, 0, 2), Result::Rejected) << int(bad);
+  }
+  // Truncated and stray UTF-8 bytes.
+  EXPECT_EQ(send(withName(0xC3, 'a'), Epoch, nullptr, nullptr, 1, nullptr, 0, 2), Result::Rejected);
+  EXPECT_EQ(send(withName('a', 0xFF), Epoch, nullptr, nullptr, 1, nullptr, 0, 2), Result::Rejected);
+  EXPECT_EQ(send(withName(0x80, 'a'), Epoch, nullptr, nullptr, 1, nullptr, 0, 2), Result::Rejected);
+  // A valid two-byte UTF-8 character and plain ASCII still apply.
+  EXPECT_EQ(send(withName(0xC3, 0xAB), Epoch, nullptr, nullptr, 1, nullptr, 0, 2), Result::Applied);
+  EXPECT_EQ(send(withName('A', 'l'), Epoch + 1, nullptr, nullptr, 1, nullptr, 0, 2), Result::Applied);
+}
+
 TEST_F(NocFilterTest, ShadowFreshCountsOnlyAfterWarmupAndNeverDrops) {
   ASSERT_NE(filter.addChannel("Public", MESHCORE_PUBLIC_PSK_HEX), nullptr);
   const auto channel = channelFromStore(filter, filter.indexOfChannel("Public"));

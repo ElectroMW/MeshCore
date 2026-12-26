@@ -22,7 +22,7 @@ the receiver.
 | `noc reset` | Clear all publisher and group enrollment, restore `#noc` and turn off channel-tag opt-in |
 
 `noc caps` returns one line, for example
-`NOC schemas=01,02 chanhash=off spamfeed=on fields=18 fw=0.7.0-dev.13 last=applied rev=7 ago=34s`.
+`NOC schemas=01,02 chanhash=off spamfeed=on fields=18 fw=0.7.0-dev.14 last=applied rev=7 ago=34s`.
 `fields` is the highest rule field the build understands, as two hex digits. A rule that carries a
 higher field is skipped whole, so a publisher can use it to decide whether to send a fallback rule.
 `fw` is the BBN Brew version (builds without one omit it). `last` is the result of the most recent
