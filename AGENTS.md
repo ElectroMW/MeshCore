@@ -1,5 +1,7 @@
 # Agent Guide: jhuebert/MeshCore (personal fork)
 
+**This is the ElectroMW fork.** Its branch and release rules are in [BRANCHES.md on main](https://github.com/ElectroMW/MeshCore/blob/main/BRANCHES.md), and they override anything below about remotes, branches, syncing or releases. The rest of this file came from jhuebert's fork and still applies to the code.
+
 ## Project & ownership
 
 This is my personal fork of `meshcore-dev/MeshCore`. The fork-specific features
