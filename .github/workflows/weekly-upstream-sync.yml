@@ -12,6 +12,9 @@ concurrency:
   group: weekly-upstream-sync
   cancel-in-progress: false
 
+# Each branch's policy lives in sync-upstream-branch.yml.
+# main, dev: merged from meshcore-dev. spam9b-full-build, spam-integration,
+# jhubert_fork: fast-forward-only mirrors. schema-02: merged from schema-01.
 jobs:
   upstream:
     strategy:
@@ -22,38 +25,18 @@ jobs:
           - dev
           - spam9b-full-build
           - spam-integration
-          - repeater-filter-forwarding-whitelist
+          - jhubert_fork
     uses: ./.github/workflows/sync-upstream-branch.yml
     with:
       branch: ${{ matrix.branch }}
 
-  features:
+  downstream:
     needs: upstream
     if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
         branch:
-          - e22p-support
-          - feature/add-default-region-scope-support
-          - out-of-hours-window-updated
-          - feature/ease-login-stall
-          - remote-cli-probe
-          - repeater-admin-recovery
-          - repeater-filter-noc-schema-01
-          - integrate-noc-bbn-brew
-    uses: ./.github/workflows/sync-upstream-branch.yml
-    with:
-      branch: ${{ matrix.branch }}
-
-  downstream:
-    needs: features
-    if: ${{ !cancelled() }}
-    strategy:
-      fail-fast: false
-      matrix:
-        branch:
-          - bbn-brew-dev
           - repeater-filter-noc-schema-02
     uses: ./.github/workflows/sync-upstream-branch.yml
     with:
