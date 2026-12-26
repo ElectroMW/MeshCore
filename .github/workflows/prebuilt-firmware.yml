@@ -30,11 +30,15 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
       - uses: ./.github/actions/setup-build-environment
-      - name: Test release image validators
-        run: python3 -m unittest discover -s scripts/tests -p 'test_validate_release_images.py'
+      - name: Test the release scripts
+        run: python3 -m unittest discover -s scripts/tests -p 'test_validate_release_images.py' &&
+          python3 -m unittest discover -s scripts/tests -p 'test_release_boards.py'
+      - name: Keep the release tools from this workflow's commit
+        run: mkdir "$RUNNER_TEMP/release-tools" && cp -r scripts release "$RUNNER_TEMP/release-tools/"
       - id: targets
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
+          TOOLS: ${{ runner.temp }}/release-tools
         run: |
           TAG=${TAG#prebuild-}
           if [[ ! $TAG =~ ^(bbn-brew|noc-schema-01|noc-schema-02)-v[0-9][A-Za-z0-9._-]{0,79}$ ]]; then
@@ -54,47 +58,26 @@ jobs:
             noc-schema-01-*) test ! -f examples/simple_repeater/SpamModel.h ;;
             noc-schema-02-*) test -f examples/simple_repeater/SpamModel.h ;;
           esac
+          # The tagged README must list the boards this release type leaves out.
+          python3 "$TOOLS/scripts/release_boards.py" check-readme --tag "$TAG" \
+            --data "$TOOLS/release/unsupported-boards.json" --readme README.md --repo .
           pio test -e native_packet_filter -e native_spam_scorer
-          export TARGETS
-          TARGETS=$(bash build.sh list)
-          python3 - <<'PY'
-          import json, os, re
-          from pathlib import Path
-          names = os.environ['TARGETS'].splitlines()
-          # BLE builds can also provide Wi-Fi with BLE available for first-time setup.
-          roles = re.compile(r'[-_](?:companion_radio_(?:usb|ble)|room_server|repeater(?:_.+)?)$', re.I)
-          custom_repeater = re.compile(r'[-_]repeater_(?:bridge|observer|room_hybrid)(?:_|$)', re.I)
-          # The full repeater firmware exceeds these STM32 boards' memory limits.
-          too_large = {'LilyGo_T3_STM32_repeater', 'LilyGo_T3_STM32_repeater_ina219',
-                       'nucleo_wl55jc_repeater'}
-          tag = os.environ['TAG']
-          # The NOC variants exceed the T-LoRa's min_spiffs app slot.
-          if tag.startswith(('noc-schema-01-', 'noc-schema-02-')):
-              too_large.add('LilyGo_TLora_V2_1_1_6_repeater')
-          for name in sorted(too_large.intersection(names)):
-              print(f'::notice title=Repeater memory limit::{name} omitted from {tag}')
-          # Older tags use an enum value that collides with the Mesh Solar logger.
-          interface = Path('src/helpers/MultiSerialInterface.h').read_text()
-          unavailable = set()
-          if 'InterfaceType::NONE' in interface:
-              unavailable = {'Heltec_mesh_solar_companion_radio_ble',
-                             'Heltec_mesh_solar_companion_radio_usb'}
-              for name in sorted(unavailable.intersection(names)):
-                  print(f'::notice title=Mesh Solar companion fix required::{name} omitted from {tag}')
-          excluded = {'wio-e5_repeater', 'wio-e5-repeater_bridge_rs232', 'wio-e5-mini_repeater',
-                      'RAK_3x72_repeater', 'Tiny_Relay_repeater'} | too_large | unavailable
-          targets = sorted({name for name in names if roles.search(name) and name not in excluded
-                            and not custom_repeater.search(name) and not name.lower().endswith('_ota')})
-          if not targets:
-              raise SystemExit('No firmware targets found')
-          if any(not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', name) for name in targets):
-              raise SystemExit('Unsupported firmware target name')
-          shards = [{'targets': targets[index::12]} for index in range(min(len(targets), 12))]
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              print('tag=' + tag, file=output)
-              print('source=' + os.environ['SOURCE'], file=output)
-              print('shards=' + json.dumps(shards, separators=(',', ':')), file=output)
-          PY
+          bash build.sh list > "$RUNNER_TEMP/all-targets.txt"
+          mkdir -p "$RUNNER_TEMP/release-plan"
+          python3 "$TOOLS/scripts/release_boards.py" plan --tag "$TAG" \
+            --data "$TOOLS/release/unsupported-boards.json" \
+            --names-file "$RUNNER_TEMP/all-targets.txt" \
+            --plan-file "$RUNNER_TEMP/release-plan/targets.txt" --github-output "$GITHUB_OUTPUT"
+          {
+            echo "tag=$TAG"
+            echo "source=$SOURCE"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}/release-plan/targets.txt
+          if-no-files-found: error
+          retention-days: 2
 
   build:
     needs: plan
@@ -138,7 +121,7 @@ jobs:
               .[1][] | capture("(?<id>ESP32|NRF52|STM32|RP2040)_PLATFORM").id | ascii_downcase
             ' /tmp/prebuilt-platformio.json | head -1) || exit 1
             if ! bash build.sh build-firmware "$target"; then
-              echo "::warning title=Firmware build failed::$target"
+              echo "::error title=Firmware build failed::$target did not build. If this board cannot run this build, add it to release/unsupported-boards.json; nothing will be attached."
               failed=1
               rm -rf ".pio/build/$target"
               continue
@@ -152,7 +135,7 @@ jobs:
               stm32) primary="$base.hex" ;;
             esac
             if [[ ! -s $primary ]]; then
-              echo "::warning title=Firmware artifact missing::$target"
+              echo "::error title=Firmware artifact missing::$target"
               failed=1
               rmdir "$target_images"
               rm -rf ".pio/build/$target"
@@ -170,7 +153,7 @@ jobs:
             if python3 release-tools/scripts/validate-release-images.py "$arch" "$target_images" "${validation_args[@]}"; then
               mv "$target_images"/* release-images/
             else
-              echo "::warning title=Invalid firmware image::$target"
+              echo "::error title=Invalid firmware image::$target"
               failed=1
             fi
             rm -rf "$target_images"
@@ -192,7 +175,8 @@ jobs:
 
   attach:
     needs: [plan, build]
-    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    # No partial releases: attach only when the plan and every build shard succeeded.
+    if: ${{ needs.plan.result == 'success' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     concurrency:
       group: prebuilt-attach-${{ needs.plan.outputs.tag }}
@@ -200,11 +184,27 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          path: release-tools
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           pattern: prebuilt-*
           merge-multiple: true
           path: release-images
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-plan
+          path: release-plan
+      - name: Check every planned board has a file and no listed board does
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          python3 release-tools/scripts/release_boards.py verify --tag "$TAG" \
+            --data release-tools/release/unsupported-boards.json \
+            --plan-file release-plan/targets.txt --images release-images
       - name: Attach files to the firmware release
         env:
           GH_TOKEN: ${{ github.token }}
