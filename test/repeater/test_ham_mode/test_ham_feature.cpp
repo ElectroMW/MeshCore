@@ -87,6 +87,28 @@ TEST_F(HamFeatureTest, HamTxRefusesWhatTheRadioCannotDo) {
   EXPECT_EQ(radio_driver.dbm, 10);   // the check put the radio back
 }
 
+#ifdef MAX_LORA_TX_POWER
+TEST_F(HamFeatureTest, HamPowerStaysWithinTheBoardsLimit) {
+  start(fs);
+  EXPECT_STREQ(run("ham tx 28"), "OK - ham tx set to 28 dBm");
+  const int writes = radio_driver.writes;
+  EXPECT_STREQ(run("ham tx 29"), "Err - not a power this node can use");
+  EXPECT_EQ(radio_driver.writes, writes);   // not even tried
+  NativeFS old;
+  HamMode writer;
+  writer.setCallsign("N0CALL");
+  writer.setHamDbm(30);
+  writer.setEnabled(true);
+  ASSERT_TRUE(writer.save(&old));
+  start(old);
+  EXPECT_STREQ(run("ham tx"), "ham tx is 28 dBm");
+  EXPECT_TRUE(ham.beforeTransmit(&advert));
+  EXPECT_EQ(radio_driver.dbm, 28);
+  run("ham off");
+  ham.loop(&fs);
+}
+#endif
+
 // While an SX1276 sends a public packet, neither `ham tx` nor `set tx` can touch
 // its power. The private packet after it must still not go out at ham power.
 TEST_F(HamFeatureTest, APowerCommandWhileSendingLeavesHamPowerNowhere) {
@@ -138,7 +160,7 @@ TEST_F(HamFeatureTest, NoSavedPowersStopPackets) {
         ASSERT_TRUE(ham.beforeTransmit(&message));
         ASSERT_EQ(radio_driver.dbm, used);
         ASSERT_TRUE(ham.beforeTransmit(&advert));
-        if (radio.accepts(ham_dbm)) ASSERT_EQ(radio_driver.dbm, ham_dbm);
+        if (radio.accepts(ham_dbm) && ham_dbm <= TX_POWER_MAX_DBM) ASSERT_EQ(radio_driver.dbm, ham_dbm);
         else ASSERT_LE(radio_driver.dbm, std::max(ham_dbm, used));
         if (normal >= radio.refuse_below) ASSERT_LE(used, normal);
         ASSERT_TRUE(ham.beforeTransmit(&message));

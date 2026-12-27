@@ -18,11 +18,13 @@ class HamFeature : public RepeaterFeature {
   }
 
   static const char* whyNotPower(void* ctx, int8_t dbm) {
+    static const char unusable[] = "not a power this node can use";
+    if (dbm > TX_POWER_MAX_DBM) return unusable;   // not even tried: the amplifier may be on
     HamFeature& f = *(HamFeature*)ctx;
     const char* why = NULL;
     radio_driver.setTxPower(dbm);
     if (radio_driver.txPowerBusy()) why = "sending a packet, try again";
-    else if (dbm > TX_POWER_MAX_DBM || !radio_driver.lastTxPowerOk()) why = "not a power this node can use";
+    else if (!radio_driver.lastTxPowerOk()) why = unusable;
     // Back to the normal power. Ham power is set again before the next public packet.
     const int8_t normal = f._mesh->getNodePrefs()->tx_power_dbm;
     radio_driver.setTxPower(normal);
