@@ -8,8 +8,9 @@ NOC configuration access. NOC feed packets and fleet scripts cannot configure
 the receiver.
 
 The filter rules need the packet filter. In a build without it, the repeater
-applies no rules: `noc caps` shows `schemas=none` and has no `fields`, every
-feed part reads `last=unsupported`, and there is no `noc rules` command.
+applies no rules, but still relays the feed. `noc caps` shows `schemas=none` and
+has no `fields`, a trusted part reads `last=unsupported`, and there is no
+`noc rules` command.
 
 ## Setting up a repeater
 

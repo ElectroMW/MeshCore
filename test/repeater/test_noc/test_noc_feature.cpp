@@ -68,6 +68,19 @@ TEST(NocFeatureWiring, OnlyFloodedGroupDataIsReadAsAFeedPart) {
   EXPECT_EQ(r.caps("rev"), std::to_string(r.mesh.clock.now));
 }
 
+// The filter and everything else below must still see what the NOC has read.
+TEST(NocFeatureWiring, TheFeaturesBelowStillSeeEveryGroupPacket) {
+  NocRig r;
+  const NocSigner publisher(9);
+  r.run("noc trust " + publisher.hex());
+  auto part = publisher.part(r.mesh.clock.now);
+  auto feed = nocPacket(), text = nocPacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  EXPECT_TRUE(nocFeature().onGroupData(&feed, PAYLOAD_TYPE_GRP_DATA, r.channel, part.data(), part.size()));
+  EXPECT_EQ(r.caps("rev"), std::to_string(r.mesh.clock.now));
+  EXPECT_TRUE(nocFeature().onGroupData(&text, PAYLOAD_TYPE_GRP_TXT, r.channel, part.data(), part.size()));
+  EXPECT_FALSE(feed.isMarkedDoNotRetransmit());
+}
+
 TEST(NocFeatureWiring, TheRepeatersOwnClockIsUsed) {
   NocRig r;
   EXPECT_EQ(r.caps("clock"), "ok");
