@@ -125,6 +125,26 @@ TEST(E22pDriver, RefusesMoreThanTheBoardsLimit) {
   }
 }
 
+// The driver refuses more than the limit too, and a board may start far below it (the XIAO
+// E22P at 5, a Station G2 at 7 with a limit of 19). A saved 21 or 22 becomes the limit, not
+// that low start power. A saved 23 or more never worked, so it doesn't raise the power.
+TEST(E22pStartUp, ASavedPowerOverTheLimitBecomesTheLimitWhereTheDriverRefusesItToo) {
+  for (int saved : {21, 22}) {
+    FakeTxRadio radio;
+    radio.highest = 20;
+    radio.dbm = 5;
+    EXPECT_EQ(usableTxPower(radio, (int8_t)saved, 5), 20) << saved;
+    EXPECT_EQ(radio.dbm, 20) << saved;
+  }
+  for (int saved : {23, 30, 127}) {
+    FakeTxRadio radio;
+    radio.highest = 20;
+    radio.dbm = 5;
+    EXPECT_EQ(usableTxPower(radio, (int8_t)saved, 5), 5) << saved;
+    EXPECT_EQ(radio.dbm, 5) << saved;
+  }
+}
+
 // The builds that carry the limit.
 static std::string readFile(const char* path) {
   std::ifstream in(path);
