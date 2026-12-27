@@ -233,6 +233,18 @@ This isn't a way round those limits. Each signed part gets it once, and there's 
 at once, then one more every 2 minutes. A part beyond that is treated like any other packet.
 `relay protection` shows how many were protected, how many were over the limit and how many are left.
 
+Old recordings can't use up the allowance. The repeater remembers the newest part it has heard from each
+publisher, and a part more than 10 minutes older gets no protection. It's still relayed, like any other packet.
+
+- **After a restart there's a short gap.** Until the first new part from that publisher arrives, the repeater can't
+  tell that a recording is old, unless its clock is set and the recording is more than 2 hours old. Someone who
+  replays recordings in that time can use up the allowance, which then fills again at one every 2 minutes.
+  The same gap opens when nothing new has come from the publisher for 2 hours and the clock isn't set or
+  `noc clockgate` is off.
+- **If the publisher's clock was once far ahead,** its later parts look old. With the repeater's clock set and the clock
+  check on, that makes no difference. Otherwise the parts lose their protection for up to 2 hours, and are relayed
+  as ordinary traffic meanwhile.
+
 ### Additive filter rules
 
 Schema version `02` adds shadow-only unfamiliar sender names (`15`),

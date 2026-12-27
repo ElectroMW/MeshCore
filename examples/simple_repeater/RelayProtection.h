@@ -8,6 +8,8 @@
 //
 // Protection is not a way round the limits:
 //  - only a correctly signed, fresh message from a sender the owner trusts gets it;
+//  - the feature that reports it keeps out old recordings, or they could use up the
+//    allowance (for network control parts, mesh::noc::Receiver::lastWasCurrent());
 //  - each signed message gets it once, however often or in whatever wrapping it
 //    is sent again;
 //  - each kind of message has an allowance: RELAY_PROTECT_BURST at once, then one

@@ -117,6 +117,7 @@ void NocRepeater::updateChannel() {
 void NocRepeater::begin(FILESYSTEM* fs, const uint8_t* localKey) {
   _fs = fs;
   _receiver.setLocalKey(localKey);
+  _receiver.setUptime([]() -> uint32_t { return millis(); });
   char path[64];
   if (chooseConfigToLoad(fs, ConfigPath, usable, nullptr, path, sizeof(path)) != PERSIST_LOAD_NONE) {
     File file = fsOpenRead(fs, path);
@@ -387,9 +388,11 @@ const char* NocRepeater::resultName(mesh::noc::Result result) {
 
 uint32_t NocRepeater::onGroupData(const mesh::GroupChannel& channel, const uint8_t* data, size_t len) {
   uint32_t verified = 0;
+  _current = false;
   if (memcmp(channel.secret, _channel.secret, sizeof(channel.secret)) == 0) {
     _lastResult = _receiver.receiveGroupData(nullptr, data, len, &verified);
     _lastRevision = verified;
+    _current = _receiver.lastWasCurrent();
     _lastAtMillis = millis();
     _haveLast = true;
   }

@@ -43,10 +43,11 @@ public:
   // Always lets the features below see the packet: the filter's own rules still apply to it.
   bool onGroupData(mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel,
                    uint8_t* data, size_t len) override {
-    if (type == PAYLOAD_TYPE_GRP_DATA && packet->isRouteFlood() && _noc.onGroupData(channel, data, len)) {
-      nocFilterAllowPart(packet);
+    if (type == PAYLOAD_TYPE_GRP_DATA && packet->isRouteFlood()) {
+      if (_noc.onGroupData(channel, data, len)) nocFilterAllowPart(packet);
       // Checked: application id (2), length (1), then the signed bytes and their signature.
-      protectRelay(packet, RELAY_NOC, data, 3 + data[2] - mesh::noc::SignatureSize);
+      // An old recording isn't protected, or someone could use up the allowance with them.
+      if (_noc.lastWasCurrent()) protectRelay(packet, RELAY_NOC, data, 3 + data[2] - mesh::noc::SignatureSize);
     }
     return true;
   }
