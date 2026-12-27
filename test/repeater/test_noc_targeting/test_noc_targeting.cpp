@@ -722,6 +722,16 @@ TEST(NocTargeting, OnlyNewNamesAreSlowedAndOnlyOnceNamesAreKnown) {
   for (int i = 0; i < 5; i++) EXPECT_TRUE(from("Ann"));       // known: never slowed, and nothing spent
   EXPECT_FALSE(from("new4"));
   EXPECT_EQ(r.count(), 2);
+
+  // On a channel the owner hasn't stored, no name is ever learned: the rule leaves everyone alone.
+  ASSERT_EQ(r.feed(record(0xE0, 2, field(7, str("#unstored")) + Slow + allow(1, 0, 1))), "applied");
+  for (int i = 0; i < 20; i++) EXPECT_TRUE(r.relays(Node::text("#unstored", "Regular", "good morning"))) << i;
+  for (int i = 0; i < 20; i++) EXPECT_TRUE(r.relays(Node::text("#unstored", ("x" + std::to_string(i)).c_str(), "good morning"))) << i;
+  EXPECT_EQ(r.count(2), 0);
+  r.add("#unstored");                                          // from now on names are learned
+  EXPECT_TRUE(r.relays(Node::text("#unstored", "Regular", "good morning")));    // new: the one allowed
+  EXPECT_TRUE(r.relays(Node::text("#unstored", "Regular", "good morning")));    // and now known
+  EXPECT_FALSE(r.relays(Node::text("#unstored", "Stranger", "good morning")));
 }
 
 // ---------------------------------------------------------------- 1C: routed packets

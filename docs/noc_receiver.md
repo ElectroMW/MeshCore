@@ -255,7 +255,8 @@ Fields `19` to `1D` aim rules at spam that the repeater can't read, and limit wh
 - **Allowance (`1B`).** Lets a number of messages through before slowing starts, for everyone together or for each
   first repeater by itself. The count for each first repeater is kept for 16 at a time, over all rules. When
   those are in use, others share one allowance per rule. It can also slow only names the repeater
-  hasn't heard before. That does nothing while `filter spam` is off or still learning names.
+  hasn't heard before. That does nothing while `filter spam` is off or still learning names, or on a
+  channel you haven't added, because the scorer never learns names there.
 - **Routed packets (`1C`).** Lets a rule slow or count direct text messages and traces. It can't block them outright.
   A packet sent again within a minute counts once.
 - **Count only (`1D`).** Counts what the rule would have stopped, as `shadow` in `noc rules`, and stops nothing. Later

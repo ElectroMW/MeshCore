@@ -142,6 +142,7 @@ private:
   uint8_t _skipped = 0;
 
   void clearCounts(size_t slot);
+  bool stores(const uint8_t* secret) const;
   bool readable(const NocRuleMatch& match, const mesh::Packet& packet) const;
   bool passedBefore(size_t slot, PacketHashCache& hash, uint64_t now) const;
   void notePassed(size_t slot, PacketHashCache& hash, uint64_t now);
