@@ -1,6 +1,6 @@
 name: Check flash layout
 
-# Only the listed repeaters may use a flash layout different from stock's.
+# Every target must have stock's flash layout.
 # Plain Python, no network beyond the checkout.
 on:
   push:
