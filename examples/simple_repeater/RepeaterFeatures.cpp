@@ -121,6 +121,10 @@ void RepeaterFeatures::onSent(mesh::Packet* packet) {
   for (int i = 0; i < _num; i++) _items[i]->onSent(packet);
 }
 
+void RepeaterFeatures::onSelfAdvert() {
+  for (int i = 0; i < _num; i++) _items[i]->onSelfAdvert();
+}
+
 void RepeaterFeatures::beforeReceive(mesh::Packet* packet) {
   for (int i = 0; i < _num; i++) _items[i]->beforeReceive(packet);
 }

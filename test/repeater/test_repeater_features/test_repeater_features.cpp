@@ -24,6 +24,7 @@ struct Probe : public RepeaterFeature {
   void onSent(mesh::Packet*) override { note("sent"); }
   bool beforeTransmit(mesh::Packet*) override { note("tx"); return answer; }
   void onTxPower(int8_t) override { note("power"); }
+  void onSelfAdvert() override { note("advert"); }
   void beforeReceive(mesh::Packet*) override { note("before"); }
   void afterReceive(mesh::Packet*) override { note("after"); }
   bool allowForward(const mesh::Packet*) override { note("allow"); return answer; }
@@ -132,6 +133,16 @@ TEST_F(RepeaterFeaturesTest, OneFeatureCanHoldBackATransmit) {
   a.answer = false;
   EXPECT_FALSE(f.beforeTransmit(&packet));
   EXPECT_EQ(take(), "atx ");
+}
+
+TEST_F(RepeaterFeaturesTest, EveryFeatureSeesOwnAdverts) {
+  Probe a('a'), b('b');
+  installed[0] = &a; installed[1] = &b;
+  RepeaterFeatures f;
+  f.begin(mesh, &fs);
+  take();
+  f.onSelfAdvert();
+  EXPECT_EQ(take(), "aadvert badvert ");
 }
 
 TEST_F(RepeaterFeaturesTest, ExampleFeatureSavesItsSetting) {

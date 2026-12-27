@@ -35,6 +35,7 @@ public:
   bool beforeTransmit(mesh::Packet* packet);
   void onTxPower(int8_t dbm);
   void onSent(mesh::Packet* packet);
+  void onSelfAdvert();
   void beforeReceive(mesh::Packet* packet);
   void afterReceive(mesh::Packet* packet);
   bool allowForward(const mesh::Packet* packet);

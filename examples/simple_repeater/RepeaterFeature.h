@@ -68,6 +68,9 @@ public:
   // Every packet this node finished sending.
   virtual void onSent(mesh::Packet* packet) { }
 
+  // This node has just queued an advert of its own.
+  virtual void onSelfAdvert() { }
+
   // Around the handling of one received packet.
   virtual void beforeReceive(mesh::Packet* packet) { }
   virtual void afterReceive(mesh::Packet* packet) { }
