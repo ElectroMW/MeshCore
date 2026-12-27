@@ -1,6 +1,7 @@
 // FleetFeature.cpp: connects fleet management (FleetManager.h) to the repeater.
 
 #include "FleetFeature.h"
+#include "BuildEpoch.h"
 #include "CliUtil.h"
 #include "FleetManager.h"
 
@@ -56,6 +57,7 @@ public:
   void setup(MyMesh& mesh, ForkConfig& store) override {
     _mesh = &mesh;
     _fleet.setClock(clock, &mesh);
+    _fleet.setClockMin(meshclock::buildEpoch());
     _fleet.setJitter(jitter, &mesh);
     _fleet.setNameProvider(nodeName, &mesh);
     _fleet.setSender(send, &mesh);
@@ -66,8 +68,16 @@ public:
 
   void loop(FILESYSTEM* fs) override {
     _fleet.loop(fs);
-    _fleet.runScripts(exec, _mesh);
+    // No job runs before its date is saved, or one that reboots the node could
+    // be recorded off the air and sent again. The save waits a few seconds for
+    // other jobs to share it, but not once there's no room for another.
+    if (_fleet.floorWaiting() && _fleet.getScripts().getPendingCount() >= FLEET_CLI_QUEUE_DEPTH) {
+      _fleet.flushFloor(fs);
+    }
+    if (!_fleet.floorWaiting()) _fleet.runScripts(exec, _mesh);
   }
+
+  void beforeReboot(FILESYSTEM* fs) override { _fleet.flushFloor(fs); }
 
   int addChannels(const uint8_t* hash, mesh::GroupChannel channels[], int max_matches, int count) override {
     return count + _fleet.appendChannelByHash(hash, channels, max_matches, count);

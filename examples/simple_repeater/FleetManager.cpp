@@ -10,6 +10,8 @@
 #define FLEET_SEEN_FILE "/fleet_seen"
 #define FLEET_SEEN_BYTES 9   // 'F' 'S' version ts(4, LE) crc16
 #define FLEET_SEEN_VERSION 1
+#define FLEET_SEEN2_BYTES 13   // 'F' 'S' version ts(4, LE) ahead(4, LE) crc16
+#define FLEET_SEEN2_VERSION 2
 
 // The one definition of the out-of-the-box state, shared by the constructor
 // and load(): fleet off, no channel, no tags, default reply window. The
@@ -40,7 +42,7 @@ void FleetManager::resetToDefaults() {
 }
 
 FleetManager::FleetManager()
-    : floor_ts(0), floor_valid(false), boot_floor(0), floor_urgent(false) {
+    : floor_ts(0), floor_valid(false), boot_floor(0), ahead_ts(0), boot_ahead(0) {
   resetToDefaults();
 }
 
@@ -51,11 +53,13 @@ void FleetManager::begin(FILESYSTEM* fs) {
 
 void FleetManager::loop(FILESYSTEM* fs) {
   if (!fork_managed_ && save_flag.due()) save(fs);
-  if (floor_flag.isDirty() && (floor_urgent || floor_flag.due())) {
-    floor_urgent = false;
-    if (saveFloor(fs)) floor_flag.clear();
-    else floor_flag.retryLater();   // the RAM floor still holds for this boot
-  }
+  if (floor_flag.due()) flushFloor(fs);
+}
+
+void FleetManager::flushFloor(FILESYSTEM* fs) {
+  if (!floor_flag.isDirty()) return;
+  if (saveFloor(fs)) floor_flag.clear();
+  else floor_flag.retryLater();   // the RAM floor still holds for this boot
 }
 
 void FleetManager::setEnabled(bool on) {
@@ -218,6 +222,13 @@ bool FleetManager::jobFresh(uint32_t job_ts) const {
   // this boot are not compared with each other: the seen ring deduplicates
   // them, and flood paths may deliver them out of order.
   if (boot_floor != 0 && job_ts <= boot_floor) return false;
+  // Nor again for one that was dated ahead. While its date is still to come,
+  // that also covers older jobs dated ahead, and once it has passed, its date
+  // is a floor like the other.
+  if (boot_ahead != 0 && job_ts <= boot_ahead &&
+      (job_ts == boot_ahead || datedAhead(job_ts) || (clockSet() && !datedAhead(boot_ahead)))) {
+    return false;
+  }
   // Against a set node clock, also refuse a job that is simply old. A clock
   // that is unset or running behind makes jobs look new and refuses nothing,
   // so a node with a bad clock stays manageable; the floor still applies.
@@ -228,18 +239,30 @@ bool FleetManager::jobFresh(uint32_t job_ts) const {
   return true;
 }
 
+bool FleetManager::clockSet() const { return time_fn && time_fn(time_ctx) >= clock_min; }
+
+bool FleetManager::datedAhead(uint32_t ts) const {
+  return clockSet() && (int64_t)ts - (int64_t)time_fn(time_ctx) > FLEET_JOB_AHEAD_SECS;
+}
+
 void FleetManager::noteJobAccepted(uint32_t job_ts) {
-  if (floor_valid && job_ts <= floor_ts) return;   // out of order: keep the newest
-  floor_ts = job_ts;
-  floor_valid = true;
-  floor_urgent = true;
-  floor_flag.markDirty();   // written by loop(), never from the receive path
+  if (datedAhead(job_ts)) {
+    if (job_ts <= ahead_ts) return;
+    ahead_ts = job_ts;
+  } else {
+    if (floor_valid && job_ts <= floor_ts) return;   // out of order: keep the newest
+    floor_ts = job_ts;
+    floor_valid = true;
+  }
+  // Written by loop(), never from the receive path. One that's already waiting
+  // keeps its time, so a stream of jobs can't put it off.
+  if (!floor_flag.isDirty()) floor_flag.markDirty();
 }
 
 void FleetManager::clearJobFloor() {
-  boot_floor = 0;
-  if (!floor_valid) return;
-  floor_ts = 0;
+  boot_floor = boot_ahead = 0;
+  if (!floor_valid && ahead_ts == 0) return;
+  floor_ts = ahead_ts = 0;
   floor_valid = false;
   floor_flag.markDirty();
 }
@@ -716,6 +739,12 @@ bool FleetManager::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
   return true;
 }
 
+static void putU32le(uint8_t* dst, uint32_t v) {
+  putU16le(dst, (uint16_t)v);
+  putU16le(dst + 2, (uint16_t)(v >> 16));
+}
+static uint32_t getU32le(const uint8_t* src) { return getU16le(src) | (uint32_t)getU16le(src + 2) << 16; }
+
 // The replay floor is its own tiny file, not a /fleet_cfg field: it changes
 // with every accepted job and must not pay for a staged config save each time.
 // A missing or corrupt file means no floor, which is the state of a node that
@@ -724,21 +753,22 @@ void FleetManager::loadFloor(FILESYSTEM* fs) {
   floor_ts = 0;
   floor_valid = false;
   boot_floor = 0;
-  floor_urgent = false;
+  ahead_ts = boot_ahead = 0;
   floor_flag.reset();
   if (!fs->exists(FLEET_SEEN_FILE)) return;
   File f = fsOpenRead(fs, FLEET_SEEN_FILE);
   if (!f) return;
-  uint8_t rec[FLEET_SEEN_BYTES];
+  uint8_t rec[FLEET_SEEN2_BYTES];
   size_t n = f.read(rec, sizeof(rec));
   f.close();
-  if (n != sizeof(rec) || rec[0] != 'F' || rec[1] != 'S' || rec[2] != FLEET_SEEN_VERSION) return;
-  uint16_t stored = (uint16_t)rec[7] | ((uint16_t)rec[8] << 8);
-  if (crc16_ccitt(rec, 7) != stored) return;
-  floor_ts = (uint32_t)rec[3] | ((uint32_t)rec[4] << 8) | ((uint32_t)rec[5] << 16) |
-             ((uint32_t)rec[6] << 24);
-  floor_valid = true;
+  if (n < FLEET_SEEN_BYTES || rec[0] != 'F' || rec[1] != 'S') return;
+  const bool two = rec[2] == FLEET_SEEN2_VERSION;
+  if (two ? n != FLEET_SEEN2_BYTES : (rec[2] != FLEET_SEEN_VERSION || n != FLEET_SEEN_BYTES)) return;
+  if (crc16_ccitt(rec, n - 2) != getU16le(&rec[n - 2])) return;
+  floor_ts = getU32le(&rec[3]);
+  floor_valid = floor_ts != 0;
   boot_floor = floor_ts;
+  if (two) boot_ahead = ahead_ts = getU32le(&rec[7]);
 }
 
 // Open a small file to write `bytes` over it. On nRF52 that costs one write to
@@ -756,23 +786,25 @@ static File openToRewrite(FILESYSTEM* fs, const char* name, size_t bytes) {
 }
 
 bool FleetManager::saveFloor(FILESYSTEM* fs) {
-  if (!floor_valid) {
+  if (!floor_valid && ahead_ts == 0) {
     return !fs->exists(FLEET_SEEN_FILE) || fs->remove(FLEET_SEEN_FILE);
   }
-  uint8_t rec[FLEET_SEEN_BYTES];
+  // The second number is only written when there is one, so older firmware can
+  // read the file the rest of the time.
+  const size_t bytes = ahead_ts ? FLEET_SEEN2_BYTES : FLEET_SEEN_BYTES;
+  uint8_t rec[FLEET_SEEN2_BYTES];
   rec[0] = 'F';
   rec[1] = 'S';
-  rec[2] = FLEET_SEEN_VERSION;
-  for (int k = 0; k < 4; k++) rec[3 + k] = (uint8_t)(floor_ts >> (8 * k));
-  uint16_t crc = crc16_ccitt(rec, 7);
-  rec[7] = (uint8_t)(crc & 0xFF);
-  rec[8] = (uint8_t)(crc >> 8);
-  File f = openToRewrite(fs, FLEET_SEEN_FILE, sizeof(rec));
+  rec[2] = ahead_ts ? FLEET_SEEN2_VERSION : FLEET_SEEN_VERSION;
+  putU32le(&rec[3], floor_ts);
+  putU32le(&rec[7], ahead_ts);
+  putU16le(&rec[bytes - 2], crc16_ccitt(rec, bytes - 2));
+  File f = openToRewrite(fs, FLEET_SEEN_FILE, bytes);
   if (!f) return false;
-  size_t n = f.write(rec, sizeof(rec));
+  size_t n = f.write(rec, bytes);
   f.flush();
   f.close();
-  return n == sizeof(rec);
+  return n == bytes;
 }
 
 // ---------------------------------------------------------------- CLI

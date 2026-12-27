@@ -71,6 +71,12 @@
                                       // persisted replay floor applies regardless
 #endif
 
+#ifndef FLEET_JOB_AHEAD_SECS
+  #define FLEET_JOB_AHEAD_SECS 600    // a job dated more than this (10 min) after a
+                                      // set node clock still runs, but doesn't move
+                                      // the replay floor
+#endif
+
 #ifndef FLEET_AT_CLOCK_FLOOR
   #define FLEET_AT_CLOCK_FLOOR 1735689600UL   // 2025-01-01 UTC: an RTC below this
                                               // counts as unset; !at scripts are

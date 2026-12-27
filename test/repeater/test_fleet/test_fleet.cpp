@@ -2596,7 +2596,7 @@ TEST_F(FleetReplayTest, FloorRefusesInsideTheSixHourWindow) {
   // accepted before a reboot: the persisted floor refuses it and anything older, however recent
   flushSave();
   deliverTs("!id j1\nset a", env.clock_now - 60);
-  fleet.loop(&fs);
+  flushSave();
   ASSERT_TRUE(fs.exists("/fleet_seen"));
   FleetManager next;
   rebootInto(next);
@@ -2624,7 +2624,9 @@ TEST_F(FleetReplayTest, FloorIsOnDiskBeforeTheJobRuns) {
   flushSave();   // the config, so the next boot has the channel
   deliverTs("!id rb\nreboot", 1800000000UL);
   EXPECT_FALSE(fs.exists("/fleet_seen"));   // nothing written in the receive path
-  fleet.loop(&fs);                          // MyMesh::loop runs this before runScripts
+  EXPECT_TRUE(fleet.floorWaiting());        // FleetFeature runs no job while this is so
+  flushSave();
+  EXPECT_FALSE(fleet.floorWaiting());
   ASSERT_TRUE(fs.exists("/fleet_seen"));
   EXPECT_EQ(fs.files["/fleet_seen"].size(), (size_t)9);
   EXPECT_FALSE(fs.exists("/fleet_seen.bak"));
@@ -2634,7 +2636,7 @@ TEST_F(FleetReplayTest, FloorIsOnDiskBeforeTheJobRuns) {
 TEST_F(FleetReplayTest, ReplayAfterRebootRefusedEvenWithUnsetClock) {
   flushSave();
   deliverTs("!id rb\nreboot", 1800000000UL);
-  fleet.loop(&fs);
+  flushSave();
   ASSERT_TRUE(pass());
 
   env.clock_now = 0;   // the RTC lost its time in the reboot
@@ -2667,14 +2669,15 @@ TEST_F(FleetReplayTest, RefusedJobDoesNotMoveTheFloor) {
   deliverTs("!id k1\n!tags roof\nset a", 1800000100UL);   // not our tag
   EXPECT_EQ(fleet.getJobFloor(), (uint32_t)0);
   const size_t writes = fs.write_open_attempts;
-  fleet.loop(&fs);
-  EXPECT_EQ(fs.write_open_attempts, writes);
+  flushSave();
+  EXPECT_EQ(fs.write_open_attempts, writes + 1);   // the settings, not the floor
+  EXPECT_FALSE(fs.exists("/fleet_seen"));
 }
 
 TEST_F(FleetReplayTest, ForgetAllAndChannelChangeDropTheFloor) {
   flushSave();
   deliverTs("!id k1\nset a", 1800000000UL);
-  fleet.loop(&fs);
+  flushSave();
   ASSERT_TRUE(fs.exists("/fleet_seen"));
   EXPECT_EQ(cli(fleet, "forget all"), "OK - seen table cleared");
   EXPECT_EQ(fleet.getJobFloor(), (uint32_t)0);
@@ -2692,7 +2695,7 @@ TEST_F(FleetReplayTest, ForgetAllAndChannelChangeDropTheFloor) {
 TEST_F(FleetReplayTest, CorruptFloorFileMeansNoFloor) {
   flushSave();
   deliverTs("!id k1\nset a", 1800000000UL);
-  fleet.loop(&fs);
+  flushSave();
   fs.files["/fleet_seen"][4] ^= 0x01;
   FleetManager next;
   rebootInto(next);
@@ -2704,13 +2707,133 @@ TEST_F(FleetReplayTest, CorruptFloorFileMeansNoFloor) {
 TEST_F(FleetReplayTest, FailedFloorWriteIsRetried) {
   deliverTs("!id k1\nset a", 1800000000UL);
   fs.fail_open = true;
-  fleet.loop(&fs);
+  flushSave();
   EXPECT_FALSE(fs.exists("/fleet_seen"));
+  EXPECT_FALSE(fleet.floorWaiting());   // a broken filesystem doesn't stop the job
   fs.fail_open = false;
   fleet.loop(&fs);                 // not hammered: waits out the lazy delay
   EXPECT_FALSE(fs.exists("/fleet_seen"));
   flushSave();
   EXPECT_TRUE(fs.exists("/fleet_seen"));
+}
+
+TEST_F(FleetReplayTest, ABurstOfJobsIsOneWrite) {
+  flushSave();
+  const size_t writes = fs.write_open_attempts;
+  for (int i = 0; i < 2; i++) {
+    char job[24];
+    snprintf(job, sizeof(job), "!id b%d\nset a", i);
+    deliverTs(job, env.clock_now + i);
+    g_mock_millis += 1400;
+    fleet.loop(&fs);
+  }
+  EXPECT_EQ(fs.write_open_attempts, writes);
+  g_mock_millis += 200;   // 3 s after the first of them, not the last
+  fleet.loop(&fs);
+  EXPECT_EQ(fs.write_open_attempts, writes + 1);
+  FleetManager next;
+  rebootInto(next);
+  EXPECT_EQ(next.getJobFloor(), env.clock_now + 1);
+}
+
+TEST_F(FleetReplayTest, FloorIsWrittenBeforeARestart) {
+  deliverTs("!id k1\nset a", env.clock_now);
+  fleet.flushFloor(&fs);
+  EXPECT_TRUE(fs.exists("/fleet_seen"));
+  const size_t writes = fs.write_open_attempts;
+  fleet.flushFloor(&fs);   // and only if it's waiting
+  EXPECT_EQ(fs.write_open_attempts, writes);
+}
+
+// ---------------------------------------------------------------- jobs dated ahead
+
+static const uint32_t YEAR = 86400UL * 365;
+
+TEST_F(FleetReplayTest, AJobDatedAheadRunsButDoesNotMoveTheFloor) {
+  flushSave();
+  deliverTs("!id now\nset a", env.clock_now);
+  deliverTs("!id ahead\nset b", env.clock_now + YEAR);
+  EXPECT_EQ(fleet.getScripts().getPendingCount(), 2);
+  EXPECT_EQ(fleet.getJobFloor(), env.clock_now);
+  flushSave();
+  ASSERT_EQ(fs.files["/fleet_seen"].size(), (size_t)13);
+
+  FleetManager next;
+  rebootInto(next);
+  env.clock_now += 60;
+  deliverTo(next, "!id fresh\nset c", env.clock_now);   // used to be refused for a year
+  EXPECT_EQ(next.getScripts().getPendingCount(), 1);
+}
+
+TEST_F(FleetReplayTest, AJobDatedAheadCannotBeReplayed) {
+  flushSave();
+  const uint32_t ahead = env.clock_now + YEAR;
+  deliverTs("!id a1\nset a", ahead - 5000);
+  deliverTs("!id a2\nset a", ahead);
+  flushSave();
+  FleetManager next;
+  rebootInto(next);
+  deliverTo(next, "!id a1\nset a", ahead - 5000);
+  deliverTo(next, "!id a2\nset a", ahead);
+  EXPECT_EQ(next.getScripts().getPendingCount(), 0);
+  EXPECT_EQ(next.getScripts().getRefused(), (uint32_t)2);
+
+  FleetManager later;   // the clock is lost in the next reboot
+  rebootInto(later);
+  const uint32_t now = env.clock_now;
+  env.clock_now = 0;
+  deliverTo(later, "!id a2\nset a", ahead);
+  EXPECT_EQ(later.getScripts().getPendingCount(), 0);
+  deliverTo(later, "!id fresh\nset a", now + 60);
+  EXPECT_EQ(later.getScripts().getPendingCount(), 1);   // still manageable
+
+  FleetManager much_later;   // and once that date has come
+  rebootInto(much_later);
+  env.clock_now = ahead + 100;
+  deliverTo(much_later, "!id a1\nset a", ahead - 5000);
+  EXPECT_EQ(much_later.getScripts().getPendingCount(), 0);
+  deliverTo(much_later, "!id fresh2\nset a", ahead + 100);
+  EXPECT_EQ(much_later.getScripts().getPendingCount(), 1);
+}
+
+TEST_F(FleetReplayTest, TenMinutesAheadIsJustASlowClock) {
+  deliverTs("!id k1\nset a", env.clock_now + FLEET_JOB_AHEAD_SECS);
+  EXPECT_EQ(fleet.getJobFloor(), env.clock_now + FLEET_JOB_AHEAD_SECS);
+  deliverTs("!id k2\nset a", env.clock_now + FLEET_JOB_AHEAD_SECS + 1);
+  EXPECT_EQ(fleet.getJobFloor(), env.clock_now + FLEET_JOB_AHEAD_SECS);
+  EXPECT_EQ(fleet.getJobAhead(), env.clock_now + FLEET_JOB_AHEAD_SECS + 1);
+}
+
+// With no clock to compare against, the newest date is the floor, as before.
+TEST_F(FleetReplayTest, AClockThatIsNotSetJudgesNothing) {
+  fleet.setClockMin(1900000000UL);   // built after the time this clock shows
+  deliverTs("!id k1\nset a", env.clock_now + YEAR);
+  EXPECT_EQ(fleet.getJobFloor(), env.clock_now + YEAR);
+  EXPECT_EQ(fleet.getJobAhead(), (uint32_t)0);
+}
+
+TEST_F(FleetReplayTest, ForgetAllDropsTheAheadDateToo) {
+  flushSave();
+  deliverTs("!id k1\nset a", env.clock_now + YEAR);
+  flushSave();
+  ASSERT_TRUE(fs.exists("/fleet_seen"));
+  cli(fleet, "forget all");
+  flushSave();
+  EXPECT_FALSE(fs.exists("/fleet_seen"));
+}
+
+// The nine bytes BBN Brew writes, here for 1800000000.
+TEST_F(FleetReplayTest, ReadsTheFloorBbnBrewWrote) {
+  const uint8_t head[7] = {'F', 'S', 1, 0x00, 0xD2, 0x49, 0x6B};
+  std::vector<uint8_t> file(head, head + 7);
+  const uint16_t crc = crc16_ccitt(head, 7);
+  file.push_back((uint8_t)crc);
+  file.push_back((uint8_t)(crc >> 8));
+  fs.files["/fleet_seen"] = file;
+  FleetManager next;
+  next.begin(&fs);
+  EXPECT_EQ(next.getJobFloor(), (uint32_t)1800000000UL);
+  EXPECT_EQ(next.getJobAhead(), (uint32_t)0);
 }
 
 // ---------------------------------------------------------------- denylist

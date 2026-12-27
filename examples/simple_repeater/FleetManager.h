@@ -161,18 +161,27 @@ class FleetManager {
   void applyRecord(const FleetCfgRecord& rec);
   LazySave save_flag;        // needs save, written back by loop()
 
-  // Replay floor: the message timestamp of the newest job this node accepted.
-  // Kept in /fleet_seen (9 bytes, plain rewrite, at most one write per accepted
-  // job) and written by the first loop() pass after acceptance, which MyMesh
-  // runs before runScripts(): a `reboot` job is on disk before it executes.
-  // The gate compares against the value loaded at boot (boot_floor): a job at
-  // or below it is refused, so a packet recorded off air cannot run again
-  // after a reboot emptied the seen ring. Jobs received within one boot are
-  // deduplicated by the ring and may arrive in any order.
+  // Replay floor: the message timestamp of the newest job this node accepted,
+  // kept in /fleet_seen (9 bytes). The gate compares against the value loaded
+  // at boot (boot_floor): a job at or below it is refused, so a packet recorded
+  // off air cannot run again after a reboot emptied the seen ring. Jobs
+  // received within one boot are deduplicated by the ring and may arrive in
+  // any order.
+  //
+  // It's written once for all the jobs that arrive within LAZY_SAVE_DELAY_MS,
+  // and none of them runs before it's written (see floorWaiting()): a `reboot`
+  // job is on disk before it executes.
+  //
+  // A job dated ahead of a clock that's set doesn't move the floor, or every
+  // job sent with the right time would be refused after the next reboot. Its
+  // date is kept beside the floor, as a second number, so it can't be replayed
+  // either.
   uint32_t floor_ts;
   bool floor_valid;
   uint32_t boot_floor;       // 0 = none
-  bool floor_urgent;         // write on the next loop() pass, not after the lazy delay
+  uint32_t ahead_ts;         // the newest job dated ahead; 0 = none
+  uint32_t boot_ahead;       // the same, as loaded at boot
+  uint32_t clock_min = FLEET_AT_CLOCK_FLOOR;   // before this the clock isn't set
   LazySave floor_flag;
 
   // device services (see typedefs above); NULL = unset: the clock counts as
@@ -252,6 +261,9 @@ public:
 
   // device service wiring (MyMesh::begin); see the typedefs above
   void setClock(FleetTimeFn fn, void* ctx) { time_fn = fn; time_ctx = ctx; }
+  // The earliest time the clock can really show, such as when this firmware was
+  // built. A clock before it isn't used to judge whether a job is dated ahead.
+  void setClockMin(uint32_t epoch) { if (epoch > clock_min) clock_min = epoch; }
   void setJitter(FleetJitterFn fn, void* ctx) { jitter_fn = fn; jitter_ctx = ctx; }
   void setNameProvider(FleetNameFn fn, void* ctx) { name_fn = fn; name_ctx = ctx; }
   void setSender(FleetSendFn fn, void* ctx) { send_fn = fn; send_ctx = ctx; }
@@ -301,7 +313,13 @@ public:
   // the replay floor (0 when none is recorded), and the operator's lever to
   // drop it: `fleet forget all`, or setting or clearing the channel
   uint32_t getJobFloor() const { return floor_valid ? floor_ts : 0; }
+  uint32_t getJobAhead() const { return ahead_ts; }
   void clearJobFloor();
+  // Accepted jobs must wait for the floor to be written. False once a write has
+  // failed: a full or broken filesystem doesn't stop fleet management.
+  bool floorWaiting() const { return floor_flag.isDirty() && floor_flag.failures() == 0; }
+  // Write the floor now, if it's waiting.
+  void flushFloor(FILESYSTEM* fs);
 
   // persistence
   void load(FILESYSTEM* fs);
@@ -319,6 +337,8 @@ private:
   // and not stale against a set node clock
   bool jobFresh(uint32_t job_ts) const;
   void noteJobAccepted(uint32_t job_ts);
+  bool clockSet() const;
+  bool datedAhead(uint32_t ts) const;
   void loadFloor(FILESYSTEM* fs);
   bool saveFloor(FILESYSTEM* fs);
   void scheduleAckIfNeeded(const CliRunResult& res);
