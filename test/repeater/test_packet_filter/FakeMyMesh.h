@@ -14,6 +14,12 @@ class MyMesh {
 public:
   RegionEntry* recv_region = nullptr;
   uint32_t airtime_ms = 100;
+  struct {
+    uint8_t pub_key[PUB_KEY_SIZE] = { 0x5E, 0x1F };
+    bool isHashMatch(const uint8_t* hash, uint8_t len) const { return memcmp(hash, pub_key, len) == 0; }
+  } self_id;
+  bool protect = false;
+  bool relayProtected(const mesh::Packet*) { return protect; }
   MyMesh() : _regions(_keys) {}
   RegionMap& getRegionMap() { return _regions; }
   RegionEntry* getRecvRegion() const { return recv_region; }

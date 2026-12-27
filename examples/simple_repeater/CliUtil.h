@@ -422,6 +422,7 @@ class CliCursor {
 public:
   explicit CliCursor(char* params) : p(params) {}
   char* next() { return nextToken(&p); }
+  char* rest() { return p; }   // what next() hasn't taken yet
   bool noExtra(char* reply, const char* usage) { return cliNoExtra(p, reply, usage); }
 };
 
