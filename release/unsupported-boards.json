@@ -254,14 +254,6 @@
         "evidence": "GitHub build of noc-schema-02 e384c15d: linker says region FLASH overflowed by 60600 bytes"
       },
       {
-        "target": "LilyGo_TLora_V2_1_1_6_repeater",
-        "board": "LilyGo T-LoRa V2.1-1.6",
-        "role": "repeater",
-        "reason": "esp32-app-slot",
-        "over_by_bytes": 13473,
-        "evidence": "GitHub build of noc-schema-02 e384c15d: program size 1979553 bytes is greater than the maximum allowed 1966080 bytes (min_spiffs app slot)"
-      },
-      {
         "target": "Station_G2_companion_radio_ble",
         "board": "B&Q Station G2",
         "role": "companion",
