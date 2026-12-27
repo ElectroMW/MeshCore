@@ -208,6 +208,29 @@ Flags stay set until the node reboots or `clear stats` is run.
 
 ---
 
+### Send a remote admin probe
+**Usage:** `cli.probe.send <id>`
+
+**Parameters:**
+- `id` is one or two hexadecimal digits (`0` to `ff`).
+
+---
+
+### View remote admin probe results
+**Usage:** `cli.probe.get [id]`
+
+**Parameters:**
+- Omit `id` to return totals for all retained probes in one reply.
+- Supply `id` to return the newest retained result for that ID, even if the
+  original reply was missed.
+
+---
+
+### Clear remote admin probe results
+**Usage:** `cli.probe.reset`
+
+---
+
 ## Info
 
 ### Get the Version
