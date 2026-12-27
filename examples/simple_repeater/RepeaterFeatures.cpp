@@ -106,6 +106,17 @@ void RepeaterFeatures::onHeard(mesh::Packet* packet, float score) {
   for (int i = 0; i < _num; i++) _items[i]->onHeard(packet, score);
 }
 
+bool RepeaterFeatures::beforeTransmit(mesh::Packet* packet) {
+  for (int i = 0; i < _num; i++) {
+    if (!_items[i]->beforeTransmit(packet)) return false;
+  }
+  return true;
+}
+
+void RepeaterFeatures::onTxPower(int8_t dbm) {
+  for (int i = 0; i < _num; i++) _items[i]->onTxPower(dbm);
+}
+
 void RepeaterFeatures::onSent(mesh::Packet* packet) {
   for (int i = 0; i < _num; i++) _items[i]->onSent(packet);
 }

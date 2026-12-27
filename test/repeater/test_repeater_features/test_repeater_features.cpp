@@ -22,6 +22,8 @@ struct Probe : public RepeaterFeature {
   void onHeardRaw(float, float, const uint8_t*, int) override { note("raw"); }
   void onHeard(mesh::Packet*, float) override { note("heard"); }
   void onSent(mesh::Packet*) override { note("sent"); }
+  bool beforeTransmit(mesh::Packet*) override { note("tx"); return answer; }
+  void onTxPower(int8_t) override { note("power"); }
   void beforeReceive(mesh::Packet*) override { note("before"); }
   void afterReceive(mesh::Packet*) override { note("after"); }
   bool allowForward(const mesh::Packet*) override { note("allow"); return answer; }
@@ -115,6 +117,21 @@ TEST_F(RepeaterFeaturesTest, EveryFeatureSeesPacketsHeardAndSent) {
   f.onHeard(&packet, 0.5f);
   f.onSent(&packet);
   EXPECT_EQ(take(), "araw braw aheard bheard asent bsent ");
+}
+
+TEST_F(RepeaterFeaturesTest, OneFeatureCanHoldBackATransmit) {
+  Probe a('a'), b('b');
+  installed[0] = &a; installed[1] = &b;
+  RepeaterFeatures f;
+  EXPECT_TRUE(f.beforeTransmit(&packet));   // nothing added yet
+  f.begin(mesh, &fs);
+  take();
+  EXPECT_TRUE(f.beforeTransmit(&packet));
+  f.onTxPower(10);
+  EXPECT_EQ(take(), "atx btx apower bpower ");
+  a.answer = false;
+  EXPECT_FALSE(f.beforeTransmit(&packet));
+  EXPECT_EQ(take(), "atx ");
 }
 
 TEST_F(RepeaterFeaturesTest, ExampleFeatureSavesItsSetting) {

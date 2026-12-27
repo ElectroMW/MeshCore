@@ -57,6 +57,14 @@ public:
   virtual void onHeardRaw(float snr, float rssi, const uint8_t* raw, int len) { }
   virtual void onHeard(mesh::Packet* packet, float score) { }
 
+  // Just before a packet goes to the radio. Return false to drop it unsent;
+  // later features are then not asked.
+  virtual bool beforeTransmit(mesh::Packet* packet) { return true; }
+
+  // The owner's transmit power has just been written to the radio: at start-up,
+  // and whenever it's set. The radio driver knows whether that worked.
+  virtual void onTxPower(int8_t dbm) { }
+
   // Every packet this node finished sending.
   virtual void onSent(mesh::Packet* packet) { }
 
