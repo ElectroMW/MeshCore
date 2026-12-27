@@ -552,6 +552,8 @@ namespace {
 struct FarOverlay : TestOverlay {
   mesh::GroupChannel far{};
   bool offered = true;
+  bool storedOnly = false;
+  bool storedChannelsOnly(int) const override { return storedOnly; }
   FarOverlay() {
     deriveChannelKey("#far", far.secret, far.hash);
     rule.type_mask = FILTER_TYPE_GRP_TXT;
@@ -653,6 +655,40 @@ TEST(FilteringSlice, AnOwnersPacketRuleComesBeforeAnOverlayRuleOnAnUnstoredChann
   EXPECT_EQ(overlay.drops, 0);
   run(f, "clear");
   EXPECT_EQ(f.checkPacket(&packet, 1000, nullptr), FILTER_ACT_DROP);
+}
+
+// Another feature, such as the bot, can have core read a channel the owner hasn't stored.
+TEST(FilteringSlice, OnlyAnOverlayDropOnAnUnstoredChannelIsLeftForOtherFeatures) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& f = n.filter;
+  FarOverlay overlay;
+  f.setRuleOverlay(overlay);
+  auto packet = onAir(overlay.far, "Alice", "hello");
+  const auto body = makeGroupText("Alice", "hello");
+  const auto check = [&] { return f.checkContent(&packet, PAYLOAD_TYPE_GRP_TXT, overlay.far, body.data, body.len, nullptr); };
+
+  EXPECT_FALSE(f.storesChannel(overlay.far));
+  EXPECT_EQ(check(), FILTER_ACT_DROP);
+  EXPECT_TRUE(f.droppedForOverlayOnly());
+
+  overlay.storedOnly = true;   // a rule that only makes sense where the owner stores the channel
+  EXPECT_EQ(check(), FILTER_ACT_ALLOW);
+  EXPECT_FALSE(f.droppedForOverlayOnly());
+  EXPECT_EQ(f.checkPacket(&packet, 1000, nullptr), FILTER_ACT_ALLOW);
+  f.clearContentVerdict();
+  EXPECT_EQ(f.checkPacket(&packet, 1000, nullptr), FILTER_ACT_ALLOW);   // nor when read for the overlay
+
+  ASSERT_EQ(run(f, "chan add #far").substr(0, 2), "OK");
+  EXPECT_TRUE(f.storesChannel(overlay.far));
+  EXPECT_EQ(check(), FILTER_ACT_DROP);
+  EXPECT_FALSE(f.droppedForOverlayOnly());
+
+  ASSERT_EQ(run(f, "chan del #far").substr(0, 2), "OK");
+  overlay.storedOnly = false;
+  ASSERT_EQ(run(f, "add action=drop text=hello").substr(0, 2), "OK");
+  EXPECT_EQ(check(), FILTER_ACT_DROP);   // the owner's rule
+  EXPECT_FALSE(f.droppedForOverlayOnly());
 }
 
 // ------------------------------- what dead-pair backoff and rssi= attach to

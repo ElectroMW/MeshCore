@@ -29,7 +29,7 @@ public:
   bool onGroupData(mesh::Packet* p, uint8_t type, const mesh::GroupChannel& ch, uint8_t* data, size_t len) override {
     if (_filter.checkContent(p, type, ch, data, len, _mesh->getRecvRegion(), airtime(p)) != FILTER_ACT_DROP) return true;
     p->markDoNotRetransmit();
-    return false;
+    return _filter.droppedForOverlayOnly();   // true: the features after this one still see it
   }
   void onAdvert(mesh::Packet* p, const mesh::Identity& id, uint32_t) override { _filter.recordAuthenticatedForwardingSource(p, id.pub_key); }
   void beforeReceive(mesh::Packet*) override { _filter.clearContentVerdict(); _filter.clearAuthenticatedForwardingSource(); }

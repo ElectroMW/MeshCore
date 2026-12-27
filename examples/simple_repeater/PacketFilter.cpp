@@ -640,6 +640,13 @@ bool FilterRules::channelMatchesStore(const FilterRule* r, const mesh::GroupChan
   return false;
 }
 
+bool FilterRules::storesChannel(const mesh::GroupChannel& channel) const {
+  for (int i = 0; i < num_channels; i++) {
+    if (memcmp(channels[i].secret, channel.secret, sizeof(channel.secret)) == 0) return true;
+  }
+  return false;
+}
+
 bool FilterRules::regexMatches(const char* pattern, const char* subject) {
   bool aborted = false;
   if (patternMatches(pattern, subject, &aborted)) return true;
@@ -653,6 +660,7 @@ bool FilterRules::ruleMatchesContent(const FilterRule* r, int overlay, const mes
   const uint8_t cp = contentPredicates(r);
   if ((cp & FILTER_CONTENT_CHAN) &&
       !(local ? channelMatchesStore(r, channel) : rule_overlay->matchesChannel(overlay, channel))) return false;
+  if (!local && rule_overlay->storedChannelsOnly(overlay) && !storesChannel(channel)) return false;
   if ((cp & FILTER_CONTENT_SENDER) && (local || !rule_overlay->customSender(overlay)) &&
       (!sender || !regexMatches(r->sender, sender))) return false;
   if ((cp & FILTER_CONTENT_TEXT) && (local || !rule_overlay->customText(overlay)) &&
@@ -703,6 +711,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   // not carry a verdict over from an earlier sequence in this same receive, so
   // drop any stash before returning rather than leaving it to answer later.
   clearContentVerdict();
+  overlay_only_drop = false;
   if (!enabled) return FILTER_ACT_ALLOW;
   if (type != PAYLOAD_TYPE_GRP_TXT && type != PAYLOAD_TYPE_GRP_DATA) return FILTER_ACT_ALLOW;
   // An empty store can match nothing, so a fresh node does no content work at
@@ -734,6 +743,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
     if (!ruleMatchesContent(r, i - num_rules, channel, has_sender ? sender : NULL, has_text ? text : NULL, now)) continue;
     if (decideOrderedMatch(r, pkt_hash, now, est_air_ms, i - num_rules, exempt, verdict)) {
       rule_decided = true;
+      overlay_only_drop = !local && verdict == FILTER_ACT_DROP && !storesChannel(channel);
       break;
     }
   }
@@ -747,6 +757,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
     const uint8_t spam_score = spam.evaluate((uint32_t)(now / 1000UL), first_hop, chash,
                                              has_sender ? sender : "", has_sender ? strlen(sender) : 0,
                                              has_text ? text : "", has_text ? strlen(text) : 0);
+    if (spam.shouldDrop(spam_score)) overlay_only_drop = false;   // the owner's scorer wanted it too
     if (!rule_decided && spam.shouldDrop(spam_score)) {
       verdict = FILTER_ACT_DROP;
       spam.noteDropped();
