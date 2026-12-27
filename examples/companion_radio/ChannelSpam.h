@@ -22,8 +22,9 @@
 //
 // The scorer is part of the repeater's filtering. In a branch without it, this
 // filter isn't built, and the companion is as it was. By Dale Ruane.
+// NO_CHANNEL_SPAM leaves it out on boards that have no room for it.
 
-#if __has_include("../simple_repeater/SpamScorer.h")
+#if __has_include("../simple_repeater/SpamScorer.h") && !defined(NO_CHANNEL_SPAM)
 #define WITH_CHANNEL_SPAM 1
 
 #include <stdint.h>
