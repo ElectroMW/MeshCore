@@ -5,7 +5,9 @@ on top of the stock firmware. This page says what the shared code does, and how
 a feature plugs in without disturbing the others.
 
 The shared code has no features of its own. A build with none behaves like
-stock MeshCore, with the same commands, relaying and defaults. The flash
+stock MeshCore, with the same commands, relaying and defaults. The one
+difference is that ESP32 boards keep a second copy of the identity, in case the
+power fails during a save: see `src/helpers/MainIdentityEsp32.cpp`. The flash
 layout is stock's on every board: see [PARTITIONS.md](../PARTITIONS.md).
 
 Most of this code is by Jason Huebert, from
