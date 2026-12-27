@@ -20,6 +20,48 @@ bool looksLikeANumber(const char* s) {
 
 }  // namespace
 
+// PowerSaving variant
+#if !defined(STM32_PLATFORM)
+#include "radiolib/RXPowerSavingCLI.h"
+
+static RxPowerSavingControl* rxpsControl() {
+#ifdef WRAPPER_CLASS
+  return &radio_driver;
+#else
+  return nullptr;
+#endif
+}
+#endif
+
+// PowerSaving variant
+bool CommonRadioPrefs::applyRxPowerSaving(uint8_t sf, float bw) {
+#if defined(STM32_PLATFORM)
+  // The STM32WL radio has no receive duty cycle, and compiling the runtime in
+  // costs ~4.6 KB of its 224 KB flash region.
+  (void)sf;
+  (void)bw;
+  return false;
+#else
+  _active_sf = sf;
+  _active_bw = bw;
+  RxPowerSavingConfig* config = getRxPowerSavingConfig();
+  if (!config) return false;
+  // Temporary radio parameters must not replace the persisted automatic periods.
+  RxPowerSavingConfig active = *config;
+  return applyRxPowerSavingConfig(&active, sf, bw, rxpsControl());
+#endif
+}
+
+// PowerSaving variant
+bool CommonRadioPrefs::isRxPowerSavingCalibrationActive() const {
+#if defined(STM32_PLATFORM)
+  return false;
+#else
+  const auto* control = rxpsControl();
+  return control && control->isRxPowerSavingCalibrationActive();
+#endif
+}
+
 bool CommonRadioPrefs::getByKey(const char* key, char* value, size_t max_len) {
   if (strcmp(key, "fem_rxgain") == 0) {
     snprintf(value, max_len, "%d", (uint32_t)getFEMRxGain());
@@ -27,6 +69,14 @@ bool CommonRadioPrefs::getByKey(const char* key, char* value, size_t max_len) {
   }
   if (strcmp(key, "fem_txgain") == 0) {
     snprintf(value, max_len, "%d", (uint32_t)getFEMTxGain());
+    return true;
+  }
+  if (strcmp(key, "fem_rxps") == 0) {
+    snprintf(value, max_len, "%u", (unsigned)getFEMRxps());
+    return true;
+  }
+  if (strcmp(key, "pwr_sav_en") == 0) {
+    snprintf(value, max_len, "%u", isPowerSavingEnabled() ? 1u : 0u);
     return true;
   }
   return false;
@@ -42,10 +92,50 @@ bool CommonRadioPrefs::setByKey(const char* key, const char* value) {
     markDirty();
     return true;
   }
+  if (strcmp(key, "fem_rxps") == 0) {
+    setFEMRxps(atoi(value) ? 1 : 0);
+    markDirty();
+    return true;
+  }
   return false;
 }
 
 bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timestamp, char* reply) {
+  // PowerSaving variant
+#if !defined(STM32_PLATFORM)
+  if (strncmp(command, "get radio.rxps", 14) == 0 &&
+      (command[14] == 0 || command[14] == ' ')) {
+    const char* suffix = command + 14;
+    while (*suffix == ' ') ++suffix;
+    if (*suffix) return false;
+    auto* config = getRxPowerSavingConfig();
+    if (!config) { strcpy(reply, "Error: unsupported"); return true; }
+    const uint8_t sf = _active_sf ? _active_sf : getSpreadFactor();
+    const float bw = _active_sf ? _active_bw : getBandwidth();
+    RxPowerSavingConfig active = *config;
+    normalizeRxPowerSavingConfig(&active, sf, bw,
+        rxPowerSavingCaptureCost(rxpsControl()), rxPowerSavingTransition(rxpsControl()));
+    RXPowerSavingCLI::get(&active, rxpsControl(), sf, bw, reply, 160);
+    return true;
+  }
+  if (strncmp(command, "set radio.rxps ", 15) == 0) {
+    auto* config = getRxPowerSavingConfig();
+    if (!config) { strcpy(reply, "Error: unsupported"); return true; }
+    if (RXPowerSavingCLI::set(command + 15,
+        _active_sf ? _active_sf : getSpreadFactor(), _active_sf ? _active_bw : getBandwidth(),
+        config, rxpsControl(), reply, 160)) markDirty();
+    return true;
+  }
+#else
+  if (strncmp(command, "get radio.rxps", 14) == 0) {
+    strcpy(reply, "Error: unsupported");
+    return true;
+  }
+  if (strncmp(command, "set radio.rxps ", 15) == 0) {
+    strcpy(reply, "Error: unsupported");
+    return true;
+  }
+#endif
   if (strcmp(command, "get radio") == 0) {
     char freq[16], bw[16];
     strcpy(freq, StrHelper::ftoa(getFreq()));
@@ -67,7 +157,20 @@ bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timest
       setCodingRate(cr);
       setFreq(freq);
       setBandwidth(bw);
+
+#if defined(STM32_PLATFORM)
       strcpy(reply, "OK - reboot to apply");
+#else
+      // PowerSaving variant
+      auto* rxps = getRxPowerSavingConfig();
+      const bool timing_ok = !rxps || !rxps->enabled || normalizeRxPowerSavingConfig(
+          rxps, sf, bw, rxPowerSavingCaptureCost(rxpsControl()), rxPowerSavingTransition(rxpsControl()));
+      if (!timing_ok && rxpsControl()) {
+        rxpsControl()->setRxPowerSaving(false, rxps->rx_us, rxps->sleep_us);
+        rxpsControl()->setRxPowerSavingConfigError(true);
+      }
+      strcpy(reply, timing_ok ? "OK - reboot to apply" : "OK - reboot to apply; RXPS continuous: invalid timing");
+#endif
     } else {
       strcpy(reply, "Error, invalid radio params");
     }
@@ -127,7 +230,13 @@ bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timest
   }
 
   if (strcmp(command, "get cad") == 0) {
+    // PowerSaving variant
+#ifdef WRAPPER_CLASS
+    sprintf(reply, "> %s; channel busy: %lu", isCadEnabled() ? "on" : "off",
+            (unsigned long)radio_driver.getCADBusyCount());
+#else
     sprintf(reply, "> %s", isCadEnabled() ? "on" : "off");
+#endif
     return true;
   }
   if (memcmp(command, "set cad ", 8) == 0) {
