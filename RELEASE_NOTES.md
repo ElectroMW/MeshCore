@@ -22,15 +22,11 @@ says `NOT SAVED`.
 **Your settings come with you:** the identity, name, radio, passwords, regions, Out of Hours, filter rules, spam mode and
 threshold, `qos`, `req`, clock sync, battery, fleet, ham, bot and MQTT. The first start moves most of them into one new file.
 
-**You need to be near the repeater to update it.** Updates over LoRa and over the internet are gone. Bluetooth (nRF52)
-and Wi-Fi (ESP32) replace them, and both need someone nearby. Follow [How to install](#how-to-install): the steps from
-standard MeshCore are the same ones.
+**You need to be near the repeater to update it.** On an nRF52 board, such as the RAK4631,
+[update over Bluetooth](#from-standard-meshcore-over-bluetooth-nrf52): the steps from standard MeshCore are the same ones.
+Updates over LoRa and over the internet are gone.
 
-**On an ESP32 board, don't use USB.** On the boards listed in
-[PARTITIONS.md](./PARTITIONS.md#coming-from-bbn-brew-03x), 0.3.x put over USB used a different storage layout. Installing this
-version over USB moves it back, and **the board loses its identity and settings**. That includes companion radios and room
-servers on those boards. Wi-Fi keeps everything. If you have to use USB, save the key and settings first: a companion
-radio, which has no Wi-Fi update, from its app, and anything else [like this](#before-you-start).
+**On an ESP32 board?** Update over Wi-Fi, not USB, or back up first. See [PARTITIONS.md](./PARTITIONS.md#coming-from-bbn-brew-03x).
 
 **What has gone**
 
