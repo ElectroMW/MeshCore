@@ -39,7 +39,7 @@ use `clkreboot`, then set the time again.
 | Command | Effect |
 | --- | --- |
 | `noc` | Show the channel, key and group counts, channel-tag setting, schema handler count and whether the clock is set. USB also lists the keys and groups |
-| `noc rules [n]` | Show one active feed rule, with its schema, ID, publisher, seconds left and drop, forward or shadow count |
+| `noc rules [n]` | Show one active feed rule, with its schema, ID, publisher, seconds left and drop, forward or shadow count. `channel=not-added` at the end means it does nothing until you add its channel |
 | `noc caps` | Report the supported filter schema IDs, the channel-tag and spam-feed settings, the firmware version, what happened to the last feed part, how many rules were skipped, and whether the clock is set |
 | `noc keys [n]` | Read one full public key with its index and total |
 | `noc groups [n]` | Read one full group name with its index and total |
@@ -63,8 +63,8 @@ revision, present only for a fresh signed part (applied, rejected, unsupported, 
 A part refused as `replay`, `tooold` or `toonew` and an untrusted or invalid frame carry none.
 `ago` is seconds since it arrived. The result is
 kept in RAM only. `skipped` appears only when the latest applied update held rules this repeater
-left out, and counts them over all parts of that update. A rule is left out if it uses a field this
-build lacks, or a channel tag while `chanhash` is `off`. Anyone can send junk on the public channel,
+left out, and counts them over all parts of that update. A rule is left out if it holds anything this
+build doesn't accept (see "What is refused and what is left out"), or a channel tag while `chanhash` is `off`. Anyone can send junk on the public channel,
 which changes `last` to `invalid` or `untrusted` and does nothing else. Check `noc rules` too. With
 `filter off`, feed rules don't act, although `last` can still say `applied`. `clock` is `ok`, `unset`, or `off` if the clock check is off. Fields are appended, so parse by `key=value`.
 Schema IDs are two-digit hexadecimal values separated by commas, or `none`
@@ -133,6 +133,30 @@ Anyone can record a signed part and send it again later. The clock check refuses
 `noc trust`, `noc untrust`, `noc reset`, `noc rules` and the other admin commands work whatever
 the clock says.
 
+## Channels by name
+
+A rule can name a channel (field `07`) that you haven't added with `filter chan add`.
+
+- **A public `#` channel works anyway.** The repeater works out its key from the name, as
+  `filter chan add #name` does, and holds it in RAM for as long as the rule runs. It isn't added to
+  `filter chan list`, takes none of your 32 places and is never saved.
+- **Only the feed's rules see those messages.** Your own rules, the spam scorer, the flow guard, the bot and
+  the counters go on as if the repeater couldn't read the channel.
+- **The feed can't silence your bot.** If the bot, or another feature, listens on a channel you haven't added
+  to the filter, a feed rule can stop its messages being relayed, but the bot still sees and answers them. On a
+  channel you have added, a message that a rule drops is hidden from the bot, as before.
+- **New names are counted only on channels you've added.** A rule that counts unfamiliar names (`15`) matches
+  and counts nothing elsewhere, because the scorer doesn't learn the names there and would call everyone new.
+- **A readable channel is readable for every feed rule.** A rule on a tag and words (`06` with `02`, `03`, `12`,
+  `16` or `17`) does nothing while no key fits the message. Once any feed rule, from any publisher, names that
+  channel, the first rule starts acting on it too.
+- **Your own entry comes first.** If you add the channel, before or during the rule, your entry is used and your
+  own filters see its messages.
+- **Any other name needs you to add it.** A private channel's key can't be worked out from its name. Until
+  you add it the rule does nothing, and `noc rules` ends with `channel=not-added`. The same goes for the
+  built-in channel numbers (field `01`), `#test` and the rest included: a feed that wants those to work
+  everywhere names them with field `07`.
+
 ## Channel-tag rules
 
 Some rules match a channel by its one-byte on-air tag (field `06`), for channels whose key the
@@ -159,9 +183,9 @@ check and ignores that setting.
 Schema 01 version 01 supports flooded request and advert profiles (`12` and
 `13`), extended group text filters (`E0`) and publisher-scoped clears
 (`E2 01 <id>`). It shares the local filter evaluator and keeps up to eight feed
-rules in a separate RAM table. Manual rules run first. Extended rules require a
-locally configured alias channel and support sender and text patterns, throttle,
-and hop bounds. A malformed or over-capacity part applies no rules. The
+rules in a separate RAM table. Manual rules run first. Extended rules select
+a channel and support sender and text patterns, throttle,
+and hop bounds. A part with broken framing, or with more rules than fit, applies no rules. The
 [protocol diagrams](https://github.com/ElectroMW/meshcore-noc-protocol/tree/main)
 show the rule fields, aliases and target encodings.
 
@@ -169,7 +193,7 @@ The channel alias bytes are `01` Public, `02` #test, `03` #wardriving,
 `04` #ping, `05` #bot, `06` #testing and `07` #weather. Public is the built-in
 channel, separate from the `#public` hashtag. Each alias requires a matching
 local filter channel key.
-Extended group text rules can instead select one exact local channel name or,
+Extended group text rules can instead select one channel by its exact name (see "Channels by name") or,
 unless `noc chanhash` is off, one channel tag. An E3 rule selects flooded packet types
 and can also set hop limits or a throttle. E3 advert rules can use a verified
 origin key or independent throttle budgets for verified advert origins.
@@ -177,10 +201,24 @@ Rules for requests and transit direct messages use aggregate throttles.
 Both E0 and E3 support first-relay and path-chain matches, payload length,
 region and path width. Rules can set an order and a lease of 15 minutes to
 24 hours. E0 still needs a channel selector and E3 still needs a payload-type
-mask. Unsupported fields skip the rule and clear its previous version from
-the same publisher and schema. Malformed fields reject the matching part.
+mask. A rule this build doesn't accept is left out, and its previous version
+from the same publisher and schema is cleared.
 This build skips exact sender name (`12`) and node prefix (`13`) rules because its local
 filter engine lacks those predicates, even though `noc caps` reports `fields=18`.
+
+**What is refused and what is left out**
+
+- The whole part is refused, and nothing in it applies, when its bytes can't be told apart: field tag `00`,
+  a field given twice, a length past the end, bytes left over, a rule ID that isn't allowed or is used twice, or
+  a record that isn't a rule and isn't `E4` to `EF`. It's refused too if the rules that do apply don't fit.
+- It's refused as well if a rule that would be left out has an action (`0C`) other than `00`. That may be a
+  let-through, and a block beside it would then stop more than was signed. The rules from before stay until
+  they run out. This includes a let-through by channel tag while `chanhash` is `off`. The check covers one part, so a
+  publisher keeps a block and its let-throughs in the same part.
+- Anything else wrong or new inside one rule leaves out that whole rule: a length, flag, value, combination or
+  field this build doesn't know. The other rules apply. The repeater never drops only the field, because the
+  rest of the rule would then match more than was signed. A rule that is left out takes no place.
+- An unused bit in the packet-type mask (`08`) isn't an error. It matches a packet type nobody sends yet.
 
 A matching admin rule is final. A feed forward exempts the packet from later
 rules by the same publisher and leaves the owner's controls in force. Feed
