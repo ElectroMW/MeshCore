@@ -31,8 +31,6 @@ standard MeshCore are the same ones.
 - The second radio (`radio2`).
 - Updates over LoRa and online, and spam models sent over LoRa (`ota`, `model`). The new spam model is part of the firmware.
 - `identity sign` on room servers and sensors. Repeaters keep it.
-- Repeater firmware for the LilyGo T-LoRa V2.1-1.6 and the STM32 boards: see
-  [Boards this build doesn't support](./README.md#boards-this-build-doesnt-support).
 
 **What may work differently**
 
