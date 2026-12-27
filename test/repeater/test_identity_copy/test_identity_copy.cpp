@@ -126,7 +126,7 @@ struct Node {
 
 // Stock MeshCore's settings areas. Every board here has the same one as with stock.
 static const uint32_t SMALL = 0x20000;    // min_spiffs.csv: the T-Beam, the Heltec CT62 and others
-static const uint32_t STOCK = 0x160000;   // default.csv: most boards
+static const uint32_t STOCK = 0x160000;   // default.csv: many boards
 
 // `use()` for these gives an area that's about half, three quarters and nearly full.
 static const int FILLS[] = { 20, 45, 65 };
@@ -243,7 +243,7 @@ TEST(TheFix, NorDoesALaterSave) {
   }
 }
 
-// The same on the area that most boards have.
+// The same on the bigger area of default.csv.
 TEST(TheFix, NoCutLosesTheIdentityInStocksBiggerAreaEither) {
   for (int fill : { 0, 600 }) {
     const Count n = sweep(true, fill, 2 * LONG, 6, 3, 10, STOCK);

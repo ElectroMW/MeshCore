@@ -49,12 +49,12 @@ nothing special to do.
 
 ## For people who build their own
 
-- On most boards the firmware can be up to 1,310,720 bytes (`default.csv`), and the
-  settings are at `0x290000`.
-- Some boards have a bigger firmware area in standard MeshCore too, such as the Heltec
-  CT62, T-Beam SX1262 and T-LoRa V2.1. They have the same one here.
+- The smallest firmware area is 1,310,720 bytes (`default.csv`), with the settings at
+  `0x290000`. The repeaters with that area, 28 targets, are in
+  [`must-fit-stock-slot.txt`](.github/layout/must-fit-stock-slot.txt). A build that's
+  too big fails. The Tenstar C3 ESP-NOW bridges aren't listed, because they don't build
+  at present.
+- Many boards have a bigger firmware area in standard MeshCore, such as the Heltec V3
+  and V4, Heltec CT62, T-Beam SX1262 and T-LoRa V2.1. They have the same one here.
 - [`check_flash_layout.py`](.github/scripts/check_flash_layout.py) runs on every push. It
   fails if any target's layout differs from standard MeshCore's.
-- 28 repeater targets come close to the limit. They're listed in
-  [`must-fit-stock-slot.txt`](.github/layout/must-fit-stock-slot.txt), and a build that's
-  too big fails.
