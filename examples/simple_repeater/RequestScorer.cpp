@@ -133,7 +133,8 @@ uint8_t RequestScorer::scoreFeatures(const float raw[REQ_NUM_FEATURES]) {
 
 bool RequestScorer::budgetTake(uint32_t now_s, uint16_t src, uint8_t level) {
   if (budget_per_hour == 0) return true;
-  const float cap = (float)(budget_per_hour >> (level > 2 ? 2 : level));
+  const uint16_t cut = budget_per_hour >> (level > 2 ? 2 : level);
+  const float cap = cut ? (float)cut : 1.0f;   // only a budget of 0 is special, and that means no limit
   int slot = -1, oldest = 0;
   for (int i = 0; i < REQ_BUDGET_SLOTS; i++) {
     if (budget[i].t_last != 0 && budget[i].src == src) { slot = i; break; }

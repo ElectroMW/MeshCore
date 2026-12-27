@@ -95,6 +95,22 @@ TEST(RequestScorer, BudgetRefillsAndTightensWithQosLevel) {
   EXPECT_EQ(s.dropped, 0u);
 }
 
+TEST(RequestScorer, ASmallBudgetIsNeverCutToNothing) {
+  for (int budget = 1; budget <= 5; budget++) {
+    for (uint8_t level = 0; level <= 2; level++) {
+      RequestScorer s;
+      s.setMode(REQ_MODE_DROP);
+      s.setThreshold(101);
+      s.setBudget(budget);
+      const uint8_t a = 0x41;
+      int passed = 0;
+      for (int i = 0; i < 10; i++) passed += !s.check(1000, &a, 1, (uint8_t)i, 3, 22, false, level);
+      EXPECT_EQ(passed, (budget >> level) ? (budget >> level) : 1) << budget << " at level " << (int)level;
+      EXPECT_FALSE(s.check(1000 + 3600, &a, 1, 0x50, 3, 22, false, level));   // and it fills up again
+    }
+  }
+}
+
 TEST(RequestScorer, BudgetTableEvictsOldestSender) {
   RequestScorer s;
   s.setMode(REQ_MODE_SHADOW);

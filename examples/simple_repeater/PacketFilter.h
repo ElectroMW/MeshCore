@@ -48,6 +48,7 @@
 // times: at one save a day, with the flow baselines, that page would reach its
 // rated 10,000 erases in under five years.
 #define SPAM_NAMES_FIRST_S     3600
+#define SPAM_NAMES_AGAIN_S     1800   // switched on again: learn for this long before a save that is due
 #define SPAM_NAMES_SAVE_S      (48UL * 3600UL)
 #define SPAM_NAMES_RETRY_MAX_S (24UL * 3600UL)
 #define SPAM_LINES_FILE        "/spam_lines"   // convicted-line memory (days), saved with the names
@@ -205,10 +206,9 @@ struct FilterRule {
   // node list as an appended field and has no place for rssi.
   uint8_t  peer_n;           // src=/dst=/peer= entries used; non-zero exactly when ext has a FILTER_EXT_PEER bit
   uint8_t  peer[FILTER_PEER_MAX][5];   // per entry: byte count 1..4, then the leading ID bytes
-  Interval rssi;             // CARRIED ONLY: a rule saved by an older build may hold an rssi
-                             // condition (fork-store fields 30-32). This build keeps it,
-                             // never applies it (the rule never matches), refuses to
-                             // create one, and writes it back unchanged.
+  Interval rssi;             // received signal in dBm (fork-store fields 30-32). Works once
+                             // setRssiSource() is called. Without it the rule is kept and
+                             // written back but never matches, and none can be created.
 };
 
 // The v7 record layout is frozen: the persisted payload (struct bytes 0..187)
@@ -303,15 +303,20 @@ protected:
   ~FilterRuleOverlay() = default;
 };
 
+// The signal strength a packet was received at, in dBm. False if it isn't known.
+typedef bool (*FilterRssiFn)(const mesh::Packet* packet, int16_t& dbm);
+
 class FilterRules {
   FilterRule rules[FILTER_MAX_RULES];
   int num_rules;
   FilterRuleOverlay* rule_overlay = nullptr;
+  FilterRssiFn rssi_source = nullptr;   // without one, rssi= rules are kept but match nothing
   FilterChannel channels[FILTER_MAX_CHANNELS];
   int num_channels;
   AdvertRateLimiter limiter;   // per-node advert repeat window
   uint8_t dead_pair_carried;   // fork-store field 5 (dead-pair switch): no effect here, kept
-                               // through load and save so a move back to an older build keeps it
+                               // through load and save. Dead-pair backoff, if the build has
+                               // it, uses it through deadPairEnabled().
   SpamScorer spam;             // behaviour-based flood scorer; runs with the effective mode and threshold
   uint8_t own_spam_mode;       // the owner's settings, or the defaults when not chosen
   uint8_t own_spam_threshold;
@@ -326,6 +331,8 @@ class FilterRules {
   bool admin_pkt = false;      // this packet must get through: not scored, not held by either tier
   uint32_t spam_names_saved_s = 0;   // uptime of the last name-memory save attempt
   uint32_t spam_names_wait_s = SPAM_NAMES_FIRST_S;   // ...and how long after it the next one is due
+  bool spam_names_timed = false;     // those two are set: switching the scorer off and on doesn't start them again
+  uint32_t spam_on_s = 0;            // uptime when the scorer was last switched on
   uint32_t spam_names_mark = 0;      // messages scored at the last good save: nothing new, nothing to write
   bool spam_names_failed = false;    // the last attempt failed: the wait doubles
   // Recent flagged group texts and held replies, for `filter spam last` (RAM-only;
@@ -414,6 +421,7 @@ public:
   // Rules kept from an older build with an rssi condition this build cannot check.
   int unsupportedRuleCount() const {
     int n = 0;
+    if (canMatchRssi()) return 0;
     for (int i = 0; i < num_rules; i++) if (rules[i].rssi.flags != 0) n++;
     return n;
   }
@@ -433,6 +441,21 @@ public:
   bool nocChannelHashEnabled() const { return noc_channel_hash_enabled; }
   void setNocChannelHashEnabled(bool on) { noc_channel_hash_enabled = on; }
   void setRuleOverlay(FilterRuleOverlay& overlay) { rule_overlay = &overlay; }
+
+  // For a feature that knows each packet's signal strength: rssi= rules then work.
+  void setRssiSource(FilterRssiFn source) { rssi_source = source; }
+  bool canMatchRssi() const { return rssi_source != nullptr; }
+  bool needsRssi() const;   // an enabled rule has an rssi= condition
+
+  // For dead-pair backoff: its switch is saved with the filter's settings, and
+  // the airtime of the packets it stops counts as saved by the filter.
+  bool deadPairEnabled() const { return dead_pair_carried != 0; }
+  void setDeadPairEnabled(bool on) {
+    if (deadPairEnabled() == on) return;
+    dead_pair_carried = on ? 1 : 0;
+    markDirty();
+  }
+  void addAirSaved(uint32_t est_air_ms) { billSaved(est_air_ms); }
   void clearAuthenticatedForwardingSource() {
     verified_forwarding_packet = nullptr;
     verified_advert_packet = nullptr;
@@ -474,7 +497,8 @@ public:
   // arrived in (NULL = direct-routed or unknown transport code).
   // `est_air_ms` is the estimated time-on-air of retransmitting the packet
   // (ms), billed to airtime telemetry on DROP decisions (0 = unknown: nothing
-  // billed). A rule that carries an rssi condition never matches. Returns FILTER_ACT_*.
+  // billed). A rule with an rssi condition matches only if setRssiSource() was
+  // called and it knows this packet's. Returns FILTER_ACT_*.
   uint8_t checkPacket(const mesh::Packet* pkt, uint32_t now_millis, const RegionEntry* region,
                       uint32_t est_air_ms = 0);
 

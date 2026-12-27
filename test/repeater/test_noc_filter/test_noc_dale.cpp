@@ -23,6 +23,8 @@ struct Busy : private WithDale, public NocRig {
   uint32_t revision;
 
   Busy() {
+    static uint32_t started = 0;
+    mesh.clock.now += 3 * Day * ++started;   // what has had its turn is remembered: no two tests use the same parts
     revision = mesh.clock.now;
     g_mock_millis += 40 * RELAY_PROTECT_REFILL_MS;   // the allowance is full again
     relayProtection().loop(&fs);
@@ -81,6 +83,21 @@ struct Busy : private WithDale, public NocRig {
     EXPECT_FALSE(features.relayProtected(&packet) && r.sent) << "protection ends when it is sent";
     return r;
   }
+  // Hears a part, says whether its relay is protected, and sends it. It is always relayed.
+  bool isProtected(const Bytes& data) {
+    auto packet = nocPacket();
+    memcpy(packet.payload, data.data(), 60);
+    EXPECT_TRUE(receive(packet, data));
+    const bool is = features.relayProtected(&packet);
+    features.onSent(&packet, 80);
+    return is;
+  }
+  // Time passes with nothing on the air.
+  void wait(uint32_t seconds) {
+    g_mock_millis += seconds * 1000;
+    mesh.clock.now += seconds;
+    relayProtection().loop(&fs);
+  }
   Bytes next(const Bytes& target = AllDropAdverts) { return publisher.part(revision++, target); }
 };
 
@@ -118,6 +135,32 @@ TEST(RelayProtection, OnlyAGenuineFreshPartGetsIt) {
   EXPECT_NE(r.run("relay protection").find("over limit 0"), std::string::npos);
 }
 
+TEST(RelayProtection, AsManyWaitTogetherAsTheAllowanceLetsIn) {
+  Busy r;
+  std::vector<mesh::Packet> waiting(RELAY_PROTECT_BURST);
+  for (auto& p : waiting) {
+    const Bytes part = r.next(ForAnotherNode);
+    p = nocPacket();
+    memcpy(p.payload, part.data(), 60);
+    ASSERT_TRUE(r.receive(p, part));
+  }
+  EXPECT_NE(r.run("relay protection").find("left 0 | fleet"), std::string::npos) << r.run("relay protection");
+  for (auto& p : waiting) EXPECT_TRUE(r.features.relayProtected(&p)) << &p - &waiting[0];
+}
+
+TEST(RelayProtection, OneThatWaitsLongIsNotPushedOutByOnesAlreadySent) {
+  Busy r;
+  auto slow = nocPacket();
+  Bytes part = r.next(ForAnotherNode);
+  memcpy(slow.payload, part.data(), 60);
+  ASSERT_TRUE(r.receive(slow, part));
+  for (int i = 0; i < 40; i++) {
+    r.pass(RELAY_PROTECT_REFILL_MS / 1000);
+    ASSERT_TRUE(r.relay(r.next(ForAnotherNode)).sent);
+  }
+  EXPECT_TRUE(r.features.relayProtected(&slow));
+}
+
 TEST(RelayProtection, SendingAPartAgainInAnotherWrappingGetsNothing) {
   Busy r;
   r.fillTheAir();
@@ -146,13 +189,10 @@ TEST(RelayProtection, ThereIsALimitAndPastItAPartIsOrdinaryTraffic) {
   EXPECT_TRUE(r.relay(r.next(ForAnotherNode)).sent);
 
   // An hour later: never more than the burst at once.
-  g_mock_millis += 3600000;
+  r.wait(3600);
   sent = 0;
-  for (int i = 0; i < 60; i++) {
-    auto p = nocPacket();
-    const uint8_t n = i;
-    sent += protectRelay(&p, RELAY_NOC, &n, 1);
-  }
+  r.revision += 3600;
+  for (int i = 0; i < 60; i++) sent += r.isProtected(r.next(ForAnotherNode));
   EXPECT_EQ(sent, RELAY_PROTECT_BURST);
 }
 
@@ -169,14 +209,93 @@ TEST(RelayProtection, FleetHasAnAllowanceOfItsOwn) {
 TEST(RelayProtection, AReusedPacketObjectIsNotProtected) {
   Busy r;
   auto p = nocPacket();
-  const uint8_t id[] = { 'x', 1 };
-  ASSERT_TRUE(protectRelay(&p, RELAY_NOC, id, 2));
+  ASSERT_TRUE(r.receive(p, r.next(ForAnotherNode)));
+  ASSERT_TRUE(r.features.relayProtected(&p));
   p.payload[5] ^= 1;                      // the pool handed the object to another packet
   EXPECT_FALSE(r.features.relayProtected(&p));
   p.payload[5] ^= 1;
   EXPECT_TRUE(r.features.relayProtected(&p));
   r.features.beforeReceive(&p);
   EXPECT_FALSE(r.features.relayProtected(&p));
+}
+
+// Someone replays more old parts than the allowance has room for. None has been heard
+// here before, as after a restart.
+TEST(RelayProtection, OldPartsCannotUseUpTheAllowance) {
+  struct { const char* name; bool clock, gate; uint32_t age; } cases[] = {
+    { "clock not set", false, true, 20 * NocRig::Day },
+    { "clock set", true, true, 3000 },
+    { "clock check off", true, false, 20 * NocRig::Day },
+  };
+  for (auto& c : cases) {
+    SCOPED_TRACE(c.name);
+    Busy r;
+    if (!c.clock) r.mesh.clock.now = 1000;
+    if (!c.gate) r.run("noc clockgate off");
+    for (const Bytes& target : { ForAnotherNode, AllDropAdverts }) {
+      EXPECT_TRUE(r.isProtected(r.next(target)));
+      for (int i = 0; i < 30; i++) EXPECT_FALSE(r.isProtected(r.publisher.part(r.revision - c.age + i, ForAnotherNode))) << i;
+      EXPECT_TRUE(r.isProtected(r.next(target)));
+    }
+  }
+}
+
+TEST(RelayProtection, APartThatComesLateIsStillProtected) {
+  Busy r;
+  EXPECT_TRUE(r.isProtected(r.publisher.part(r.revision, ForAnotherNode)));
+  EXPECT_TRUE(r.isProtected(r.publisher.part(r.revision - 600, ForAnotherNode)));
+  EXPECT_FALSE(r.isProtected(r.publisher.part(r.revision - 601, ForAnotherNode)));
+}
+
+// Each publisher has its own newest part, and `noc untrust` forgets it.
+TEST(RelayProtection, OnePublishersPartsDoNotAgeAnothers) {
+  Busy r;
+  NocSigner second(10);
+  r.run("noc trust " + second.hex());
+  EXPECT_TRUE(r.isProtected(second.part(r.revision, ForAnotherNode)));
+  EXPECT_TRUE(r.isProtected(r.publisher.part(r.revision - 3000, ForAnotherNode)));
+  EXPECT_FALSE(r.isProtected(second.part(r.revision - 3000, ForAnotherNode)));
+  r.run("noc untrust " + second.hex());
+  r.run("noc trust " + second.hex());
+  EXPECT_TRUE(r.isProtected(second.part(r.revision - 2999, ForAnotherNode)));
+}
+
+// The publisher's clock was once wrong, and it signed a part from next year.
+TEST(RelayProtection, APartFromTheFutureDoesNotTakeProtectionAwayForGood) {
+  const uint32_t year = 365 * NocRig::Day;
+  for (const Bytes& target : { ForAnotherNode, AllDropAdverts }) {
+    {
+      SCOPED_TRACE("the clock is right: it counts for nothing");
+      Busy r;
+      EXPECT_FALSE(r.isProtected(r.publisher.part(r.revision + year, target)));
+      EXPECT_TRUE(r.isProtected(r.next(target)));
+    }
+    {
+      SCOPED_TRACE("the clock is set after it came");
+      Busy r;
+      const uint32_t now = r.mesh.clock.now;
+      r.mesh.clock.now = 1000;
+      r.isProtected(r.publisher.part(r.revision + year, target));
+      EXPECT_FALSE(r.isProtected(r.next(target)));
+      r.mesh.clock.now = now;
+      EXPECT_TRUE(r.isProtected(r.next(target)));
+    }
+    for (bool gate : { true, false }) {
+      SCOPED_TRACE(gate ? "no clock" : "clock check off");
+      Busy r;
+      if (gate) r.mesh.clock.now = 1000;
+      else r.run("noc clockgate off");
+      const Bytes ahead = r.publisher.part(r.revision + year, target);
+      r.isProtected(ahead);
+      EXPECT_FALSE(r.isProtected(r.next(target)));
+      r.wait(3600);
+      EXPECT_FALSE(r.isProtected(ahead));   // a repeat doesn't make it last longer
+      EXPECT_FALSE(r.isProtected(r.next(target)));
+      r.wait(3600);
+      EXPECT_TRUE(r.isProtected(r.next(target)));
+      EXPECT_TRUE(r.isProtected(r.next(target)));
+    }
+  }
 }
 
 TEST(RelayProtection, TheOwnersOwnRuleStillStopsAPart) {

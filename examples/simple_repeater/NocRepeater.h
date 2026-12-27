@@ -45,6 +45,7 @@ class NocRepeater {
   mesh::noc::Result _lastResult = mesh::noc::Result::Invalid;
   uint32_t _lastRevision = 0;
   uint32_t _lastAtMillis = 0;
+  bool _current = false;
 
   static bool verify(const uint8_t*, const uint8_t*, const uint8_t*, size_t);
   static bool read(File& file, Config& config);
@@ -69,6 +70,8 @@ public:
                      bool spamFeedEnabled = false, NocFeedRules* filter = nullptr);
   int appendChannels(const uint8_t* hash, mesh::GroupChannel* channels, int limit, int count) const;
   uint32_t onGroupData(const mesh::GroupChannel& channel, const uint8_t* data, size_t len);
+  // Was the packet just given to onGroupData() an up-to-date part? See Receiver::lastWasCurrent().
+  bool lastWasCurrent() const { return _current; }
   bool clockGateEnabled() const { return _config.clockGate != 0; }
   bool channelHashEnabled() const { return _config.channelHash != 0; }
   bool addHandler(mesh::noc::Handler& handler) { return _receiver.addHandler(handler); }

@@ -3,7 +3,6 @@
 #include "RepeaterFeature.h"
 #include <Utils.h>
 
-#define RELAY_WAITING   8    // protected relays not sent yet
 #define RELAY_REMEMBER  32   // signed messages that have had their turn
 
 class RelayProtection : public RepeaterFeature {
@@ -16,8 +15,7 @@ class RelayProtection : public RepeaterFeature {
     uint32_t since = 0;            // when the next one started to build up
     uint32_t protected_n = 0, over_n = 0;
   };
-  Waiting _waiting[RELAY_WAITING];
-  uint8_t _next_waiting = 0;
+  Waiting _waiting[RELAY_WAITING];   // not sent yet, oldest first
   uint8_t _seen[RELAY_REMEMBER][8] = {};
   uint8_t _next_seen = 0, _seen_n = 0;
   Allowance _allowance[RELAY_SOURCES];
@@ -50,8 +48,10 @@ public:
     _next_seen = (_next_seen + 1) % RELAY_REMEMBER;
     if (_seen_n < RELAY_REMEMBER) _seen_n++;
     forget(packet);
-    Waiting& w = _waiting[_next_waiting];
-    _next_waiting = (_next_waiting + 1) % RELAY_WAITING;
+    size_t gone = 0;                   // a free place, or the one that has waited longest
+    while (gone < RELAY_WAITING && _waiting[gone].packet) gone++;
+    for (gone %= RELAY_WAITING; gone + 1 < RELAY_WAITING; gone++) _waiting[gone] = _waiting[gone + 1];
+    Waiting& w = _waiting[RELAY_WAITING - 1];
     w.packet = packet;
     packet->calculatePacketHash(w.hash);
     return true;

@@ -545,3 +545,49 @@ TEST(FilteringSlice, HooksTheNocAttachesToAreAvailable) {
   EXPECT_EQ(f.checkPacket(&txt, 1000, nullptr), FILTER_ACT_DROP);   // an overlay rule decides
   EXPECT_EQ(overlay.drops, 1);                                      // and is told
 }
+
+// ------------------------------- what dead-pair backoff and rssi= attach to
+
+static bool g_rssi_known;
+static int16_t g_rssi;
+static bool fakeRssi(const mesh::Packet*, int16_t& dbm) { dbm = g_rssi; return g_rssi_known; }
+
+TEST(FilteringSlice, RssiRulesWorkOnceASourceIsAttached) {
+  NativeFS fs;
+  fs.files[CFG] = [] { NativeFS fs0; return fileWithRssiRules(fs0, { "action=drop type=txt" }); }();
+  Node n(fs);
+  FilterRules& f = n.filter;
+  f.setRssiSource(fakeRssi);
+  EXPECT_EQ(run(f, "get 0").find("unsupported"), std::string::npos);
+  EXPECT_NE(run(f, "get 0").find(" rssi=[*,-70]"), std::string::npos);
+  EXPECT_EQ(run(f, "").find("unsupported"), std::string::npos);
+  EXPECT_TRUE(f.needsRssi());
+
+  auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  g_rssi_known = true;  g_rssi = -71;
+  EXPECT_EQ(f.checkPacket(&pkt, 1000, nullptr), FILTER_ACT_DROP);
+  g_rssi = -69;
+  EXPECT_EQ(f.checkPacket(&pkt, 1001, nullptr), FILTER_ACT_ALLOW);
+  g_rssi_known = false; g_rssi = -71;   // not known: no match
+  EXPECT_EQ(f.checkPacket(&pkt, 1002, nullptr), FILTER_ACT_ALLOW);
+
+  EXPECT_EQ(run(f, "add rssi=(-80,0)").substr(0, 2), "OK");
+  EXPECT_EQ(run(f, "add rssi=junk"), "Err - value");
+  EXPECT_EQ(run(f, "add rssi=50000"), "Err - value");
+  run(f, "off");
+  EXPECT_FALSE(f.needsRssi());
+}
+
+TEST(FilteringSlice, DeadPairSwitchCanBeSetAndIsSaved) {
+  NativeFS fs;
+  Node n(fs);
+  EXPECT_FALSE(n.filter.deadPairEnabled());
+  n.filter.setDeadPairEnabled(true);
+  n.save();
+  EXPECT_EQ(field5Of(fs.files[CFG]), 1);
+  Node m(fs);
+  EXPECT_TRUE(m.filter.deadPairEnabled());
+  EXPECT_FALSE(m.filter.forkDirty());
+  m.filter.setDeadPairEnabled(true);   // no change, no save
+  EXPECT_FALSE(m.filter.forkDirty());
+}
