@@ -33,6 +33,7 @@ struct Chip {
   bool fail_reads = false;
   long reads = 0;
   long bad_read = -1;     // this one goes wrong, counted from 1
+  long bad_len = 1;       // and this many in a row, all wrong in the same way
   bool bad_fails = false; // it fails. If not, one byte of it is wrong
   uint32_t bad_at = 0;
   uint8_t bad_mask = 1;   // the bits that are wrong in it
@@ -52,9 +53,10 @@ struct Chip {
   bool read(uint32_t addr, void* dest, uint32_t len) {
     reads++;
     if (dead || fail_reads || (size_t)addr + len > mem.size()) return false;
-    if (reads == bad_read && bad_fails) return false;
+    const bool bad = bad_read > 0 && reads >= bad_read && reads < bad_read + bad_len;
+    if (bad && bad_fails) return false;
     memcpy(dest, &mem[addr], len);
-    if (reads == bad_read) ((uint8_t*)dest)[bad_at % len] ^= bad_mask;
+    if (bad) ((uint8_t*)dest)[bad_at % len] ^= bad_mask;
     return true;
   }
   bool write(uint32_t addr, const void* src, uint32_t len) {   // can only clear bits

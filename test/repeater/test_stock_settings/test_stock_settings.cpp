@@ -107,7 +107,7 @@ static Files randomSettings(Rng& r) {
 // With `cuts`, some of the restarts are power cuts in the middle of a save.
 // `ever`, if given, gets every version of every file.
 typedef std::multimap<std::string, Bytes> History;
-static void live(Chip& chip, uint32_t base, uint32_t size, Rng& r, Files& now, int saves, bool cuts = false, bool log = false, History* ever = nullptr) {
+static void live(Chip& chip, uint32_t base, uint32_t size, Rng& r, Files& now, int saves, bool cuts = false, bool log = false, History* ever = nullptr, int cut_one_in = 10) {
   std::unique_ptr<Spiffs> fs(new Spiffs(chip, base, size));
   ASSERT_TRUE(fs->begin());
   for (auto& kv : now) ASSERT_TRUE(fs->put(kv.first, kv.second));
@@ -118,7 +118,7 @@ static void live(Chip& chip, uint32_t base, uint32_t size, Rng& r, Files& now, i
     if (log && r() % 3 == 0) fs->put("/packet_log", noise(r, r() % 60000));   // may not fit
     next = randomSettings(r);
     const char* name = KEPT[r() % 12 ? 1 + r() % 4 : 0];
-    if (cuts && r() % 10 == 0) {
+    if (cuts && r() % cut_one_in == 0) {
       chip.ops = 0;
       chip.cut_at = r() % 60;
       chip.tear = (Tear)(r() % 3);
@@ -175,11 +175,11 @@ protected:
     return std::any_of(range.first, range.second, [&](const History::value_type& kv) { return kv.second == b; });
   }
 
-  Chip stockBoard(int saves, bool cuts = false, bool log = false) {
+  Chip stockBoard(int saves, bool cuts = false, bool log = false, int cut_one_in = 10) {
     Chip c(chipSize(l));
     stock = randomSettings(r);
     ever.clear();
-    live(c, STOCK_FS_ADDR, STOCK_FS_SIZE, r, stock, saves, cuts, log, &ever);
+    live(c, STOCK_FS_ADDR, STOCK_FS_SIZE, r, stock, saves, cuts, log, &ever, cut_one_in);
     flashOurs(c, r);
     c.powerOn();
     return c;
@@ -238,15 +238,18 @@ TEST_P(Move, KeepsEveryFileAfterManyDifferentLives) {
 }
 
 // Stock may have lost power while saving, often. What stock itself would still
-// have read is what must arrive. A doubtful board starts as a new node, which
-// is safe, but it should be rare.
+// have read is what must arrive. A doubtful board may wait for a later start,
+// but it never starts as a new node.
 TEST_P(Move, StockBoardThatLostPowerWhileSaving) {
   int moved = 0, doubtful = 0, runs = 150 * LONG;
   for (int seed = 0; seed < runs; seed++) {
     r.seed(seed);
     Chip c = stockBoard(100 + r() % 400, true);
     if (start(c, l, r, got) != STOCK_MOVED) {
-      doubtful += wasSaved(ID, stock[ID]);   // stock could still read its identity
+      if (wasSaved(ID, stock[ID])) {   // stock could still read its identity
+        doubtful++;
+        EXPECT_TRUE(got[ID] == stock[ID]) << seed << ": a new node";
+      }
       continue;
     }
     moved++;
@@ -257,9 +260,67 @@ TEST_P(Move, StockBoardThatLostPowerWhileSaving) {
       EXPECT_TRUE(got[n].empty() ? !wasSaved(n, stock[n]) : wasSaved(n, got[n])) << seed << n;
     }
   }
-  printf("moved %d of %d, and %d more had a good identity\n", moved, runs, doubtful);
-  EXPECT_LE(doubtful, runs / 50);
+  printf("moved %d of %d, and %d more had a good identity and kept it\n", moved, runs, doubtful);
   EXPECT_GE(moved, runs * 95 / 100);
+}
+
+// The same for boards that were used a lot: thousands of saves, and a few that
+// were cut short a long time ago, which can leave a page that stock never
+// cleaned up. Stock still reads its identity, so it must arrive, or wait for a
+// later start. A new node is never right. (This was 2% of boards once.)
+TEST_P(Move, WellUsedStockBoardThatLostPowerWhileSavingIsNeverANewNode) {
+  struct Life { int saves; bool log; };
+  const Life lives[] = { { 5000, false }, { 1000, true } };
+  int boards = 0, moved = 0, waiting = 0, new_nodes = 0, still_waiting = 0;
+  for (const Life& life : lives) {
+    const int before_new = new_nodes;
+    for (int seed = 0; seed < 30 * LONG; seed++) {
+      r.seed(1000 + seed);
+      const int cuts = 3 + r() % 8;   // 3 to 10
+      Chip c = stockBoard(life.saves, true, life.log, life.saves / cuts);
+      const bool readable = wasSaved(ID, stock[ID]);
+      const std::string who = std::to_string(life.saves) + " saves, seed " + std::to_string(seed);
+      boards++;
+      const StockResult res = start(c, l, r, got);
+      moved += res == STOCK_MOVED;
+      waiting += res == STOCK_POSTPONED;
+      if (!readable) continue;
+      if (got[ID] != stock[ID]) { new_nodes++; ADD_FAILURE() << who << ": a new node, result " << (int)res; continue; }
+      StockResult last = res;
+      for (int i = 0; i < 3; i++) {
+        last = start(c, l, r, got);
+        if (got[ID] != stock[ID]) { new_nodes++; ADD_FAILURE() << who << ": a new node at later start " << i; break; }
+      }
+      still_waiting += last == STOCK_POSTPONED;   // such a board runs on stock's identity, from memory
+    }
+    printf("%d saves%s: %d new nodes\n", life.saves, life.log ? " with a log" : "", new_nodes - before_new);
+  }
+  printf("%d well used boards: %d moved at once, %d waited, %d still waiting after three more starts, %d new nodes\n", boards, moved, waiting, still_waiting, new_nodes);
+  EXPECT_EQ(new_nodes, 0);
+}
+
+// What waiting must never touch: boards that never had stock's settings, or
+// that have left them. None of these is kept waiting, and none is changed.
+TEST_P(Move, BoardsWithNothingOfStocksAreNeverKeptWaiting) {
+  for (int how = 0; how < 5; how++) {
+    for (int seed = 0; seed < 5; seed++) {
+      r.seed(seed);
+      Chip c(chipSize(l));
+      Files mine;
+      if (how == 0) flashOurs(c, r);   // new
+      if (how == 1) { flashOurs(c, r); c.powerOn(); }   // erased: all 0xFF past the firmware
+      if (how == 2) { const Bytes junk = noise(r, c.mem.size()); std::copy(junk.begin(), junk.end(), c.mem.begin()); }   // junk
+      if (how == 3) { flashOurs(c, r); start(c, l, r, mine, false); live(c, l.new_addr, l.new_size, r, mine, 40); }   // already on our layout
+      if (how == 4) { c = stockBoard(60); ASSERT_EQ(start(c, l, r, got), STOCK_MOVED); }   // already moved
+      const Bytes before = oursArea(c, l);
+      for (int i = 0; i < 3; i++) {
+        const StockResult res = startOnce(c, l, r, mine);
+        ASSERT_TRUE(res == STOCK_NONE || res == STOCK_LEFT_ALONE || res == STOCK_FINISHED) << how << " " << seed << " " << i << " result " << (int)res;
+      }
+      if (how == 0 || how == 1) EXPECT_EQ(mine.count(ID), 1u);   // an ordinary new node
+      if (how == 3 || how == 4) EXPECT_TRUE(oursArea(c, l) == before || mine.count(ID)) << how;
+    }
+  }
 }
 
 TEST_P(Move, LeavesNoCopyOfTheKeyInTheSpareSlot) {
@@ -594,6 +655,70 @@ TEST_P(Move, NoSingleReadingLosesTheIdentity) {
     }
     f.print(shared ? "shared" : "apart");
   }
+}
+
+// The start that checks a move can read our area wrong twice in a row, in the
+// same way: nothing in the code can tell that from a good reading. It already
+// knew the identity was there, so it must not format. After a power cut in an
+// earlier checking start, and with every pair of readings in turn.
+TEST_P(Move, TwoSameWrongReadingsInTheCheckingStartDoNotFormatOurArea) {
+  Chip c = stockBoard(120);
+  ASSERT_EQ(tryMove(c, l), STOCK_MOVED);
+  const Bytes& id = stock[ID];
+  long pairs = 0, by_spiffs = 0;
+  std::vector<long> cuts = { -1, 16, 30, 44 };
+  if (EVERY_READING) {
+    cuts.clear();
+    for (long cut = -1; cut < 200; cut++) cuts.push_back(cut);
+  }
+  for (long cut : cuts) {
+    const Chip::Saved before = c.save();
+    if (cut >= 0) {
+      c.powerOn();
+      c.cut_at = cut;
+      tryMove(c, l);
+    }
+    c.powerOn();
+    // Once only our area has the identity, a start is like any other board's:
+    // SPIFFS's own mount can take it after two wrong readings, as it can everywhere.
+    const char* const at = whereIs(c, l, id);
+    const bool only_ours = std::string(at ? at : "") == "ours";
+    long total;
+    {
+      const Chip::Saved now = c.save();
+      tryMove(c, l);   // only the readings of the move: after it SPIFFS has its own
+      total = c.reads;
+      c.restore(now);
+    }
+    for (long k = 1; k < total; k += EVERY_READING || k < 330 ? 1 : 1 + r() % 12) {
+      const Chip::Saved now = c.save();
+      c.powerOn();
+      c.bad_read = k;
+      c.bad_len = 2;
+      c.bad_at = r();
+      c.bad_mask = 1 + r() % 255;
+      const StockResult res = startOnce(c, l, r, got);
+      c.bad_read = -1;
+      pairs++;
+      if (only_ours && got[ID] != id) {
+        by_spiffs++;
+        c.restore(now);
+        continue;
+      }
+      const std::string where = "cut at " + std::to_string(cut) + ", readings " + std::to_string(k) + " and the next, result " + std::to_string((int)res);
+      ASSERT_TRUE(got[ID] == id) << where;
+      ASSERT_NE(whereIs(c, l, id), nullptr) << where;
+      for (int i = 0; i < 3; i++) {
+        c.powerOn();
+        startOnce(c, l, r, got);
+        ASSERT_TRUE(got[ID] == id) << where << ", start " << i;
+      }
+      c.restore(now);
+    }
+    c.restore(before);
+    c.powerOn();
+  }
+  printf("%ld pairs of equal wrong readings, %ld of them took the identity in SPIFFS's own mount of a board with no old copy left\n", pairs, by_spiffs);
 }
 
 // The same for boards that are already on our layout, with and without stock's

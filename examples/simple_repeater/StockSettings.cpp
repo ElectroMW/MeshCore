@@ -611,7 +611,13 @@ class Mover {
     if (tagged && hasIdentity(_ours)) return LEAVE_ALONE;
     if (damaged) return WAIT;
     if (!from_stock) return NOTHING_TO_DO;
-    if (!newAreaIsUntouched() || !stockMarksWhole()) return tagged || _l.overlaps() ? LEAVE_ALONE : NOTHING_TO_DO;
+    if (!newAreaIsUntouched() || !stockMarksWhole()) {
+      // A page that an old, cut-short save left in the shared area looks like
+      // use of ours. Stock's identity is still readable, so it must not be lost
+      // to a new one.
+      if (_l.overlaps() && !hasIdentity(_ours) && hasIdentity(_stock)) return WAIT;
+      return tagged || _l.overlaps() ? LEAVE_ALONE : NOTHING_TO_DO;
+    }
     if (hasIdentity(_stock)) return FROM_STOCK;
     if (stockIdentityIsDamaged()) return WAIT;
     return _l.overlaps() ? NEW_NODE : NOTHING_TO_DO;

@@ -110,6 +110,7 @@ These are checked in order, and the first that fits decides.
 | A copy that's damaged, and no good one | It has our tag, and a mark that our area may have been changed, but its checksum is wrong | Nothing is written. Runs as in "If the move can't be finished" |
 | Blank, erased, or no stock data left | No copy, and neither of stock's first two blocks has a SPIFFS mark. Read twice | Nothing. It starts as any new board does |
 | Already in use on our layout, with stock's leftovers | See below | Our area isn't touched |
+| 4 MB, a doubtful page in the shared area, stock's identity readable, ours has none | Stock's marks or the shared area don't look untouched, but stock still has a whole key pair | Nothing is written. Runs as in "If the move can't be finished" |
 | Stock's identity is damaged | Stock's area has an identity file, but not a whole key pair in it | Nothing is written. Runs as in "If the move can't be finished" |
 | Stock never had an identity | Stock's file system is whole, and has no identity file or an empty one | Starts as a new node |
 | Just came from stock | None of the above | Settings are copied |
@@ -163,8 +164,12 @@ Copying needs no new layout and is the same code as for 4 MB boards.
   `erase` and then flashed this build over USB without a restart in between.
   Stock's old settings come back.
 - If a power cut left stock with two versions of a file, the one SPIFFS itself
-  would read is copied. If it left a doubtful page in our area, the repeater
-  starts as a new node.
+  would read is copied. If it left a doubtful page in our area (4 MB boards
+  only, where stock's area and ours overlap), and stock's identity can still be
+  read, the move waits and the repeater runs on stock's identity, as in "If the
+  move can't be finished". It never starts as a new node. Such a board keeps
+  waiting at every start, because nothing is written to it until the owner
+  decides: a doubtful page is not something the code can clear safely.
 - After stock is used again in the middle of a move, stock's new identity wins,
   even if stock made it by itself because the old one was gone. The old one stays
   in the second app slot, unused, until a Wi-Fi update. The same goes for a stock
