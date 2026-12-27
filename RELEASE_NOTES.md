@@ -150,6 +150,10 @@ To write your own rules, start with [FILTER.md](./FILTER.md#quick-start).
 - **Tested on hardware: Heltec V4 and RAK4631 only.** The other boards build, but we haven't run them.
 - **Xiao C3 and Tenstar C3:** these builds haven't been run on a real board. Try one within easy reach
   first, not one on a mast.
+- **Transmit power has a limit on two boards,** to protect the amplifier: Station G2 at 19 dBm, and Meshnology W12 at
+  13 dBm, which is standard MeshCore's limit for it. A higher saved power becomes the limit. These are the radio chip's
+  settings, and the amplifier adds to them. Rules on power differ by country, so check yours.
+- **An SX1276 radio saved at 18 or 19 dBm sends at 17,** because the chip can't do 18 or 19.
 - **Many boards forget the time.** nRF52 and RP2040 boards with no clock chip or GPS lose it at every
   restart, including the one after an update. ESP32 boards lose it in a power cut. NOC rules do nothing until
   the clock is set again.
