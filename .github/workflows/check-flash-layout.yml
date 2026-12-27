@@ -1,6 +1,6 @@
 name: Check flash layout
 
-# Every target must have stock's flash layout.
+# Only the listed repeaters may use a flash layout different from stock's.
 # Plain Python, no network beyond the checkout.
 on:
   push:
@@ -13,3 +13,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 .github/scripts/check_flash_layout.py
+      - run: python3 .github/scripts/check_keep_settings_flag.py

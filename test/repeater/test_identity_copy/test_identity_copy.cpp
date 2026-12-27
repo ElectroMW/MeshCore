@@ -124,8 +124,8 @@ struct Node {
   bool has(const Bytes& what) const { return std::search(chip.mem.begin(), chip.mem.end(), what.begin(), what.end()) != chip.mem.end(); }
 };
 
-// Stock MeshCore's settings areas. Every board here has the same one as with stock.
-static const uint32_t SMALL = 0x20000;    // min_spiffs.csv: the T-Beam, the Heltec CT62 and others
+// The settings areas.
+static const uint32_t SMALL = 0x20000;    // min_spiffs.csv: 22 of our repeaters, and some stock boards
 static const uint32_t STOCK = 0x160000;   // default.csv: many boards
 
 // `use()` for these gives an area that's about half, three quarters and nearly full.
@@ -558,7 +558,52 @@ TEST(Rules, AUsbFlashWithoutAnEraseKeepsIt) {
   }
 }
 
-// Other identities, and other file systems, use the plain code.
+// A 4 MB board that had our build, then stock with a key of its own, and then
+// our build by USB: the move brings stock's key, and nothing of the old one.
+TEST(Rules, TheMoveFromStockLeavesNoStaleCopy) {
+  struct RealKeys : Board {
+    using Board::Board;
+    bool identityOk(const uint8_t id[96]) override {
+      uint8_t pub[32];
+      ed25519_derive_pub(pub, id + 32);
+      return memcmp(pub, id, 32) == 0;
+    }
+  };
+  const StockLayout layout = { 0x1F0000, 0x3D0000, 0x20000 };
+  for (bool in_nvs : { false, true }) {
+    Node b(0x400000, in_nvs);
+    auto area = [&](uint32_t base, uint32_t size) { b.off(); SPIFFS.base = base; SPIFFS.size = size; };
+    area(layout.new_addr, layout.new_size);
+    const Key old = b.start();
+    b.live(20);
+    const Nvs kept = [&] {   // as on a full file system
+      Bytes c = read(COPY);
+      c[100] = 1;
+      Nvs n;
+      n.key = c;
+      return n;
+    }();
+    if (in_nvs) g_nvs = kept;
+    area(STOCK_FS_ADDR, STOCK_FS_SIZE);
+    SPIFFS.begin(true);
+    SPIFFS.format();
+    const Key k = b.stock();
+    b.live(200);
+    b.off();
+    b.on();
+    { RealKeys board(b.chip, layout); ASSERT_EQ(moveStockSettings(board, layout), STOCK_MOVED); }
+    { RealKeys board(b.chip, layout); ASSERT_EQ(moveStockSettings(board, layout), STOCK_FINISHED); }
+    area(layout.new_addr, layout.new_size);
+    EXPECT_TRUE(b.start() == k);
+    EXPECT_TRUE(read(MAIN) == k);
+    EXPECT_TRUE(std::equal(k.begin() + 32, k.end(), read(COPY).begin()));
+    EXPECT_TRUE(g_nvs.key.empty());
+    EXPECT_FALSE(b.has(Bytes(old.begin() + 32, old.end())));
+    EXPECT_EQ(opsInStart(b, k), 0);
+  }
+}
+
+// Other identities, and a repeater that runs from memory, use the plain code.
 TEST(Rules, OnlyTheMainIdentityHasACopy) {
   Node b(SMALL, 1);
   b.start();
