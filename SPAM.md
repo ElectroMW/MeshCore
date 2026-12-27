@@ -30,7 +30,7 @@ readable at the repeater and pass through untouched.
 
 ## Quick start
 
-Turn it on in two steps, `shadow` first and `drop` second:
+Turn it on in two steps. On the first day, use `shadow`:
 
 ```text
 filter on
@@ -211,6 +211,6 @@ gtest filter `SpamBench.*` to print the metrics table for comparing changes.
 Update the constants at the top of
 `spam_bench.cpp` only when a deliberate scoring change moves the baseline.
 The threshold and weight choices were also tuned against synthetic attacks and
-replays of two real RemoteTerm captures (zero flags on both meshes after
+replays of recordings from two real meshes (zero flags on both meshes after
 warm-up). On-air validation in `shadow` followed by `drop` is still the right
 rollout path for a new mesh.

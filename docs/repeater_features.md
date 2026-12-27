@@ -6,8 +6,8 @@ a feature plugs in without disturbing the others.
 
 The shared code has no features of its own. A build with none behaves like
 stock MeshCore, with the same commands, relaying and defaults. The one
-difference is the bigger flash layout on some ESP32 boards: see
-[PARTITIONS.md](../PARTITIONS.md).
+difference is the bigger storage layout on some ESP32 repeaters, which matters
+when you move one from stock over USB: see [PARTITIONS.md](../PARTITIONS.md).
 
 Most of this code is by Jason Huebert, from
 [his MeshCore fork](https://github.com/jhuebert/MeshCore).
@@ -157,13 +157,3 @@ packets than its owner meant. Keep the rule, but don't apply it.
 
 A build whose settings mean something different must keep its own file. It sets
 the name in one place, `FORK_CFG_FILE`. Neither build then opens the other's.
-
-### Moving to and from noc-schema-01-v1.0.0
-
-That release has seven groups. It accepts a file with any of them missing, and
-gives those features their defaults.
-
-- **Upgrading:** the file loads as it is. Nothing is written until a setting
-  changes, and then the groups of removed features are kept.
-- **Going back:** the older build finds all its groups, including those of
-  features that were removed in between, so they work again as they did before.

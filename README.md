@@ -2,13 +2,16 @@
 
 This is a feature fork of [MeshCore](https://github.com/meshcore-dev/MeshCore).
 This release, **NOC schema 01**, is stock MeshCore v1.19.0 plus jhuebert's packet filter,
-his mesh clock sync and the NOC receiver, and nothing more. Everything else (supported
-boards, clients, protocols, build system) is the same as upstream; see the
+his mesh clock sync and the NOC receiver, plus two upstream fixes, and nothing more. Everything else
+(clients, protocols, build system) is the same as upstream; see the
 [upstream README](https://github.com/meshcore-dev/MeshCore#readme) for the general
 project, hardware support, and getting-started guide.
 
-New since v1.0.0, and what was taken out, is in **[RELEASE_NOTES.md](./RELEASE_NOTES.md)**.
-Read it before you upgrade a repeater that already runs v1.0.0.
+**Installing it?** Follow the **[release notes](./RELEASE_NOTES.md)** from the top. They cover saving your
+repeater's identity, choosing the right file, installing it, and what to do afterwards.
+
+**Tested on hardware: Heltec V4 and RAK4631 only.** The Xiao C3 and Tenstar C3 builds haven't been run
+on a real board, so try one within easy reach first.
 
 ## What this build adds
 
@@ -61,37 +64,28 @@ Guide: **[MESHCLOCK.md](./MESHCLOCK.md)**.
 last start. It changes nothing. See
 [FILTER.md](./FILTER.md#checking-that-your-settings-are-saved).
 
-### Updating
-
-Updates use the standard methods and nothing else: Bluetooth on nRF52 boards, the
-Wi-Fi update page on ESP32 boards, or flashing over USB. There are no extra update
-paths in this build.
-
-## Boards and flash layout
-
-30 ESP32 repeater targets use a larger firmware slot than stock. **Moving one of them
-from stock MeshCore needs a full erase and a merged flash over USB**, and your identity
-key must be backed up first. Read **[PARTITIONS.md](./PARTITIONS.md)** before you do
-it. A repeater already running v1.0.0 has this layout and needs nothing special.
-
 ## Getting the firmware
 
-Prebuilt firmware for each release is on the
-[Releases page](https://github.com/ElectroMW/MeshCore/releases). Boards that
-standard MeshCore supports but this build can't run are listed under
-[Boards this build doesn't support](#boards-this-build-doesnt-support), and
-have no file in the release.
+Download it from the [Releases page](https://github.com/ElectroMW/MeshCore/releases). For a new board, use
+the [web flasher](https://meshcore-flasher.thebuzzard.uk), which works over USB.
+
+**Moving an ESP32 repeater from standard MeshCore? Update it over Wi-Fi.** On some boards, flashing over
+USB wipes the repeater's identity and settings. [PARTITIONS.md](./PARTITIONS.md) lists them. nRF52 boards,
+such as the RAK4631, update over Bluetooth. The steps are in the
+[release notes](./RELEASE_NOTES.md#how-to-install).
+
+Some boards that standard MeshCore supports have no file here. See
+[Boards this build doesn't support](#boards-this-build-doesnt-support).
+
 There are three releases, each built from its own branch:
 
 | Release | What it is | Branch | Tags |
 |---|---|---|---|
 | BBN Brew | Everything in this fork | `bbn-brew` | `bbn-brew-v*` |
 | NOC schema 01 | jhuebert's packet filtering and the NOC feed, nothing more | `repeater-filter-noc-schema-01` | `noc-schema-01-v*` |
-| NOC schema 02 | Schema 01 plus Dale's spam scoring | `repeater-filter-noc-schema-02` | `noc-schema-02-v*` |
+| NOC schema 02 | Schema 01 plus Dale's spam model | `repeater-filter-noc-schema-02` | `noc-schema-02-v*` |
 
-This README describes NOC schema 01. Flash as you would stock firmware, then follow
-[FILTER.md](./FILTER.md) to set your first rules over the CLI, and
-[docs/noc_receiver.md](./docs/noc_receiver.md) to enroll a NOC publisher.
+This README describes NOC schema 01.
 
 <!-- unsupported-boards:start -->
 ## Boards this build doesn't support
@@ -109,12 +103,6 @@ These boards use the STM32WL chip, which has 256 KB of program space. The repeat
 - **Seeed Wio-E5 mini** (`wio-e5-mini_repeater`): no repeater firmware (about 66 KB too big). Still in the release as companion radio firmware.
 - **ST NUCLEO-WL55JC dev board** (`nucleo_wl55jc_repeater`): no repeater firmware (about 56 KB too big). Still in the release as companion radio and room server firmware.
 - **Tiny Relay** (`Tiny_Relay_repeater`): no repeater firmware (about 59 KB too big). Still in the release as companion radio firmware.
-
-### Boards whose firmware slot is too small
-
-The ESP32 on this board is set up with a 1.875 MB slot for the firmware, to leave room for storage on its 4 MB flash. The repeater firmware in this build is bigger than that slot.
-
-- **LilyGo T-LoRa V2.1-1.6** (`LilyGo_TLora_V2_1_1_6_repeater`): no repeater firmware (about 10 KB too big). Still in the release as companion radio and room server firmware.
 
 This build only makes repeater, room server and companion radio (USB and Bluetooth) firmware. Other kinds of firmware that standard MeshCore offers for some boards, such as KISS modem, sensor, terminal chat and Wi-Fi, Ethernet or serial companions, aren't built here.
 

@@ -1,114 +1,165 @@
-# Release notes: NOC schema 01
+# Release notes: NOC schema 01, v1.1.0
 
-Older releases are on the [Releases page](https://github.com/ElectroMW/MeshCore/releases).
+This is standard MeshCore v1.19.0 with four additions for repeaters:
 
-## v1.1.0 (release candidate rc.1, firmware reports `schema-01-v1.1.0-rc.1`)
+- a **packet filter**, to choose what your repeater passes on
+- a **spam scorer**, to drop floods of junk messages
+- **clock sync** from the mesh, for repeaters with no clock of their own
+- a **NOC receiver**, to take filter rules from a network operations centre (NOC) you trust
 
-**Hardware results: not yet in.** This candidate has been built and tested on a computer.
-Results from real boards will be added here before the final release. Until then, treat
-every statement below about what a board does as expected, not proven.
+The filter starts switched on, but with no rules, so it drops nothing. Everything else waits until you
+set it up. The [README](./README.md) says more about each one. Room servers and companion radios get
+standard MeshCore, with the two fixes below.
 
-This release is stock MeshCore v1.19.0 (plus two upstream fixes, below), jhuebert's packet filter, his
-mesh clock sync, and the NOC receiver. Everything else the fork used to carry has been removed.
+It also has two fixes from the main MeshCore project that came after v1.19.0: one for radios with the
+SX1262 chip that stop receiving (PR 3824), and one for safer detection of sensors (PR 4067).
 
-### What is new
+## Before you start
 
-- **`settings` command.** It says whether your repeater's saved settings are safe: `> saved`,
-  `> saving soon`, or `> NOT SAVED: ...` with the number of failed tries. It also reports what
-  happened to the settings file at the last start (damaged, used the backup, and so on). It changes
-  nothing. A failed save is now tried again, a little later each time, and anything waiting is written
-  before a `reboot` or `poweroff` you send as an admin.
-- **A damaged settings file no longer wipes everything.** The repeater falls back to its backup copy, and
-  if that is damaged too it keeps every group of settings that is still whole.
-- **NOC receiver:**
-  - `noc caps` shows what the repeater understands and what happened to the last NOC update
-    (`last=`), and whether the clock is right (`clock=`).
-  - `noc rules` shows the NOC rules that are active.
-  - **A clock check.** The NOC feed is only applied while the repeater's clock is right, so that a
-    recorded old message can't be replayed. `noc clockgate off` turns the check off (not recommended).
-  - **Channel-tag rules** are on by default for a new repeater. If one arrives while you have them
-    turned off, only that rule is skipped, not the whole update.
-  - The NOC can now send the additive rules of schema version 02 (see [docs/noc_receiver.md](./docs/noc_receiver.md)).
-- **Spam scorer, documented.** Turn it on with `filter spam shadow`, wait for `filter spam` to say
-  `warmed up` (6 hours, or 128 different sender names), then `filter spam drop`. See [SPAM.md](./SPAM.md).
-- **Owner guides:** [FILTER.md](./FILTER.md), [SPAM.md](./SPAM.md) and [MESHCLOCK.md](./MESHCLOCK.md)
-  are updated for this build.
-- **Two upstream fixes:** the SX1262 AGC lock-up fix (upstream PR 3824) and the safer sensor
-  detection (upstream PR 4067).
-- With the NOC, use `clock mesh mode trusted` and pin your own nodes' keys. See [MESHCLOCK.md](./MESHCLOCK.md).
+**New board?** You have nothing to save. Go straight to [Over USB](#over-usb).
 
-### What is gone
+**Save your repeater's key and settings.** The key is your repeater's identity. Without it, a repeater
+that loses its settings comes back as a new one.
 
-Everything below was in v1.0.0 and is not in this build. The commands answer `Unknown command` (or
-`Err - usage` for a `filter` subcommand), as on stock firmware.
+1. Connect the repeater by USB. In Chrome or Edge, open [flasher.meshcore.io](https://flasher.meshcore.io),
+   choose **Console** and select your device.
+2. Run `get prv.key` and save the result somewhere private. **Anyone who has this key can pose as your
+   repeater**, so never share it or post a screenshot. This command works only over USB.
+3. Save the results of `get name`, `get radio`, `get tx`, `get lat`, `get lon`, `get guest.password`,
+   `get acl` and `region`.
+4. Make a note of your admin password. The repeater can't show it.
+5. Close the console.
 
-- Battery gate (`battery ...`).
-- The fork's power settings: `cpu.freq`, `radio.rxps`, `radio.fem.rxps` and the receive duty cycle.
-  Stock `powersaving` is unchanged. A solar repeater that relied on the fork's settings will use more
-  power.
-- Dead-pair backoff (`filter deadpair ...`).
-- The `rssi=` filter condition. `filter add rssi=...` is refused.
-- Fleet management (`fleet ...`), the chat bot (`bot ...`), ham mode (`ham ...`), the second radio
-  preset (`radio2 ...`) and the MQTT observer.
-- Extra update methods: LoRa OTA, BLE OTA, Wi-Fi OTA ops, online OTA (`ota ...`), the `*_repeater_ota`
-  builds and the serial seed installer. Updates use the standard ways only: Bluetooth on nRF52 boards,
-  the Wi-Fi update page on ESP32 boards, or USB.
-- `get cad` no longer adds `; channel busy: N` to its reply.
+Can't reach the USB port? The Wi-Fi and Bluetooth updates below keep the key and settings, but you
+won't have a copy if something goes wrong. In the app, send `get public.key` and save the reply, so that
+you can check the identity afterwards.
 
-### What happens to your saved settings
+**Find your file** on the [Releases page](https://github.com/ElectroMW/MeshCore/releases). Open this
+release, choose **Show all assets**, and search the page for your board. If the board comes with
+different radio chips, such as SX1262 and SX1276, pick the file for yours. A repeater with the wrong one
+won't start.
 
-Settings for removed features are **kept in the file but not used**. They are written back with every
-save, so they are not lost, and they come back if you return to v1.0.0.
+| Your board | File ending | Use it for |
+|---|---|---|
+| ESP32 | `--esp32-wifi-update.bin` | The Wi-Fi update page, and nothing else |
+| ESP32 | `--esp32.bin` | USB, and nothing else |
+| nRF52, such as the RAK4631 | `--nrf52.zip` | Bluetooth |
+| nRF52 | `--nrf52.uf2` | USB |
+| RP2040, such as the Pico W | `--rp2040.uf2` | USB. These boards have no wireless update |
 
-- The settings of the battery gate, fleet, bot, second radio and ham mode, and the MQTT observer, are kept
-  as they are.
-- The dead-pair on/off switch is kept and does nothing.
-- A filter rule that has an `rssi=` condition is kept, but **it never matches**. The word `unsupported` is
-  shown after its action in `filter list` and `filter get`, and `filter` ends with `; N unsupported`. See
-  FILTER.md, "Rules saved with an rssi condition".
-- **Not kept:** the fork's power settings (`cpu.freq`, `radio.rxps`, `radio.fem.rxps`). They are stored in
-  the general settings file, which this build does not copy forward. They are dropped the next time that
-  file is saved, and v1.0.0 would then start with its defaults. This comes from reading the code, not from
-  a test.
+**Never put the USB file on the Wi-Fi page.** It won't install. In our tests the repeater restarted on its old
+firmware, but don't rely on that.
 
-Tested on a computer, using v1.0.0's own code: a settings file with all eight groups filled in loads here,
-is written back with the six groups of removed features byte for byte unchanged, and v1.0.0's code still
-reads the result.
+Is your board not there? See [Boards this build doesn't support](./README.md#boards-this-build-doesnt-support).
 
-### Before you upgrade a repeater that runs v1.0.0
+## How to install
 
-1. **Run `filter list`.** Look at every rule.
-   - A **`forward` rule that has `rssi=`** no longer protects that traffic after the upgrade, because the rule
-     never matches. The drop rules below it then catch what it used to let through. **Change those drop
-     rules, or turn them off with `filter disable <number>`, before you upgrade.**
-   - A line that ends in `..` was cut short to fit the reply. Run `filter get <number>` on it to see all of it,
-     because an `rssi=` can be hidden in the part that was cut.
-   - A `drop` rule that has `rssi=` simply stops dropping.
-2. **If you use the NOC, make a note of the clock.** After the upgrade the repeater needs its clock set before
-   NOC rules apply. Check it with `clock`.
-3. Your settings are kept. You do not need to back them up for this release, but `get prv.key` and a copy of
-   your settings is always a good idea before any flash.
+| You have | Do this |
+|---|---|
+| An ESP32 repeater or room server on standard MeshCore | [Update over Wi-Fi](#from-standard-meshcore-over-wi-fi-esp32) |
+| An nRF52 repeater or room server on standard MeshCore | [Update over Bluetooth](#from-standard-meshcore-over-bluetooth-nrf52) |
+| A new board, a companion radio, an RP2040 board, or an M5Stack Unit C6L | [Flash over USB](#over-usb) |
 
-### After you upgrade
+Whichever you use, **don't cut the power** during the update or while the repeater starts. Allow a minute
+for it to start, and longer after a full erase.
 
-- **Set the clock before the NOC rules can apply.** Use `time <UTC Unix seconds>`, then `noc caps` should show
-  `clock=ok`. Boards without a clock chip or GPS lose the time at a restart, so set it again after one. Until
-  it is set the repeater still relays the NOC feed, and applies none of it. With `clock mesh on` the repeater
-  can find the time itself from adverts, but use `clock mesh mode trusted` when you run the NOC.
-- **Channel-tag rules:** a saved `chanhash` value is kept from v1.0.0. If you had it off and want channel-tag
-  rules from the NOC, run `noc chanhash on`. A repeater that never had the value saved starts with it on.
-- Run `settings`. It should say `> saved`, with `N for other builds kept` after it (the groups of removed
-  features).
-- Run `filter` and check that it does not end in `unsupported`, or deal with those rules (see above).
+### From standard MeshCore over Wi-Fi (ESP32)
 
-### How to go back to v1.0.0
+This keeps your repeater's identity and settings. On some boards, flashing over USB doesn't:
+[PARTITIONS.md](./PARTITIONS.md) lists them.
 
-Flash the v1.0.0 firmware (`noc-schema-01-v1.0.0`) the same way you flashed this one. It reads the same settings
-file. The groups of removed features were kept, so the battery gate, fleet, bot, second radio, ham mode and the
-`rssi=` rules work again as they were, and the NOC keys, groups, channel and channel-tag setting are kept.
-v1.0.0 has no clock check and ignores that setting. The fork's power settings come back as defaults (see above).
+1. Download the `--esp32-wifi-update.bin` file to a phone or laptop. You need to be close enough to the
+   repeater to join its Wi-Fi.
+2. In the MeshCore app, log in to the repeater as admin and open its command line. Send `start ota`. The
+   reply is `Started: http://192.168.4.1/update`.
+3. Join the Wi-Fi network `MeshCore-OTA`. It has no password. If your phone warns that it has no
+   internet, stay connected.
+4. Open the address from the reply in a browser. Leave **Firmware** selected, not Filesystem. Choose the file.
+5. Wait about a minute. **The page may stay at 100% or lose its connection**, whether the update worked or was
+   refused. The repeater restarts either way.
+6. Give the repeater a minute to start, then [check that it worked](#first-steps-afterwards). If it was refused, the repeater
+   is still running its old firmware. Check that you have the right file and try again.
 
-### Not proven yet
+### From standard MeshCore over Bluetooth (nRF52)
 
-Standard updates on a RAK and a Heltec V4, the live NOC bench, and the first-day behaviour on real boards.
-Results will be added here.
+This keeps your repeater's identity and settings.
+
+**Do this only when you can stay close until it finishes, and could reach the repeater with a USB cable if you
+had to.** If the upload breaks off partway, most boards then turn Bluetooth off and wait for USB. The identity
+and settings are still safe. The MeshCore FAQ recommends the
+[OTAFIX bootloader](https://github.com/oltaco/Adafruit_nRF52_Bootloader_OTAFIX), which lets you try again over
+Bluetooth instead. Install it before you put a repeater somewhere hard to reach.
+
+1. Download the `--nrf52.zip` file to your phone. Don't unzip it.
+2. Install Nordic's free app, **nRF Device Firmware Update**. In its settings, turn on **Packet receipt
+   notifications** and set **Number of Packets** to 8.
+3. In the MeshCore app, log in to the repeater as admin and open its command line. Send `start ota`. The
+   reply starts `OK - mac:`.
+4. Stand near the repeater. In the Nordic app, choose the zip file, select your repeater and tap **Upload**.
+   It can take 5 to 10 minutes. Don't walk away or close the app.
+5. Give the repeater a minute to start, then [check that it worked](#first-steps-afterwards).
+
+**If the upload breaks off,** try it again once. If the app can't find the repeater, connect it by USB. It appears as
+a USB drive: copy the `--nrf52.uf2` file to it. If no drive appears, press **RESET** twice quickly. The
+[MeshCore FAQ](./docs/faq.md#7-other-questions) has more tips.
+
+### Over USB
+
+**ESP32 repeater already in service?** Look for it in [PARTITIONS.md](./PARTITIONS.md) first. If it's
+listed there, USB wipes its identity and settings.
+
+1. Open the [flasher](https://meshcore-flasher.thebuzzard.uk) in Chrome or Edge. For **Firmware type**, choose
+   **Just NOC (jhuebert’s filter)**. Then choose this release and your board, connect the board, and follow the page.
+2. nRF52 and RP2040 boards can use the `.uf2` file instead. Put the board in update mode, so that it
+   appears as a USB drive, then copy the file to it. On most nRF52 boards, press **RESET** twice quickly.
+   On most RP2040 boards, hold **BOOTSEL** while you plug it in.
+3. Give the board a minute to start.
+
+**New repeater, or one that was wiped?** Open the console as in [Before you start](#before-you-start):
+
+- **To bring back an old identity,** run `set prv.key` followed by a space and your saved key, then `reboot`.
+- Set your radio with `set radio <frequency>,<bandwidth>,<spreading factor>,<coding rate>`, using the
+  values for your area or the ones you saved. Then run `reboot`.
+- Set its name with `set name <name>`.
+- **Change the admin password** with `password <new password>`. A new repeater starts with `password`.
+- Enter the rest of your saved settings.
+
+## First steps afterwards
+
+These are for repeaters. On a room server, send `ver` and check that the build date has changed.
+
+1. **Check the version.** Send `noc caps`. The reply should include `fw=schema-01-v1.1.0`. If it's
+   `Unknown command`, the repeater is still on its old firmware. (`ver` doesn't settle it: it says
+   `v1.19.0`, as standard MeshCore does.)
+2. **Check the identity.** The name and `get public.key` should be the same as before.
+3. **Set the clock.** Use the clock sync button in the MeshCore app. Over USB, send
+   `time <UTC Unix seconds>` instead. Then `noc caps` should end with `clock=ok`.
+4. **Turn on spam scoring, if you want it.** Send `filter spam shadow` on the first day. It counts spam but
+   drops nothing. When `filter spam` says `warmed up`, which takes up to 6 hours, send `filter spam drop`.
+   See [SPAM.md](./SPAM.md).
+5. **Join a NOC, if you want to.** See [docs/noc_receiver.md](./docs/noc_receiver.md).
+6. Send `settings`. It should say `> saved`.
+
+To write your own rules, start with [FILTER.md](./FILTER.md#quick-start).
+
+## Known limits
+
+- **Tested on hardware: Heltec V4 and RAK4631 only.** The other boards build, but we haven't run them.
+- **Xiao C3 and Tenstar C3:** these builds haven't been run on a real board. Try one within easy reach
+  first, not one on a mast.
+- **Many boards forget the time.** nRF52 and RP2040 boards with no clock chip or GPS lose it at every
+  restart, including the one after an update. ESP32 boards lose it in a power cut. NOC rules do nothing until
+  the clock is set again.
+- **Spam scoring starts learning again after every restart**, and drops nothing until it says `warmed up`.
+- **If you fill the filter completely on a RAK4631**, it may not all save. `settings` then says `NOT SAVED`.
+
+## How to go back
+
+You can return to standard MeshCore. Use v1.19.0 or later, because older versions may not read the settings
+saved by this one. The filter, spam, clock sync and NOC settings stop working.
+
+- **ESP32 over Wi-Fi:** this keeps the identity and settings, on every board. Use the same steps as above, with
+  the standard file that does **not** have `merged` in its name.
+- **ESP32 over USB:** this can wipe the identity and settings. See
+  [PARTITIONS.md](./PARTITIONS.md#going-back-to-standard-meshcore).
+- **nRF52, over Bluetooth or USB:** this keeps the identity and settings.
