@@ -176,6 +176,11 @@ class FleetManager {
   // job sent with the right time would be refused after the next reboot. Its
   // date is kept beside the floor, as a second number, so it can't be replayed
   // either.
+  //
+  // Known limit (decided, not fixed): with two jobs dated ahead and a restart
+  // that loses the clock, the earlier of the two can run again, because only
+  // the newest ahead date is kept. Refusing it would also refuse the owner's
+  // correctly dated jobs whenever the clock is unset.
   uint32_t floor_ts;
   bool floor_valid;
   uint32_t boot_floor;       // 0 = none
