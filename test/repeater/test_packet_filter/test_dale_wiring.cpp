@@ -3,7 +3,9 @@
 // them, and settings files from other builds.
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <map>
+#include <memory>
 #include "FilterTestHelpers.h"
 #include "FakeMyMesh.h"
 #include "FilterFeature.h"
