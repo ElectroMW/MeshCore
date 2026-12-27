@@ -74,7 +74,7 @@ ForkCodec* ForkConfig::findCodec(uint16_t id) {
 bool forkLegacyExists(FILESYSTEM* fs, const char* path) {
   char bak[64];
   persistPath(bak, sizeof(bak), path, PERSIST_BAK_SUFFIX);
-  return fs->exists(path) || fs->exists(bak);
+  return bootFileExists(fs, path) || bootFileExists(fs, bak);
 }
 
 void forkLegacyRemove(FILESYSTEM* fs, const char* path) {
@@ -267,7 +267,7 @@ bool ForkConfig::haveGroup(uint16_t id) {
 // group. To keep chance matches out, only ids this build knows count then. A
 // group with another id straight after the damage is lost with it.
 int ForkConfig::salvage(FILESYSTEM* fs, const char* path, int& known) {
-  if (!fs->exists(path)) return 0;
+  if (!bootFileExists(fs, path)) return 0;
   File f = fsOpenRead(fs, path);
   if (!f) return 0;
   int kept = 0;
@@ -322,7 +322,7 @@ int ForkConfig::loadContainer(FILESYSTEM* fs) {
                                              path, sizeof(path));
   // A save that replaces a damaged file removes it, then renames the new one
   // into its place. If power went between the two, the new file is complete.
-  if (src == PERSIST_LOAD_NONE && !fs->exists(FORK_CFG_FILE) && fs->exists(tmp)) {
+  if (src == PERSIST_LOAD_NONE && !bootFileExists(fs, FORK_CFG_FILE) && bootFileExists(fs, tmp)) {
     File f = fsOpenRead(fs, tmp);
     bool whole = false;
     if (f) { whole = scanContainer(f, SCAN_FRAME); f.close(); }
@@ -339,7 +339,7 @@ int ForkConfig::loadContainer(FILESYSTEM* fs) {
     if (src == PERSIST_LOAD_RECOVERED) load_state_ = FORK_LOAD_BACKUP;
     return ok ? (int)src : -1;
   }
-  if (fs->exists(FORK_CFG_FILE) || fs->exists(bak)) {
+  if (bootFileExists(fs, FORK_CFG_FILE) || bootFileExists(fs, bak)) {
     // Newest first: the backup only fills in what the main copy has lost.
     freeUnknowns();
     int known = 0, fromBak = 0;
