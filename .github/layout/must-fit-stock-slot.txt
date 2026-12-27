@@ -1,0 +1,6 @@
+# Repeaters whose firmware .bin must fit stock MeshCore's app slot (1,310,720 bytes, 0x140000),
+# so owners can move from stock with the normal Wi-Fi update. One env name per line.
+# Checked on the real .bin after every build by check-image-size.py (PlatformIO post step;
+# a build that is too big FAILS). OFF while this list has no names, which is the default in the
+# shared code. A release branch switches it on by listing its targets here.
+# Optional second column: a different limit in bytes.
