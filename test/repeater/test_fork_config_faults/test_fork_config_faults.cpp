@@ -326,7 +326,7 @@ TEST(FailingSave, LazySaveBacksOffByItself) {
     if (i < 10) waits.push_back((g_mock_millis - from) / 1000);
     s.retryLater();
   }
-  EXPECT_EQ(waits, (std::vector<uint32_t>{ 3, 6, 12, 24, 48, 96, 192, 384, 600, 600 }));
+  EXPECT_EQ(waits, (std::vector<uint32_t>{ 3, 3, 6, 12, 24, 48, 96, 192, 384, 600 }));
   s.markDirty();
   EXPECT_EQ(s.msToNextTry(), (uint32_t)LAZY_SAVE_DELAY_MS);
   s.clear();
@@ -397,7 +397,7 @@ TEST_F(WholeList, SettingsCommandSaysHowSavingIsGoing) {
   f.loop(&fs);
   g_mock_millis += LAZY_SAVE_DELAY_MS;
   f.loop(&fs);
-  EXPECT_EQ(cli(f, "settings", true), "> NOT SAVED: 1 failed, next try in 6 s; 7 unused kept");
+  EXPECT_EQ(cli(f, "settings", true), "> NOT SAVED: 1 failed, next try in 3 s; 7 unused kept");
   cli(f, "settingsx", false);
   cli(f, "set name x", false);
 }

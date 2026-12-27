@@ -95,9 +95,9 @@ What can't be saved from a damaged file:
 ### When saves happen
 
 A change is saved about 3 seconds after it's made. If the save fails, for
-example because the flash is full, the next tries come after 6 seconds, then
-12, doubling up to every 10 minutes, so that a full flash isn't worn out. A new
-change is tried promptly again. So is anything still waiting when an admin
+example because the flash is full, it's tried again after 3 seconds, then
+6, then 12, doubling up to every 10 minutes, so that the flash isn't worn out. A
+new change is tried promptly again. So is anything still waiting when an admin
 reboots the repeater or powers it off by command.
 
 A feature with a file of its own gets the same timing from `LazySave` in
@@ -111,7 +111,7 @@ A feature with a file of its own gets the same timing from `LazySave` in
 |---|---|
 | `> saved` | Nothing is waiting |
 | `> saving soon` | A change will be saved in a few seconds |
-| `> NOT SAVED: 3 failed, next try in 24 s` | The change is in use, but would be lost if the power went |
+| `> NOT SAVED: 3 failed, next try in 12 s` | The change is in use, but would be lost if the power went |
 
 It may add what happened at the last start (`started from the backup copy`,
 `file was damaged, some settings reset` or `file was unreadable, all reset`),

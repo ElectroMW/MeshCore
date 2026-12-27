@@ -16,7 +16,8 @@
 // costs one flash write instead of one per edit.
 #define LAZY_SAVE_DELAY_MS 3000
 
-// Each failed save in a row doubles the wait before the next try, up to this.
+// A failed save is tried again after the same delay, and then each failure in
+// a row doubles the wait, up to this.
 // Trying every 3 s for ever would wear the flash out.
 #define LAZY_SAVE_RETRY_MAX_MS 600000   // 10 minutes
 
@@ -31,7 +32,8 @@ class LazySave {
   uint8_t fails;   // failed tries in a row since the last edit or success
   uint32_t dirty_since;
   uint32_t delayMs() const {
-    const uint32_t ms = (uint32_t)LAZY_SAVE_DELAY_MS << (fails < 8 ? fails : 8);
+    const uint8_t doublings = fails == 0 ? 0 : (fails < 9 ? fails - 1 : 8);
+    const uint32_t ms = (uint32_t)LAZY_SAVE_DELAY_MS << doublings;
     return ms < LAZY_SAVE_RETRY_MAX_MS ? ms : LAZY_SAVE_RETRY_MAX_MS;
   }
 public:
