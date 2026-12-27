@@ -174,7 +174,7 @@ TEST_F(NocFilterTest, TrustedTransitCanPassPauseWithoutApplyingRulesLocally) {
   EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_ALLOW);
   filter.clearAuthenticatedForwardingSource();
   EXPECT_FALSE(filter.allowsForwardingDuringPause(&control, millis()));
-  EXPECT_EQ(send(all({0x13}), Epoch, &verified, nullptr, 2), Result::Unsupported);
+  EXPECT_EQ(send(all({0x13}), Epoch, &verified, nullptr, 3), Result::Unsupported);
   EXPECT_EQ(verified, Epoch);
 }
 

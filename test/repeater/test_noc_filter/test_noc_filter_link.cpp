@@ -8,12 +8,17 @@
 #include "KeyedChannel.h"
 #include "../test_packet_filter/RegionMapStub.cpp"
 
+RepeaterFeature& relayProtection();
+RepeaterFeature& trafficFeature();
 static bool filterFirst = false;
+bool withDale = false;   // test_noc_dale.cpp
 // Stands in for RepeaterFeatureList.cpp. Its order is checked in ../test_noc.
 void addRepeaterFeatures(RepeaterFeatures& features) {
   if (filterFirst) features.add(filterFeature());
   features.add(nocFeature());
+  if (withDale) features.add(relayProtection());
   if (!filterFirst) features.add(filterFeature());
+  if (withDale) features.add(trafficFeature());
 }
 
 namespace {

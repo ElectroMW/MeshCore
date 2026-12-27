@@ -19,14 +19,15 @@ struct NocRuleMatch {
 
 class NocFilterSchema final : public NocFeedRules, public FilterRuleOverlay {
 public:
-  static constexpr size_t MaxRules = 8;
+  static constexpr size_t MaxRules = 16;
   explicit NocFilterSchema(FilterRules& filter) : _filter(filter) {}
   void begin();
   // Highest rule field this build understands; a rule with a higher one is skipped whole.
   static uint8_t lastRuleField();
   uint8_t highestRuleField() const override { return lastRuleField(); }
   // Rules left out of the latest applied update, over all its parts: fields this
-  // build lacks, or channel-tag rules while chanhash is off. Stops at 99.
+  // build lacks, channel-tag rules while chanhash is off, or a spam setting while the
+  // owner has the spam feed off. Stops at 99.
   unsigned skippedRules() const override { return _skipped; }
   void formatRuleStatus(const char* arg, char* reply) override;
   bool contentOnly(int index) const override;
@@ -45,6 +46,10 @@ public:
   bool matchesChannel(int index, const mesh::GroupChannel& channel) override;
   bool matchesVerifiedOrigin(int index, const uint8_t* advertKey) const override;
   bool admitsAdvert(int index, const uint8_t* advertKey, uint64_t now) override;
+  // What the feed asks of the spam scorer. FilterRules decides what comes of it:
+  // the owner's own choice always wins.
+  void applySpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const override;
+  void clearSpamPolicy() override;
 
 private:
   struct Slot {
@@ -63,9 +68,22 @@ private:
     uint8_t slot;
   };
 
+  struct SpamField {
+    uint64_t expires = 0;
+    uint8_t value = 0;
+    uint8_t active(uint64_t now) const { return expires > now ? value : 0; }
+  };
+  struct SpamLease {
+    uint8_t publisher[mesh::noc::PublicKeySize];
+    SpamField mode;
+    SpamField threshold;
+    bool active(uint64_t now) const { return mode.active(now) || threshold.active(now); }
+  };
+
   FilterRules& _filter;
   uint64_t _nextExpiry = UINT64_MAX;
   Slot _slots[MaxRules];
+  SpamLease _spam[mesh::noc::MaxPublishers];
   int _ruleCount = 0;
   uint8_t _ordered[MaxRules];
   uint16_t _publisherBits[MaxRules];

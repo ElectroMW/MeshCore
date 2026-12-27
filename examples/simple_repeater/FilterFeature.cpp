@@ -7,16 +7,28 @@
 #include FILTER_FEATURE_HOST_HEADER
 #include "CliUtil.h"
 #include "FilterFeature.h"
+#include "LearnedFiles.h"
 
 class FilterFeature : public RepeaterFeature {
 public:
   FilterRules _filter;
 private:
   MyMesh* _mesh = NULL;
+  ForkConfig* _store = NULL;
+  int _failed_saves = 0;
   uint32_t airtime(const mesh::Packet* p) { return _filter.isEnabled() ? _mesh->getEstAirtimeFor(p) : 0; }
 public:
-  void setup(MyMesh& mesh, ForkConfig& store) override { _mesh = &mesh; store.addFeature(FORK_FIELD_FILTER, _filter); }
-  void loop(FILESYSTEM* fs) override { _filter.loop(fs); }
+  void setup(MyMesh& mesh, ForkConfig& store) override { _mesh = &mesh; _store = &store; store.addFeature(FORK_FIELD_FILTER, _filter); }
+  void begin(FILESYSTEM* fs) override {
+    _filter.setStorageProbe([](void* ctx, const char* file, uint32_t bytes) { return learnedFileFits((FILESYSTEM*)ctx, file, bytes); }, fs);
+    _filter.loadLearned(fs);
+  }
+  void loop(FILESYSTEM* fs) override {
+    _filter.loop(fs);
+    // Settings come before what the scorer has learned: if they can't be saved, make room.
+    if (_store->failedSaves() > _failed_saves) _filter.dropLearned(fs);
+    _failed_saves = _store->failedSaves();
+  }
   bool handleCommand(uint32_t, char* command, char* reply, const ClientInfo*, Stream*) override {
     const char* sub = cliCommandValue(command, "filter");
     if (!sub) return false;
@@ -27,14 +39,16 @@ public:
     return count + _filter.searchChannelsByHash(hash, channels + count, max - count);
   }
   bool onGroupData(mesh::Packet* p, uint8_t type, const mesh::GroupChannel& ch, uint8_t* data, size_t len) override {
+    _filter.setAdminPacket(_mesh->relayProtected(p));
     if (_filter.checkContent(p, type, ch, data, len, _mesh->getRecvRegion(), airtime(p)) != FILTER_ACT_DROP) return true;
     p->markDoNotRetransmit();
     return false;
   }
   void onAdvert(mesh::Packet* p, const mesh::Identity& id, uint32_t) override { _filter.recordAuthenticatedForwardingSource(p, id.pub_key); }
-  void beforeReceive(mesh::Packet*) override { _filter.clearContentVerdict(); _filter.clearAuthenticatedForwardingSource(); }
-  void afterReceive(mesh::Packet*) override { _filter.clearContentVerdict(); _filter.clearAuthenticatedForwardingSource(); }
+  void beforeReceive(mesh::Packet*) override { _filter.endReceive(); }
+  void afterReceive(mesh::Packet*) override { _filter.endReceive(); }
   bool allowForward(const mesh::Packet* p) override {
+    _filter.setAdminPacket(_mesh->relayProtected(p));
     return _filter.allowsForwardingDuringPause(p, millis()) &&
            _filter.checkPacket(p, millis(), _mesh->getRecvRegion(), airtime(p)) != FILTER_ACT_DROP;
   }
