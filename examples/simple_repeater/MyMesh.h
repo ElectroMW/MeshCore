@@ -228,6 +228,7 @@ public:
   void applyTempRadioParams(float freq, float bw, uint8_t sf, uint8_t cr, int timeout_mins) override;
   bool formatFileSystem() override;
   void sendSelfAdvertisement(int delay_millis, bool flood) override;
+  bool sendAdvert(int delay_millis, bool flood);
   uint32_t advertDelay(uint32_t delay_ms, bool sent_since_start);
   bool periodicAdvertDue(unsigned long& deadline, bool sent_since_start);
   void updateAdvertTimer() override;
@@ -255,8 +256,9 @@ public:
   void saveIdentity(const mesh::LocalIdentity& new_id) override;
   void clearStats() override;
 
-  void handleAdminRecovery(AdminRecovery::Action action, const ClientInfo* client,
-                           uint32_t sender_timestamp, const char* arg, char* reply);
+  bool handleAdminRecovery(const uint8_t* owner, const char* text, char* reply, const char*& run);
+  void runRecovered(const ClientInfo* client, uint32_t sender_timestamp, char* text, const char* run, char* reply);
+  bool adminPasswordIsDefault() const;
   void handleCommand(uint32_t sender_timestamp, char* command, char* reply,
                      const ClientInfo* client = nullptr, Stream* usb = nullptr);
   void loop();

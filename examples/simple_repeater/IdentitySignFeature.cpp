@@ -13,10 +13,10 @@ class IdentitySignFeature : public RepeaterFeature {
 public:
   void setup(MyMesh& mesh, ForkConfig&) override { _mesh = &mesh; }
 
-  // `usb` is set only for a command typed at the USB serial port, and `client` only for a remote
-  // admin. A fleet job and the Ethernet console have neither.
+  // `usb` is set only for a command typed at the USB serial port, and `client` only for a command
+  // over the mesh. A fleet job, a script and the Ethernet console have neither, so they're refused.
   bool handleCommand(uint32_t, char* command, char* reply, const ClientInfo* client, Stream* usb) override {
-    return identitySignCommand(command, reply, identitySignAllowed(usb != NULL, client != NULL), _mesh->getSelfId());
+    return identitySignCommand(command, reply, usb != NULL, client, _mesh->adminPasswordIsDefault(), _mesh->getSelfId());
   }
 };
 
