@@ -624,7 +624,7 @@ Forcing full refresh helps revives the screen when some tearing appears (under c
 
 ### Spam filter
 
-**Only in builds that include the repeaters' spam scorer.** The model can also run on a companion, so you can choose not to see channel spam. It scores Public and #hashtag channel messages as they arrive, judging how a message is sent (rotating names, bursts through one repeater, a line pushed by many new names), never what it says. Private channels and direct messages are never scored.
+**Only in builds that include the repeaters' spam scorer.** The model can also run on a companion, so you can choose not to see channel spam. It scores Public and #hashtag channel messages as they arrive, judging how a message is sent (rotating names, bursts through one repeater, a line pushed by many new names), never what it says. Private channels and direct messages are never scored. On Public and #hashtag channels nobody is exempt: a message from one of your contacts is scored like any other, and can be marked or hidden.
 
 It is off by default. The first time it is switched on it spends an hour learning the regular names before it marks or hides anything. What it has learned is saved, so a reboot does not start that hour again. On a board whose small storage also holds the contacts, that memory is saved only while a quarter of the storage stays free.
 
