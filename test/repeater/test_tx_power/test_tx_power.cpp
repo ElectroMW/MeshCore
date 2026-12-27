@@ -153,3 +153,8 @@ TEST(SavedTxPower, ARadioThatAlwaysReportsAFailureKeepsTheSetting) {
   radio.broken = true;
   EXPECT_EQ(start(14, 19, radio), 14);
 }
+
+int main(int argc, char** argv) {
+  ::testing::InitGoogleTest(&argc, argv);
+  return RUN_ALL_TESTS();
+}
