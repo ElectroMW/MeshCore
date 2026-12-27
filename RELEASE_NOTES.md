@@ -9,8 +9,11 @@ airtime control, request limits, clock sync and NOC receiver are the same as in
 - **ham mode**, for licensed amateurs (`ham`), and a small **chat bot** (`bot`)
 - **power settings**: processor speed (`set cpu.freq`), and finer control of listening in bursts to save power (`set radio.rxps`)
 - **dead-pair backoff** (`filter deadpair`) and an `rssi=` condition for filter rules
-- the **`any` region**, for scoped messages whose region your repeater doesn't know ([ANY_REGION.md](./ANY_REGION.md))
-- **Out of Hours** adverts, also on room servers ([OUT_OF_HOURS.md](./OUT_OF_HOURS.md))
+- the **`any` region**, for scoped messages whose region your repeater doesn't know. It's **on by default**: they're relayed
+  unless you deny it. Standard MeshCore doesn't relay them ([ANY_REGION.md](./ANY_REGION.md))
+- **Out of Hours** adverts, also on room servers. It's **on by default if your repeater has a saved position**: regular
+  adverts wait for midnight to 06:00 local time, apart from the first of each type after a restart. Messages are relayed at all
+  hours ([OUT_OF_HOURS.md](./OUT_OF_HOURS.md))
 - **MQTT observer** builds for some Wi-Fi boards, `sys`, `identity sign` over USB, and a way back in for an admin whose
   commands are refused because of a wrong clock
 
@@ -43,8 +46,9 @@ Updates over LoRa and over the internet are gone.
 - **Listening in bursts:** a power-saving level you saved as a plain number (`radio.rxps`) now listens longer each time, so that it
   hears every standard sender. It uses more power than before.
 - **Amplifier power saving is off** unless you turn it on.
-- **The spam filter learns names again** after the update. That takes an hour, not a day. Your threshold is kept: the score
-  still runs from 0 to 100, but the new model is meant for 90. If you had set another value, look at `filter spam last` for
+- **The spam filter has a new model and starts work at once.** It keeps the names it had learned, so if yours was set to
+  `drop`, it goes on dropping straight after the update. Your threshold is kept: the score still runs from 0 to 100, but
+  the new model is meant for 90. If you had set another value, look at `filter spam last` for
   a few days, or send `filter spam threshold 90`.
 - **A request threshold of 101** (never) becomes 100, the highest there is now.
 

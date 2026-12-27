@@ -67,8 +67,11 @@ Guide: **[MESHCLOCK.md](./MESHCLOCK.md)**.
 - **Out of Hours adverts**: [OUT_OF_HOURS.md](./OUT_OF_HOURS.md).
 - **MQTT observer** builds, for boards with Wi-Fi.
 
-Everything here is off until you turn it on, except the `any` region, which lets scoped messages of unknown regions through
-unless you deny it.
+Everything here is off until you turn it on, with two exceptions:
+
+- **The `any` region** lets scoped messages of unknown regions through unless you deny it.
+- **Out of Hours** is automatic when the repeater has a saved position: its regular adverts wait for midnight to 06:00 local
+  time. Messages are relayed at all hours. To turn it off, see [OUT_OF_HOURS.md](./OUT_OF_HOURS.md).
 
 ### The `settings` command
 
