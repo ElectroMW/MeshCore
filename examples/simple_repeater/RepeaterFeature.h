@@ -24,6 +24,9 @@ public:
   virtual void setup(MyMesh& mesh, ForkConfig& store) { }
   virtual void begin(FILESYSTEM* fs) { }
 
+  // Once per main loop pass, before the mesh handles any packets.
+  virtual void beforeLoop(FILESYSTEM* fs) { }
+
   // Once per main loop pass, after the mesh has handled its packets.
   virtual void loop(FILESYSTEM* fs) { }
 
@@ -80,6 +83,13 @@ public:
   // stops the relay, and later features are not asked.
   virtual bool allowForward(const mesh::Packet* packet) { return true; }
   virtual bool confirmForward(const mesh::Packet* packet) { return true; }
+
+  // The radio has just been given these settings: at start-up, and when
+  // temporary ones begin and end.
+  virtual void onRadioParams(uint8_t sf, float bw) { }
+
+  // Asked before the board sleeps to save power. Return true to keep it awake.
+  virtual bool needsAwake() const { return false; }
 
   // Just before an admin's reboot or power-off command is carried out. A
   // feature with a file of its own writes it here if a save is waiting. The

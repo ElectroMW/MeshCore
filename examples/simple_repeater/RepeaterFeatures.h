@@ -22,6 +22,7 @@ public:
 
   // Sets up every feature, loads the saved settings, then starts every feature.
   void begin(MyMesh& mesh, FILESYSTEM* fs);
+  void beforeLoop(FILESYSTEM* fs);
   void loop(FILESYSTEM* fs);
 
   bool handleCommand(uint32_t sender_timestamp, char* command, char* reply,
@@ -40,6 +41,8 @@ public:
   void afterReceive(mesh::Packet* packet);
   bool allowForward(const mesh::Packet* packet);
   bool confirmForward(const mesh::Packet* packet);
+  void onRadioParams(uint8_t sf, float bw);
+  bool needsAwake() const;
 };
 
 // Adds this build's features, in order. Defined in RepeaterFeatureList.cpp.
