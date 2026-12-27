@@ -7,6 +7,7 @@
 #include "MQTTObserverPolicy.h"
 #include "MQTTObserverRecord.h"
 #include "PersistUtil.h"
+#include "old_mqtt_prefs.h"
 
 // The CLI surface: the observer's commands and their replies, driven the way
 // the firmware drives them (MQTT_OBSERVER.md is the spec for these strings).
@@ -337,6 +338,23 @@ TEST(MQTTObserverConfig, RoundTripsTwoBrokerSettings) {
   EXPECT_EQ(decoded.brokers[0].port, 8883);
   EXPECT_STREQ(decoded.brokers[1].server, "mqtt://second.example");
   EXPECT_STREQ(decoded.brokers[1].username, "second-user");
+}
+
+TEST(MQTTObserverRecord, ReadsTheFileWrittenByBbn032And033) {
+  MQTTObserverConfig config;
+  ASSERT_TRUE(MQTTObserverRecord::decode(kOldMqttPrefs, sizeof(kOldMqttPrefs), config));
+  EXPECT_STREQ(config.wifi_ssid, "mesh-net");
+  EXPECT_STREQ(config.wifi_password, "wifi-secret");
+  EXPECT_STREQ(config.iata, "SEA");
+  EXPECT_STREQ(config.origin, "Roof Repeater");
+  EXPECT_EQ(config.status_interval_minutes, 12);
+  EXPECT_EQ(config.wifi_power_save, 2);
+  EXPECT_EQ(config.tx_enabled, 1);
+  EXPECT_EQ(config.brokers[1].enabled, 1);
+  EXPECT_STREQ(config.brokers[1].server, "mqtt://second.example");
+  EXPECT_STREQ(config.brokers[1].username, "second-user");
+  EXPECT_STREQ(config.brokers[1].password, "broker-secret");
+  EXPECT_EQ(config.brokers[1].port, 8883);
 }
 
 TEST(MQTTObserverConfig, RejectsInvalidValuesAndIntegrityChanges) {
