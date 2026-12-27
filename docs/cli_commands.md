@@ -59,16 +59,25 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 
 ### Run a remote CLI command during timestamp lockout (repeater only)
 **Usage:**
-- `admin prepare <command>`
-- `admin confirm <code>`
+- `admin prepare`
+- `admin confirm <code> <command>`
 
-A repeater ignores commands dated earlier than your last one, so one command sent with a clock set too far ahead locks out your later ones. This gets a single command through.
+A repeater ignores commands dated earlier than your last one, so one command sent with a clock set too far ahead locks out your later ones. These two commands are answered whatever their date.
 
-Send both commands from the same companion identity, which must already have admin access. For example, send `admin prepare set tx 10`, then send the `admin confirm` command returned by the repeater. To end the lockout, use it for `reboot`: the repeater keeps the time of your last command only until it restarts.
+1. Send `admin prepare`. The repeater answers `Now send: admin confirm <code> <command> (120 s left)`.
+2. Send `admin confirm`, that code and your command, for example `admin confirm 0123456789ABCDEF0123456789ABCDEF set tx 10`.
 
-The code authorizes the exact prepared command once and expires after two minutes of repeater uptime. Preparing a different command replaces your earlier code. Recovery works with an unset repeater clock and leaves the saved timestamps for ordinary commands intact. If a confirmation reply is lost, check the setting before preparing the command again.
+To end the lockout, use it for `reboot`: the repeater keeps the time of your last command only until it restarts.
 
-**Note:** Confirm a code only if you've just asked for it. The reply doesn't name the command, and someone who recorded one of your earlier `admin prepare` messages can send it again, which gets you a code for that old command. If you get a code you didn't expect, ignore it for two minutes, then prepare your command again.
+**Notes:**
+- Both commands must come from the same companion identity, which must already have admin access. They don't work from USB, where there's no lockout.
+- A code runs one command, once, and lasts two minutes. Asking again shows the same code and the time it has left.
+- No reply to a confirm? Send it again. If the command already ran, you get `Error: code already used. Its command ran once, not again: check the setting`. After a `reboot`, the code is forgotten and you get the wrong-code error.
+- The command can be up to 113 characters (110 if your app adds a prefix such as `ab|`).
+- `region load` can't be used this way, and nothing can while a region load is open.
+- Answers are limited: a code is shown at most four times, and there are at most four error answers in two minutes. A correct code with a command always works. If the repeater goes quiet, wait two minutes.
+- The time of your last ordinary command isn't changed, so ordinary commands stay locked out until you end the lockout.
+- The older form, `admin prepare <command>`, gets an error that shows this one.
 
 ---
 
