@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstring>
 #include <limits>
 
@@ -45,7 +46,9 @@ TEST(RxPowerSaving, PassesTheLevelBeforeApplyingStoredPeriods) {
   RxPowerSavingConfig config;
   config.enabled = 1;
   config.preamble = 32;
-  for (uint8_t level : {10, 9, 0}) {
+  config.rx_us = 40000;      // for level 0; the others work out their own
+  config.sleep_us = 40000;
+  for (uint8_t level : {0, 10, 9}) {
     config.level = level;
     ASSERT_TRUE(applyRxPowerSavingConfig(&config, 8, 62.5f, &control));
     EXPECT_EQ(control.level_at_apply, level);
@@ -58,7 +61,7 @@ TEST(RxPowerSaving, CliPassesTheNewLevelAndZeroForManualPeriods) {
   char reply[160];
   const struct { const char* command; uint8_t level; } cases[] = {
     {"level 10 preamble 32", 10}, {"level 9 preamble 32", 9},
-    {"30016 100000", 0}, {"level 10 preamble 32", 10}, {"off", 10},
+    {"33000 40000", 0}, {"level 10 preamble 32", 10}, {"off", 10},
   };
   for (auto c : cases) {
     SCOPED_TRACE(c.command);
@@ -326,12 +329,12 @@ TEST(RxPowerSavingCLI, AppliesNamedAndManualProfiles) {
   EXPECT_EQ(config.sleep_us, 23757U);
 
   control.set_called = false;
-  ASSERT_TRUE(RXPowerSavingCLI::set("12345 23456", 10, 250.0f, &config, &control,
+  ASSERT_TRUE(RXPowerSavingCLI::set("34567 23456", 10, 250.0f, &config, &control,
                                     reply, sizeof(reply)));
   EXPECT_TRUE(control.set_called);
   EXPECT_EQ(config.level, 0);
   EXPECT_EQ(config.preamble, 0);
-  EXPECT_EQ(config.rx_us, 12345U);
+  EXPECT_EQ(config.rx_us, 34567U);
   EXPECT_EQ(config.sleep_us, 23456U);
 }
 
@@ -868,54 +871,118 @@ TEST(RxPowerSaving, RejectsNonFiniteAndExtremeBandwidthBeforeIntegerConversion) 
 }
 TEST(RxPowerSaving, NormalizePreservesManualTimingsAcrossRadioChanges) {
   RxPowerSavingConfig config;
-  config.enabled = 1; config.level = 0; config.rx_us = 12345; config.sleep_us = 23456;
+  config.enabled = 1; config.level = 0; config.rx_us = 140000; config.sleep_us = 9000;
   config.preamble = 0;   // what the CLI stores for hand-set periods
-  for (uint8_t sf : {8, 10, 12}) {   // SF6 at 250 kHz is too fast for a 23 ms sleep: see below
+  for (uint8_t sf : {8, 10, 12}) {
     ASSERT_TRUE(normalizeRxPowerSavingConfig(&config, sf, 250));
-    EXPECT_EQ(12345U, config.rx_us); EXPECT_EQ(23456U, config.sleep_us);
+    EXPECT_EQ(140000U, config.rx_us); EXPECT_EQ(9000U, config.sleep_us);
   }
   config.rx_us = 0;
   EXPECT_FALSE(normalizeRxPowerSavingConfig(&config, 8, 250));
   EXPECT_EQ(0U, config.rx_us);
 }
-// A manual sleep longer than the preamble minus the capture time sleeps through
-// the whole preamble, so the repeater would hear nothing.
-TEST(RxPowerSaving, ManualSleepMustFitThePreambleAtThisSfAndBandwidth) {
-  RxPowerSavingConfig config;
-  FakeRxPowerSavingControl control;
-  char reply[192];
-  config.enabled = 0;
-  EXPECT_FALSE(RXPowerSavingCLI::set("1000 30000000", 10, 250.0f, &config, &control,
-                                     reply, sizeof(reply)));
-  EXPECT_NE(strstr(reply, "sleep"), nullptr);
-  EXPECT_EQ(config.enabled, 0);
-  EXPECT_FALSE(control.set_called);
-  // SF10/250 kHz: 4.096 ms symbols, 16-symbol preamble, 6 to capture: 40960 us.
-  EXPECT_TRUE(RXPowerSavingCLI::set("12345 40000", 10, 250.0f, &config, &control,
-                                    reply, sizeof(reply)));
-  EXPECT_FALSE(RXPowerSavingCLI::set("12345 41000", 10, 250.0f, &config, &control,
-                                     reply, sizeof(reply)));
-  EXPECT_EQ(config.sleep_us, 40000U);
-  // Faster symbols leave less room: the same 40 ms does not fit at SF8/250.
-  EXPECT_FALSE(RXPowerSavingCLI::set("12345 40000", 8, 250.0f, &config, &control,
-                                     reply, sizeof(reply)));
+
+// Hand-set periods. Listening for under 8 symbols, or sleeping longer than a
+// 16-symbol preamble less the time to capture it, misses packets. A sleep just
+// over the time to wake up makes the SX1262 detect nothing at all.
+struct ManualCase { uint8_t sf; float bw; uint32_t rx, sleep; bool ok; };
+static const ManualCase MANUAL_CASES[] = {
+  {8, 62.5f, 1000, 60000, false},     // a quarter of a symbol
+  {11, 250.0f, 1000, 80000, false},
+  {12, 250.0f, 12345, 23456, false},
+  {8, 62.5f, 65625, 2700, false},     // 100 us of real sleep
+  {8, 62.5f, 65625, 2849, false},
+  {8, 62.5f, 65625, 2850, true},
+  {8, 62.5f, 33000, 106000, false},   // fits only a 32-symbol preamble
+  {8, 62.5f, 33000, 40961, false},
+  {8, 62.5f, 33000, 40960, true},
+  {8, 62.5f, 32767, 40960, false},
+  {8, 62.5f, 32768, 40960, true},
+  {10, 250.0f, 33000, 40000, true},
+  {10, 250.0f, 33000, 41000, false},
+  {8, 250.0f, 33000, 40000, false},   // the same sleep is longer in faster symbols
+  {10, 250.0f, 33000, 30000000, false},
+  {5, 500.0f, 33000, 2850, false},    // nothing fits: ten symbols are 640 us
+};
+
+TEST(RxPowerSaving, HandSetPeriodsMustCatchASixteenSymbolPreamble) {
+  for (const ManualCase& c : MANUAL_CASES) {
+    SCOPED_TRACE(testing::Message() << "SF" << (int)c.sf << "/" << c.bw << ": " << c.rx << " " << c.sleep);
+    // Typed: refused, and what was set stays.
+    RxPowerSavingConfig config;
+    FakeRxPowerSavingControl control;
+    char command[40], reply[160];
+    snprintf(command, sizeof(command), "%lu %lu", (unsigned long)c.rx, (unsigned long)c.sleep);
+    EXPECT_EQ(RXPowerSavingCLI::set(command, c.sf, c.bw, &config, &control, reply, sizeof(reply)), c.ok) << reply;
+    EXPECT_EQ(control.set_called, c.ok);
+    EXPECT_EQ(config.enabled, c.ok ? 1 : 0);
+    if (!c.ok) EXPECT_EQ(strncmp(reply, "ERROR: ", 7), 0) << reply;
+    // Saved, or left behind by a radio change: continuous receive, and the
+    // owner's periods are kept.
+    RxPowerSavingConfig saved;
+    FakeRxPowerSavingControl radio;
+    saved.enabled = 1; saved.level = 0; saved.preamble = 0; saved.rx_us = c.rx; saved.sleep_us = c.sleep;
+    EXPECT_EQ(applyRxPowerSavingConfig(&saved, c.sf, c.bw, &radio), c.ok);
+    EXPECT_EQ(radio.requested_enabled, c.ok);
+    EXPECT_EQ(saved.enabled, 1);
+    EXPECT_EQ(saved.rx_us, c.rx);
+    EXPECT_EQ(saved.sleep_us, c.sleep);
+  }
 }
 
-TEST(RxPowerSaving, SavedManualSleepThatDoesNotFitMeansContinuousReceive) {
+TEST(RxPowerSavingCLI, SaysWhichPeriodsFit) {
   RxPowerSavingConfig config;
   FakeRxPowerSavingControl control;
-  config.enabled = 1; config.level = 0; config.preamble = 0; config.rx_us = 1000;
-  config.sleep_us = 30000000;
-  EXPECT_FALSE(applyRxPowerSavingConfig(&config, 10, 250.0f, &control));
-  EXPECT_FALSE(control.requested_enabled);
-  EXPECT_EQ(config.enabled, 1);   // the owner's intent is kept
-  // A radio change that makes a fitting sleep too long does the same.
-  config.sleep_us = 30000;
-  EXPECT_TRUE(applyRxPowerSavingConfig(&config, 10, 250.0f, &control));
-  EXPECT_TRUE(control.requested_enabled);
-  EXPECT_FALSE(applyRxPowerSavingConfig(&config, 7, 250.0f, &control));
-  EXPECT_FALSE(control.requested_enabled);
-  EXPECT_FALSE(normalizeRxPowerSavingConfig(&config, 7, 250.0f));
+  char reply[160];
+  EXPECT_FALSE(RXPowerSavingCLI::set("1000 60000", 8, 62.5f, &config, &control, reply, sizeof(reply)));
+  EXPECT_STREQ(reply, "ERROR: at this SF/BW rx must be at least 32768 us and sleep 2850-40960 us");
+  EXPECT_FALSE(RXPowerSavingCLI::set("33000 2850", 5, 500, &config, &control, reply, sizeof(reply)));
+  EXPECT_STREQ(reply, "ERROR: no rx and sleep times fit this SF/BW");
+}
+
+// Can a receiver with these periods miss a packet? The capture cost is
+// measured. It is taken as just too few symbols to detect before a sleep, two
+// to wake up, and enough to detect after it: 2+2+2 on SX126x, 3+2+3 on LR11x0.
+static bool missesSomePreamble(double rx, double sleep, double preamble, double capture) {
+  const double detect = (capture - 2.0) / 2.0;
+  const double period = rx + sleep;
+  for (double start = 0; start < period; start += 0.05) {
+    if (start + detect <= rx) continue;                    // caught in this window
+    bool caught = false;
+    for (double window = period; !caught && window < start + preamble; window += period) {
+      const double from = window + 2.0 > start ? window + 2.0 : start;
+      const double to = std::min(window + rx, start + preamble);
+      caught = to - from >= detect - 1e-3;
+    }
+    if (!caught) return true;
+  }
+  return false;
+}
+
+TEST(RxPowerSaving, NoAcceptedPeriodsMissASixteenSymbolPreamble) {
+  EXPECT_TRUE(missesSomePreamble(33000 / 4096.0, 106000 / 4096.0, 16, 6));   // the model sees the fault
+  EXPECT_FALSE(missesSomePreamble(33000 / 4096.0, 40960 / 4096.0, 16, 6));
+  int accepted = 0;
+  for (float capture : {RX_POWERSAVING_CAPTURE_COST_SYMBOLS, RX_POWERSAVING_CAPTURE_COST_SYMBOLS_LR11X0}) {
+    for (uint8_t sf = 5; sf <= 12; sf++) {
+      for (float bw : {7.8f, 15.6f, 31.25f, 41.7f, 62.5f, 125.0f, 250.0f, 500.0f}) {
+        const double symbol = 1000.0 * (1UL << sf) / bw;
+        for (double rx = 0.5; rx <= 40; rx += rx < 12 ? 0.5 : 7) {
+          for (double sleep = 0.25; sleep <= 34; sleep += 0.25) {
+            RxPowerSavingConfig c;
+            c.enabled = 1; c.level = 0; c.preamble = 0;
+            c.rx_us = (uint32_t)(rx * symbol); c.sleep_us = (uint32_t)(sleep * symbol);
+            if (!normalizeRxPowerSavingConfig(&c, sf, bw, capture)) continue;
+            accepted++;
+            ASSERT_GE(c.sleep_us, RX_POWERSAVING_MIN_SLEEP_US);
+            ASSERT_FALSE(missesSomePreamble(c.rx_us / symbol, c.sleep_us / symbol, 16, capture))
+                << "SF" << (int)sf << "/" << bw << ": " << c.rx_us << " " << c.sleep_us;
+          }
+        }
+      }
+    }
+  }
+  EXPECT_GT(accepted, 1000);
 }
 
 TEST(RxPowerSaving, InvalidTimingFallsBackThenRecoversWithoutLosingIntent) {

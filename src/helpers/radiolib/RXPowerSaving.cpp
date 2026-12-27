@@ -37,15 +37,18 @@ uint8_t rxPowerSavingPreambleForSF(uint8_t sf) {
   return sf <= 8 ? 32 : 16;
 }
 
-uint32_t rxPowerSavingManualSleepMaxUs(uint8_t sf, float bw, uint8_t preamble,
-                                       float capture_cost_symbols) {
-  if (sf < 5 || sf > 12 || !isfinite(bw) || bw <= 0.0f) return 0;
-  if (preamble == 0) preamble = rxPowerSavingPreambleForSF(sf);
-  const float room = (float)preamble - capture_cost_symbols;
-  if (!isfinite(room) || room <= 0.0f) return 0;
-  const float us = room * (1000.0f * (float)(1UL << sf)) / bw;
-  if (!isfinite(us) || us >= (float)UINT32_MAX) return UINT32_MAX;
-  return (uint32_t)us;
+bool rxPowerSavingManualLimits(uint8_t sf, float bw, float capture_cost_symbols,
+                               uint32_t transition_us, uint32_t* min_rx_us,
+                               uint32_t* min_sleep_us, uint32_t* max_sleep_us) {
+  if (sf < 5 || sf > 12 || !isfinite(bw) || bw <= 0.0f) return false;
+  const float symbol_us = (1000.0f * (float)(1UL << sf)) / bw;
+  const float longest = ((float)RX_POWERSAVING_PROFILE_PREAMBLE - capture_cost_symbols) * symbol_us;
+  const float listen = RX_POWERSAVING_MIN_CATCH_SYMBOLS * symbol_us;
+  if (!(longest > 0.0f && longest < (float)UINT32_MAX && listen < (float)UINT32_MAX)) return false;
+  *min_rx_us = ceilRxPowerSavingValue(listen);
+  *min_sleep_us = transition_us + RX_POWERSAVING_MIN_SLEEP_MARGIN_US;
+  *max_sleep_us = (uint32_t)longest;
+  return *min_sleep_us <= *max_sleep_us;
 }
 
 bool isRxPowerSavingNumeric(const char* value) {
@@ -201,10 +204,13 @@ bool normalizeRxPowerSavingConfig(RxPowerSavingConfig* config, uint8_t sf, float
   if (proposed.level == 0) {
     if (!isValidRxPowerSavingPeriod(proposed.rx_us) ||
         !isValidRxPowerSavingPeriod(proposed.sleep_us)) return false;
-    // A sleep that no longer fits the preamble at this SF/BW (typed, saved or
-    // left behind by a radio change) means continuous receive, not deafness.
-    if (proposed.sleep_us > rxPowerSavingManualSleepMaxUs(
-            sf, bw, proposed.preamble, capture_cost_symbols)) return false;
+    // Periods that would miss packets at this SF/BW (typed, saved or left behind
+    // by a radio change) mean continuous receive.
+    uint32_t min_rx, min_sleep, max_sleep;
+    if (!rxPowerSavingManualLimits(sf, bw, capture_cost_symbols, transition_us,
+                                   &min_rx, &min_sleep, &max_sleep) ||
+        proposed.rx_us < min_rx || proposed.sleep_us < min_sleep ||
+        proposed.sleep_us > max_sleep) return false;
   } else if (!recalcRxPowerSavingFromLevel(proposed.level, sf, bw, proposed.preamble,
                                          &proposed.rx_us, &proposed.sleep_us,
                                          capture_cost_symbols, transition_us)) {

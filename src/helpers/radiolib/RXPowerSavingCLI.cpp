@@ -191,12 +191,17 @@ bool RXPowerSavingCLI::set(const char* value, uint8_t sf, float bw,
   }
 
   if (manual_periods) {
-    const uint32_t max_sleep_us = rxPowerSavingManualSleepMaxUs(
-        sf, bw, 0, rxPowerSavingCaptureCost(control));
-    if (proposed.sleep_us > max_sleep_us) {
+    uint32_t min_rx, min_sleep, max_sleep;
+    if (!rxPowerSavingManualLimits(sf, bw, rxPowerSavingCaptureCost(control),
+                                   rxPowerSavingTransition(control),
+                                   &min_rx, &min_sleep, &max_sleep)) {
+      snprintf(reply, reply_size, "ERROR: no rx and sleep times fit this SF/BW");
+      return false;
+    }
+    if (proposed.rx_us < min_rx || proposed.sleep_us < min_sleep || proposed.sleep_us > max_sleep) {
       snprintf(reply, reply_size,
-               "ERROR: sleep too long for this SF/BW: it would sleep through the preamble (max %lu us)",
-               (unsigned long)max_sleep_us);
+               "ERROR: at this SF/BW rx must be at least %lu us and sleep %lu-%lu us",
+               (unsigned long)min_rx, (unsigned long)min_sleep, (unsigned long)max_sleep);
       return false;
     }
   }
