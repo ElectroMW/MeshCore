@@ -29,6 +29,7 @@ struct Chip {
   long fail_from = -1;    // writes and erases from this operation on fail, with the power on
   uint32_t fail_lo = 0, fail_hi = UINT32_MAX;   // only the ones at these addresses
   enum { FAIL_ALL, FAIL_ERASES, FAIL_WRITES } fail_what = FAIL_ALL;
+  bool silent = false;    // these failures look like successes
   bool fail_reads = false;
   long reads = 0;
 
@@ -51,21 +52,23 @@ struct Chip {
     return true;
   }
   bool write(uint32_t addr, const void* src, uint32_t len) {   // can only clear bits
-    if (dead || (size_t)addr + len > mem.size() || fails(addr, FAIL_WRITES)) return false;
+    if (dead || (size_t)addr + len > mem.size()) return false;
+    if (fails(addr, FAIL_WRITES)) return silent;
     const uint32_t n = done(len);
     remember(addr, n);
     for (uint32_t i = 0; i < n; i++) mem[addr + i] &= ((const uint8_t*)src)[i];
     return !dead;
   }
   bool erase(uint32_t addr, uint32_t len) {
-    if (dead || addr % 4096 || len % 4096 || (size_t)addr + len > mem.size() || fails(addr, FAIL_ERASES)) return false;
+    if (dead || addr % 4096 || len % 4096 || (size_t)addr + len > mem.size()) return false;
+    if (fails(addr, FAIL_ERASES)) return silent;
     const uint32_t n = done(len);
     remember(addr, n);
     memset(&mem[addr], 0xFF, n);
     return !dead;
   }
   void powerOn() { dead = false; cut_at = -1; ops = 0; reads = 0; }
-  void repair() { fail_from = -1; fail_lo = 0; fail_hi = UINT32_MAX; fail_what = FAIL_ALL; fail_reads = false; }
+  void repair() { fail_from = -1; fail_lo = 0; fail_hi = UINT32_MAX; fail_what = FAIL_ALL; fail_reads = silent = false; }
 
 private:
   void remember(uint32_t addr, uint32_t n) {

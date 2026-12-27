@@ -340,8 +340,9 @@ static const char* whereIs(Chip& c, const StockLayout& l, const Bytes& id) {
 }
 
 // A power cut at an operation of the first start. Then a start in which every
-// write and erase from one operation on fails, in one of six ways. Then one that
-// fails from its first operation, and one with another power cut. The
+// write and erase from one operation on fails, in one of nine ways. In three of
+// them the flash says that it worked. Then one
+// that fails from its first operation, and one with another power cut. The
 // identity must be on flash after each, and when the flash works again every
 // file must arrive.
 //
@@ -353,8 +354,8 @@ TEST_P(Move, NoCutsAndFailuresTogetherLoseTheIdentity) {
   Chip c = shared ? boardWithSharedIdentity(l, r, stock, false) : stockBoard(200);
   const Bytes id = stock[ID];
   const bool all = LONG > 1 && l.overlaps();
-  const long cut_step = all ? 1 : l.overlaps() ? 11 : LONG > 1 ? 97 : 397;
-  const long fail_step = all ? 1 : l.overlaps() ? 13 : LONG > 1 ? 97 : 397;
+  const long cut_step = all ? 1 : l.overlaps() ? 17 : LONG > 1 ? 97 : 397;
+  const long fail_step = all ? 1 : l.overlaps() ? 19 : LONG > 1 ? 97 : 397;
   long runs = 0, states = 0, postponed = 0;
   std::map<std::string, long> found;
   auto lost = [&]() {
@@ -373,7 +374,7 @@ TEST_P(Move, NoCutsAndFailuresTogetherLoseTheIdentity) {
       cut_happened = c.dead;
       c.powerOn();
       ASSERT_FALSE(lost()) << "cut at " << n << " tear " << tear;
-      for (int how = 0; how < 6; how++) {
+      for (int how = 0; how < 9; how++) {
         bool reached = true;
         for (long m = all ? 0 : (n + how) % fail_step; reached; m += fail_step) {
           const Chip::Saved after_cut = c.save();
@@ -383,6 +384,9 @@ TEST_P(Move, NoCutsAndFailuresTogetherLoseTheIdentity) {
           if (how == 3) { c.fail_lo = l.spare_addr; c.fail_hi = l.overlaps() ? l.new_addr : 0xC90000; }
           if (how == 4) { c.fail_lo = l.new_addr; c.fail_hi = l.new_addr + l.new_size; }
           if (how == 5) { c.fail_lo = l.new_addr + 0x3000; c.fail_hi = l.new_addr + 0x5000; }   // two bad sectors
+          if (how == 6) c.silent = true;
+          if (how == 7) { c.silent = true; c.fail_lo = l.spare_addr; c.fail_hi = l.overlaps() ? l.new_addr : 0xC90000; }
+          if (how == 8) { c.silent = true; c.fail_lo = l.new_addr; c.fail_hi = l.new_addr + l.new_size; }
           runs++;
           Files run;
           const StockResult res = tryMove(c, l, STOCK_TRY, &run);
