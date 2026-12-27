@@ -1396,7 +1396,6 @@ void MyMesh::removeNeighbor(const uint8_t *pubkey, int key_len) {
 
 void MyMesh::startRegionsLoad() {
   temp_map.resetFrom(region_map);   // rebuild regions in a temp instance
-  temp_map.findById(ANY_REGION_ID)->flags = region_map.findById(ANY_REGION_ID)->flags;
   memset(load_stack, 0, sizeof(load_stack));
   load_stack[0] = &temp_map.getWildcard();
   region_load_active = true;

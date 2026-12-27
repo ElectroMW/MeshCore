@@ -86,6 +86,20 @@ TEST(RegionScope, RegionListFitsExactlyAndLeavesShortBuffersTerminated) {
   EXPECT_STREQ(denied, "any");
 }
 
+// `region load` builds the new list in a second map, which the room server and the sensor fill
+// without an `any` line.
+TEST(RegionScope, ARegionLoadKeepsADeniedFallback) {
+  TransportKeyStore store;
+  RegionMap map(store), loading(store);
+  for (uint8_t flags : {REGION_DENY_FLOOD, 0, REGION_DENY_FLOOD | REGION_DENY_DIRECT}) {
+    map.findById(ANY_REGION_ID)->flags = flags;
+    loading.resetFrom(map);
+    loading.putRegion("new", 0);
+    RegionMap loaded = loading;
+    EXPECT_EQ(loaded.findById(ANY_REGION_ID)->flags, flags);
+  }
+}
+
 TEST(RegionScope, PersistsFallbackAlongsideDefaultAndHome) {
   TransportKeyStore store;
   RegionMap map(store);
