@@ -511,7 +511,7 @@ Refer to the node's manual for the correct settings to use.
 
 **Who can use it:**
 - **The USB serial console.** Returns `> <signature>`: 128 hex digits, lower case.
-- **A logged-in admin over the mesh.** Returns `> <signature> <admin key>`, where the last part is the first 8 bytes of that admin's public key as 16 hex digits. While the admin password is still the default, it answers `Error: the admin password is still the default. Change it first: password <new password>`.
+- **A logged-in admin over the mesh.** Returns `> <signature> <admin key>`, where the last part is the first 8 bytes of that admin's public key as 16 hex digits. While the admin password is still the default, or empty, it answers `Error: the admin password is still the default or empty. Change it first: password <new password>`.
 
 Anyone else, including a guest, a read-only or a read-write login, the Ethernet console and scripts, can't use it.
 

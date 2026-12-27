@@ -1336,8 +1336,8 @@ void MyMesh::clearStats() {
   ((SimpleMeshTables *)getTables())->resetStats();
 }
 
-bool MyMesh::adminPasswordIsDefault() const {
-  return strncmp(_prefs.password, ADMIN_PASSWORD, sizeof(_prefs.password) - 1) == 0;
+bool MyMesh::adminPasswordIsWeak() const {   // the default, or empty
+  return identitySignWeakPassword(_prefs.password, ADMIN_PASSWORD, sizeof(_prefs.password));
 }
 
 // `client` is the remote admin, and `usb` the USB serial port when the command was typed there.
