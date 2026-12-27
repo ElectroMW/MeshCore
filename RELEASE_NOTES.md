@@ -193,8 +193,8 @@ To write your own rules, start with [FILTER.md](./FILTER.md#quick-start).
   If you never set either, send `filter spam default` instead.
 - **Going to version 1.0.0 of NOC schema 01 or 02:** first delete filter rules that have `rssi=` together with `src=`, `dst=`,
   `peer=` or `srcname=`. Those versions know `rssi=` but not the others, so such a rule would act on more messages than you meant.
-- **Out of Hours on a repeater that restarts every night,** or that only has power by day: with a window at night it may
-  never send its own adverts. Set the start and end to the same hour to turn the window off.
+- **Out of Hours after a restart:** the first periodic advert of each type goes out at its normal time, even outside
+  the window. So a repeater that restarts every night, or only has power by day, still sends adverts.
 - **If you fill the filter completely on a RAK4631**, it may not all save. `settings` then says `NOT SAVED`.
 
 ## How to go back
