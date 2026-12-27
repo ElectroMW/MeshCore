@@ -5,9 +5,8 @@ on top of the stock firmware. This page says what the shared code does, and how
 a feature plugs in without disturbing the others.
 
 The shared code has no features of its own. A build with none behaves like
-stock MeshCore, with the same commands, relaying and defaults. The one
-difference is the bigger storage layout on some ESP32 repeaters, which matters
-when you move one from stock over USB: see [PARTITIONS.md](../PARTITIONS.md).
+stock MeshCore, with the same commands, relaying and defaults. The flash
+layout is stock's on every board: see [PARTITIONS.md](../PARTITIONS.md).
 
 Most of this code is by Jason Huebert, from
 [his MeshCore fork](https://github.com/jhuebert/MeshCore).
