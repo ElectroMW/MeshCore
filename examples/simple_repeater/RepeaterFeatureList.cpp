@@ -43,6 +43,7 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
 
   // --- Dale's extras ---
   RepeaterFeature& sysFeature(); features.add(sysFeature());
+  RepeaterFeature& oldCopiesFeature(); features.add(oldCopiesFeature());
 
 
   // --- Other features of this fork ---
