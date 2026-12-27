@@ -125,7 +125,7 @@ const std::vector<BadRule>& badRules() {
     {"18 zero", packets(field(0x18, {0, 1}))},
     {"18 over 24 hours", packets(field(0x18, {1, 0x61}))},
     {"18 back to front", packets(field(0x18, {2, 1}))},
-    {"19, a new field", packets(field(0x19, {}))},
+    {"1E, a new field", packets(field(0x1E, {}))},
     {"FF, a new field", packets(field(0xFF, {1, 2}))},
     {"a new field in place of the channel", bare(field(0x20, {1}))},
     {"no fields at all", record(0xE0, 0x31, {})},
@@ -495,7 +495,7 @@ TEST(NocNames, TwoChannelsWithOneTagAreToldApartAndStoredOnesComeFirst) {
 
 TEST(NocNames, OnlyANameThatStartsWithAHashIsWorkedOut) {
   Named r;
-  for (const char* name : {"far", "Private", "#", "#a,b"}) {
+  for (const char* name : {"far", "Private", "#"}) {
     ASSERT_EQ(r.feed(named(1, name, field(2, str("^Spam")))), "applied") << name;
     EXPECT_NE(r.rule().find(" channel=not-added"), std::string::npos) << r.rule();
   }

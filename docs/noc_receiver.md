@@ -52,7 +52,7 @@ use `clkreboot`, then set the time again.
 | `noc reset` | Clear all publisher and group enrollment, restore `#noc`, and turn on channel-tag rules and the clock check |
 
 `noc caps` returns one line, for example
-`NOC schemas=01 chanhash=on spamfeed=unsupported fields=18 fw=schema-01-v1.1.0 last=applied rev=1798333323 ago=34s clock=ok`.
+`NOC schemas=01 chanhash=on spamfeed=unsupported fields=1D fw=schema-01-v1.1.0 last=applied rev=1798333323 ago=34s clock=ok`.
 `fields` is the highest rule field the build understands, as two hex digits. A rule that carries a
 higher field is skipped whole, so a publisher can use it to decide whether to send a fallback rule.
 `fw` is the NOC firmware version (v1.0.0 has no `noc caps` command). `last` is the result of the most recent
@@ -143,6 +143,8 @@ A rule can name a channel (field `07`) that you haven't added with `filter chan 
 - **Only the feed's rules see those messages.** Your own rules, the spam scorer, the flow guard, the bot and
   the counters go on as if the repeater couldn't read the channel. A rule that counts unfamiliar names
   (`15`) counts most names there, because the scorer never learns names from that channel.
+- **Long names work too.** The name can have up to 31 bytes, and the key comes from its exact bytes, so capitals
+  count. `filter chan add` takes names of up to 15.
 - **Your own entry comes first.** If you add the channel, before or during the rule, your entry is used and your
   own filters see its messages.
 - **Any other name needs you to add it.** A private channel's key can't be worked out from its name. Until
@@ -155,7 +157,8 @@ A rule can name a channel (field `07`) that you haven't added with `filter chan 
 Some rules match a channel by its one-byte on-air tag (field `06`), for channels whose key the
 repeater doesn't have. Other channels can share the tag. `noc chanhash off` turns these rules off.
 The repeater then skips each one, removes an earlier rule with the same ID from the same publisher,
-and applies the rest of the part. `noc caps` counts the skipped rules.
+and applies the rest of the part. `noc caps` counts the skipped rules. It turns off every
+"not readable here" rule (field `1A`) as well.
 
 After `noc chanhash on`, skipped rules arrive with the publisher's next update. The update the
 repeater already holds isn't applied again, even if it's repeated.
@@ -175,7 +178,7 @@ check and ignores that setting.
 
 Schema 01 version 01 supports flooded request and advert profiles (`12` and
 `13`), extended group text filters (`E0`) and publisher-scoped clears
-(`E2 01 <id>`). It shares the local filter evaluator and keeps up to eight feed
+(`E2 01 <id>`). It shares the local filter evaluator and keeps up to 16 feed
 rules in a separate RAM table. Manual rules run first. Extended rules select
 a channel and support sender and text patterns, throttle,
 and hop bounds. A part with broken framing, or with more rules than fit, applies no rules. The
@@ -196,8 +199,9 @@ region and path width. Rules can set an order and a lease of 15 minutes to
 24 hours. E0 still needs a channel selector and E3 still needs a payload-type
 mask. A rule this build doesn't accept is left out, and its previous version
 from the same publisher and schema is cleared.
-This build skips exact sender name (`12`) and node prefix (`13`) rules because its local
-filter engine lacks those predicates, even though `noc caps` reports `fields=18`.
+A build whose own filters have no look-alike names skips exact sender name (`12`) rules, even though
+`noc caps` reports `fields=1D`. Schema-01 firmware is one. Node (`13`) rules work in every build, for ordinary
+packets by the first byte of a node's key, and for adverts and anonymous requests by up to four.
 
 **What is refused and what is left out**
 
@@ -223,8 +227,9 @@ holds, or an older revision, is a replay and gets no exemption, even though its 
 is good. A part refused as `tooold` or `toonew` gets none either. While the clock is unset
 the repeater can't judge age, so it still relays signed parts and applies none. Local filters, hop limits, and routing checks still apply. The proof is
 confined to that received packet. Public channel access alone grants no exception.
-Feed filters skip fresh verified NOC packets in both forwarding modes.
-A replayed, too old or too new part can therefore be dropped by a feed rule.
+Feed filters skip fresh verified NOC packets in both forwarding modes. They skip a repeat of the revision
+the repeater holds as well, because a publisher sends its parts more than once.
+An older revision, or a part that is too old or too new, can therefore be dropped by a feed rule.
 Local filter rules remain in force.
 
 Disable the firmware receiver with `-DWITH_NOC_RECEIVER=0`.
@@ -239,6 +244,24 @@ apply, and local filter rules still run first. Use `noc rules [n]` over
 USB or as an authenticated admin. Its counters are held in RAM and renewals
 of the same rule preserve the counters. Changing the rule's match or
 renewal policy starts a fresh counter.
+
+Fields `19` to `1D` aim rules at spam that the repeater can't read, and limit what they cost everyone else:
+
+- **Repeated blocks (`19`).** Stops messages on one channel tag that hold a given piece of encrypted data. A channel
+  encrypts the same words the same way, so a repeated advert has the same data each time. It needs no key.
+- **Not readable here (`1A`).** Stops messages that no channel stored here can read, on one tag or from one first
+  repeater. The rule can also name up to four `#` channels to spare. Only the message's check is worked out for this:
+  nothing is decrypted, and your own filters, the spam scorer and the counters don't see it.
+- **Allowance (`1B`).** Lets a number of messages through before slowing starts, for everyone together or for each
+  first repeater by itself. The count for each first repeater is kept for 16 at a time, over all rules. When
+  those are in use, others share one allowance per rule. It can also slow only names the repeater
+  hasn't heard before. That does nothing while `filter spam` is off or still learning names.
+- **Routed packets (`1C`).** Lets a rule slow or count direct text messages and traces. It can't block them outright.
+  A packet sent again within a minute counts once.
+- **Count only (`1D`).** Counts what the rule would have stopped, as `shadow` in `noc rules`, and stops nothing. Later
+  rules still decide.
+
+Rules and all their counts are in RAM only. A restart clears them.
 
 ## In the code
 
@@ -255,5 +278,5 @@ All of it is in `examples/simple_repeater`, except the receiver itself
 
 `NocFilterLink.h` looks for the filter's `FilterFeature.h`. A branch that has both
 needs no more code to join them. The tests that need the filter are in
-`test/repeater/test_noc_filter`. Without the filter they show as one skipped test, so
-on a branch with both, check that nothing in that suite was skipped.
+`test/repeater/test_noc_filter` and `test/repeater/test_noc_targeting`. Without the filter each shows as one
+skipped test, so on a branch with both, check that nothing in those suites was skipped.
