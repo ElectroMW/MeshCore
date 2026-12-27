@@ -3,6 +3,7 @@
 #include "NocTestHelpers.h"
 
 #if NOC_HAS_FILTER
+#include <algorithm>
 #include <functional>
 #include <set>
 #include <SHA256.h>
