@@ -31,8 +31,7 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/setup-build-environment
       - name: Test the release scripts
-        run: python3 -m unittest discover -s scripts/tests -p 'test_validate_release_images.py' &&
-          python3 -m unittest discover -s scripts/tests -p 'test_release_boards.py'
+        run: python3 -m unittest discover -s scripts/tests -p 'test_*.py'
       - name: Keep the release tools from this workflow's commit
         run: mkdir "$RUNNER_TEMP/release-tools" && cp -r scripts release "$RUNNER_TEMP/release-tools/"
       - id: targets
@@ -61,13 +60,19 @@ jobs:
           # The tagged README must list the boards this release type leaves out.
           python3 "$TOOLS/scripts/release_boards.py" check-readme --tag "$TAG" \
             --data "$TOOLS/release/unsupported-boards.json" --readme README.md --repo .
-          pio test -e native_packet_filter -e native_spam_scorer
+          pio project config --json-output > "$RUNNER_TEMP/pio-config.json"
+          # Every native test environment this branch has, the NOC and filter suites in full,
+          # and the flash layout check where the branch has one. Fails on a leak or a failed test.
+          bash "$TOOLS/scripts/run-release-tests.sh" "$RUNNER_TEMP/pio-config.json" "$TOOLS"
           bash build.sh list > "$RUNNER_TEMP/all-targets.txt"
           mkdir -p "$RUNNER_TEMP/release-plan"
           python3 "$TOOLS/scripts/release_boards.py" plan --tag "$TAG" \
             --data "$TOOLS/release/unsupported-boards.json" \
             --names-file "$RUNNER_TEMP/all-targets.txt" \
-            --plan-file "$RUNNER_TEMP/release-plan/targets.txt" --github-output "$GITHUB_OUTPUT"
+            --plan-file "$RUNNER_TEMP/release-plan/targets.txt" \
+            --pio-config "$RUNNER_TEMP/pio-config.json" \
+            --wifi-plan-file "$RUNNER_TEMP/release-plan/wifi-update-targets.txt" \
+            --github-output "$GITHUB_OUTPUT"
           {
             echo "tag=$TAG"
             echo "source=$SOURCE"
@@ -75,7 +80,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: release-plan
-          path: ${{ runner.temp }}/release-plan/targets.txt
+          path: ${{ runner.temp }}/release-plan/
           if-no-files-found: error
           retention-days: 2
 
@@ -116,10 +121,11 @@ jobs:
             FIRMWARE_VERSION=$(sed -nE 's/^[[:space:]]*#define FIRMWARE_VERSION[[:space:]]+"(v[^" ]+)".*/\1/p' "$version_file")
             [[ $FIRMWARE_VERSION =~ ^v[A-Za-z0-9._-]+$ ]]
             export FIRMWARE_VERSION
-            arch=$(jq -er --arg section "env:$target" '
-              .[] | select(.[0] == $section) | .[1][] | select(.[0] == "build_flags") |
-              .[1][] | capture("(?<id>ESP32|NRF52|STM32|RP2040)_PLATFORM").id | ascii_downcase
-            ' /tmp/prebuilt-platformio.json | head -1) || exit 1
+            # Chip family, and whether this target has a Wi-Fi update page (repeater or
+            # room server on ESP32 built with it): the same rule the plan job used.
+            info=$(python3 release-tools/scripts/release_boards.py target-info \
+              --target "$target" --pio-config /tmp/prebuilt-platformio.json) || exit 1
+            read -r arch wifi <<< "$info"
             if ! bash build.sh build-firmware "$target"; then
               echo "::error title=Firmware build failed::$target did not build. If this board cannot run this build, add it to release/unsupported-boards.json; nothing will be attached."
               failed=1
@@ -128,28 +134,25 @@ jobs:
             fi
             base="out/$target-$FIRMWARE_VERSION"
             target_images=$(mktemp -d)
-            dest="$target_images/$target--$arch"
-            case "$arch" in
-              esp32) primary="$base-merged.bin" ;;
-              nrf52|rp2040) primary="$base.uf2" ;;
-              stm32) primary="$base.hex" ;;
-            esac
-            if [[ ! -s $primary ]]; then
-              echo "::error title=Firmware artifact missing::$target"
+            package_args=("$target" "$arch" "$target_images" --base "$base")
+            validation_args=()
+            if [[ $arch == esp32 ]]; then
+              # <target>--esp32.bin is the merged file for USB; <target>--esp32-wifi-update.bin
+              # is the app-only file for the Wi-Fi update page.
+              package_args+=(--app ".pio/build/$target/firmware.bin")
+              validation_args+=(--esp-app ".pio/build/$target/firmware.bin")
+              if [[ $wifi == yes ]]; then
+                package_args+=(--wifi-update)
+                validation_args+=(--require-wifi-update)
+              fi
+            elif [[ $arch == nrf52 && -s .pio/build/$target/firmware.hex ]]; then
+              package_args+=(--hex ".pio/build/$target/firmware.hex")
+            fi
+            if ! python3 release-tools/scripts/package_release_images.py "${package_args[@]}"; then
               failed=1
-              rmdir "$target_images"
-              rm -rf ".pio/build/$target"
+              rm -rf "$target_images" ".pio/build/$target"
               continue
             fi
-            cp "$primary" "$dest.${primary##*.}"
-            if [[ $arch == nrf52 ]]; then
-              if [[ -s $base.zip ]]; then cp "$base.zip" "$dest.zip"; fi
-              if [[ -s .pio/build/$target/firmware.hex ]]; then cp ".pio/build/$target/firmware.hex" "$dest.hex"; fi
-            elif [[ $arch == stm32 && -s $base.bin ]]; then
-              cp "$base.bin" "$dest.bin"
-            fi
-            validation_args=()
-            if [[ $arch == esp32 ]]; then validation_args+=(--esp-app ".pio/build/$target/firmware.bin"); fi
             if python3 release-tools/scripts/validate-release-images.py "$arch" "$target_images" "${validation_args[@]}"; then
               mv "$target_images"/* release-images/
             else
@@ -204,7 +207,8 @@ jobs:
         run: |
           python3 release-tools/scripts/release_boards.py verify --tag "$TAG" \
             --data release-tools/release/unsupported-boards.json \
-            --plan-file release-plan/targets.txt --images release-images
+            --plan-file release-plan/targets.txt --images release-images \
+            --wifi-plan-file release-plan/wifi-update-targets.txt
       - name: Attach files to the firmware release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -221,10 +225,19 @@ jobs:
           sha256sum --strict --check SHA256SUMS.txt
           rm -- "${checksums[@]}"
           images=(*.bin *.zip *.uf2 *.hex)
+          # GitHub allows 1000 assets in a release: the images and SHA256SUMS.txt.
           if (( ${#images[@]} == 0 || ${#images[@]} > 999 )); then
             echo 'The firmware release must have between 1 and 999 image files' >&2
             exit 1
           fi
+          if (( ${#images[@]} > 900 )); then
+            echo "::warning::${#images[@]} image files; GitHub allows 1000 assets in a release."
+          fi
+          # Every image, the Wi-Fi update files included, must be in SHA256SUMS.txt, and nothing else.
+          diff <(printf '%s\n' "${images[@]}" | LC_ALL=C sort) \
+               <(awk '{print $2}' SHA256SUMS.txt | LC_ALL=C sort) ||
+            { echo '::error::SHA256SUMS.txt and the image files do not list the same files.'; exit 1; }
+          echo "Attaching ${#images[@]} image files and SHA256SUMS.txt"
           if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
               --title "$TAG" --notes 'Board-specific firmware images for this tag.'

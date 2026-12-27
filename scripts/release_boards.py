@@ -6,7 +6,10 @@ release/unsupported-boards.json. This script is used by the prebuilt-firmware
 workflow (plan, verify) and by people (readme, check-readme).
 
   plan          choose the targets to build for a tag; print the shards as JSON
-  verify        after building: every planned target has a file, no listed board has one
+  verify        after building: every planned target has a file, no listed board has one,
+                and every repeater or room server on ESP32 has its Wi-Fi update file
+  native-envs   print every native test environment of the tagged source, one per line
+  target-info   print "<arch> <wifi-update yes|no>" for one target, from PlatformIO's config
   readme        print the README section for a release type
   check-readme  fail if the README section is missing or out of date
 """
@@ -46,6 +49,13 @@ README_OTHER = (
     "sensor, terminal chat and Wi-Fi, Ethernet or serial companions, aren't built here.")
 
 
+ARCH_FLAG = re.compile(r'(ESP32|NRF52|STM32|RP2040)_PLATFORM')
+WIFI_UPDATE_SUFFIX = '--esp32-wifi-update.bin'
+# Only these have the Wi-Fi update page ("start ota" in CommonCLI, ESP32Board::startOTAUpdate,
+# built where ADMIN_PASSWORD is set and DISABLE_WIFI_OTA is not): repeaters and room servers.
+WIFI_UPDATE_ROLES = ('repeater', 'room server')
+
+
 class DataError(Exception):
     pass
 
@@ -79,7 +89,10 @@ def board_of(target):
 
 def shippable(names):
     """Every target that a release would build if nothing were unsupported."""
-    return sorted({n for n in names if ROLE_NAME.search(n) and not special_build(n)})
+    # Test environments (native, native_repeater_features, ...) run on the build machine and
+    # are never firmware. A name like native_repeater_features also looks like a repeater.
+    return sorted({n for n in names if ROLE_NAME.search(n) and not special_build(n)
+                   and not n.lower().startswith('native')})
 
 
 def load_data(path):
@@ -139,18 +152,65 @@ def plan(names, release_type, data):
     return targets, left_out
 
 
+def build_flags(config, target):
+    """The build_flags of one environment, from `pio project config --json-output`."""
+    flags = []
+    for section, items in config:
+        if section != f'env:{target}':
+            continue
+        for key, value in items:
+            if key == 'build_flags':
+                flags += [value] if isinstance(value, str) else [str(v) for v in value]
+    return flags
+
+
+def target_info(config, target):
+    """(architecture, whether the target gets an app-only Wi-Fi update file)."""
+    flags = build_flags(config, target)
+    found = next((m.group(1) for m in map(ARCH_FLAG.search, flags) if m), None)
+    if found is None:
+        raise DataError(f'{target}: no chip family in its build flags')
+    arch = found.lower()
+    wifi = (arch == 'esp32' and role_of(target) in WIFI_UPDATE_ROLES
+            and not any(re.search(r'DISABLE_WIFI_OTA', flag) for flag in flags))
+    return arch, wifi
+
+
+def native_test_envs(config):
+    """Every native (host-run) test environment, in the order PlatformIO lists them."""
+    return [section[4:] for section, _ in config if section.startswith('env:native')]
+
+
+def wifi_update_targets(targets, config):
+    return [t for t in targets if target_info(config, t)[1]]
+
+
 def shard(targets, count=12):
     return [{'targets': targets[i::count]} for i in range(min(len(targets), count))]
 
 
-def verify(planned, listed, files):
+def verify(planned, listed, files, wifi_planned=None):
     """Check the finished build. Returns a list of problems (empty means fine).
 
     planned: targets that must each have a file; listed: targets that must have none;
-    files: names of the files that would be attached.
+    files: names of the files that would be attached; wifi_planned: the targets that
+    must each have an app-only Wi-Fi update file, and no other target may have one
+    (None skips this check).
     """
     have = {f.split('--', 1)[0] for f in files if '--' in f}
     problems = []
+    if wifi_planned is not None:
+        wifi_have = {f[:-len(WIFI_UPDATE_SUFFIX)] for f in files if f.endswith(WIFI_UPDATE_SUFFIX)}
+        merged_have = {f[:-len('--esp32.bin')] for f in files if f.endswith('--esp32.bin')}
+        no_wifi = sorted(set(wifi_planned) - wifi_have)
+        if no_wifi:
+            problems.append('No Wi-Fi update file for: ' + ', '.join(no_wifi))
+        extra = sorted(wifi_have - set(wifi_planned))
+        if extra:
+            problems.append('Wi-Fi update files for targets that should not have one: ' + ', '.join(extra))
+        orphans = sorted(wifi_have - merged_have)
+        if orphans:
+            problems.append('Wi-Fi update file without its merged USB file: ' + ', '.join(orphans))
     missing = sorted(set(planned) - have)
     if missing:
         problems.append('No firmware file for: ' + ', '.join(missing)
@@ -257,10 +317,14 @@ def write_readme(path, release_type, data, names):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     sub = parser.add_subparsers(dest='command', required=True)
-    for name in ('plan', 'verify', 'readme', 'check-readme'):
+    for name in ('plan', 'verify', 'readme', 'check-readme', 'target-info', 'native-envs'):
         p = sub.add_parser(name)
         p.add_argument('--data', default='release/unsupported-boards.json')
-        if name in ('plan', 'verify'):
+        if name in ('target-info', 'native-envs'):
+            if name == 'target-info':
+                p.add_argument('--target', required=True)
+            p.add_argument('--pio-config', required=True)
+        elif name in ('plan', 'verify'):
             p.add_argument('--tag', required=True)
         else:
             p.add_argument('--type', choices=RELEASE_TYPES)
@@ -273,13 +337,26 @@ def main(argv=None):
             p.add_argument('--names-file', required=True)
             p.add_argument('--github-output')
             p.add_argument('--plan-file', help='write the planned targets here, one per line')
+            p.add_argument('--pio-config', help='`pio project config --json-output` of the tagged source')
+            p.add_argument('--wifi-plan-file', help='write the targets that get a Wi-Fi update file here')
         if name == 'verify':
             p.add_argument('--plan-file', required=True)
             p.add_argument('--images', required=True)
+            p.add_argument('--wifi-plan-file', help='the targets that must have a Wi-Fi update file')
         if name == 'readme':
             p.add_argument('--write')
     args = parser.parse_args(argv)
     try:
+        if args.command == 'native-envs':
+            envs = native_test_envs(json.loads(Path(args.pio_config).read_text()))
+            if not envs:
+                raise DataError('this source has no native test environment, so the release has no unit tests')
+            print('\n'.join(envs))
+            return 0
+        if args.command == 'target-info':
+            arch, wifi = target_info(json.loads(Path(args.pio_config).read_text()), args.target)
+            print(arch, 'yes' if wifi else 'no')
+            return 0
         data = load_data(args.data)
         if args.command == 'plan':
             rtype = release_type_of(args.tag)
@@ -291,6 +368,12 @@ def main(argv=None):
                       f'out of {args.tag}: {data["reasons"][entry["reason"]]["title"]}')
             if args.plan_file:
                 Path(args.plan_file).write_text('\n'.join(targets) + '\n')
+            if args.wifi_plan_file:
+                if not args.pio_config:
+                    raise DataError('--wifi-plan-file needs --pio-config')
+                config = json.loads(Path(args.pio_config).read_text())
+                Path(args.wifi_plan_file).write_text(
+                    ''.join(t + '\n' for t in wifi_update_targets(targets, config)))
             out = {'targets': json.dumps(targets),
                    'shards': json.dumps(shard(targets), separators=(',', ':'))}
             if args.github_output:
@@ -304,7 +387,8 @@ def main(argv=None):
             rtype = release_type_of(args.tag)
             planned = Path(args.plan_file).read_text().split()
             files = [p.name for p in Path(args.images).iterdir()]
-            problems = verify(planned, unsupported_for(data, rtype), files)
+            wifi = (Path(args.wifi_plan_file).read_text().split() if args.wifi_plan_file else None)
+            problems = verify(planned, unsupported_for(data, rtype), files, wifi)
             for problem in problems:
                 print(f'::error title=Release is not complete::{problem}')
             return 1 if problems else 0
