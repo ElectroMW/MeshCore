@@ -4,6 +4,8 @@
 #include "FakeMesh.h"
 #include "ForkConfig.h"
 #include "HamMode.h"
+#include "helpers/TxPower.h"
+#include <algorithm>
 
 FakeRadio radio_driver;
 RepeaterFeature& hamFeature();
@@ -74,55 +76,80 @@ TEST_F(HamFeatureTest, APrivatePacketIsHeldIfPowerCannotGoBack) {
   EXPECT_EQ(radio_driver.dbm, 10);
 }
 
-// A radio that refuses more than 22 dBm, and `set tx 30` (which the real
-// dispatch writes to the radio itself, then reports through onTxPower()).
-TEST_F(HamFeatureTest, RefusedNormalPowerDoesNotSilenceThePrivatePackets) {
+TEST_F(HamFeatureTest, HamTxRefusesWhatTheRadioCannotDo) {
   radio_driver.refuse_above = 22;
   start(fs);
   run("ham callsign n0call");
   run("ham on");
-  mesh.prefs.tx_power_dbm = 30;
-  radio_driver.setTxPower(30);
-  ham.onTxPower(30);
-  // Private packets go out at the last power that worked, not 30 and not none.
-  EXPECT_TRUE(ham.beforeTransmit(&message));
-  EXPECT_LE(radio_driver.dbm, 22);
-  EXPECT_TRUE(ham.beforeTransmit(&advert));
-  EXPECT_TRUE(ham.beforeTransmit(&message));
-  // `ham off` does not leave the radio refusing sends.
-  run("ham off");
-  EXPECT_TRUE(ham.beforeTransmit(&message));
-  EXPECT_TRUE(ham.beforeTransmit(&advert));
-  EXPECT_LE(radio_driver.dbm, 22);
-  ham.loop(&fs);
+  EXPECT_STREQ(run("ham tx 20"), "OK - ham tx set to 20 dBm");
+  EXPECT_STREQ(run("ham tx 30"), "Err - not a power this node can use");
+  EXPECT_STREQ(run("ham tx"), "ham tx is 20 dBm");
+  EXPECT_EQ(radio_driver.dbm, 10);   // the check put the radio back
 }
 
-TEST_F(HamFeatureTest, RefusedHamPowerFallsBackToNormalPower) {
-  radio_driver.refuse_above = 22;
+// While an SX1276 sends a public packet, neither `ham tx` nor `set tx` can touch
+// its power. The private packet after it must still not go out at ham power.
+TEST_F(HamFeatureTest, APowerCommandWhileSendingLeavesHamPowerNowhere) {
   start(fs);
-  run("ham callsign n0call");
-  run("ham on");
-  run("ham tx 20");
-  // The owner cannot choose it now...
-  EXPECT_STREQ(run("ham tx 30"), "Err - the radio cannot do 30 dBm");
-  EXPECT_STREQ(run("ham tx"), "ham tx is 20 dBm");
-  EXPECT_EQ(radio_driver.dbm, 10);   // the probe put the radio back
-  // ...and a stored 30 (older firmware, or another radio) is not fatal.
-  NativeFS old;
-  HamMode writer;
-  writer.setCallsign("N0CALL");
-  writer.setHamDbm(30);
-  writer.setEnabled(true);
-  ASSERT_TRUE(writer.save(&old));
-  start(old);
-  start(old);
-  EXPECT_STREQ(run("ham tx"), "ham tx is 30 dBm");
+  turnOn();
   EXPECT_TRUE(ham.beforeTransmit(&advert));
-  EXPECT_EQ(radio_driver.dbm, 10);
+  radio_driver.sending = true;
+  EXPECT_STREQ(run("ham tx 5"), "Err - sending a packet, try again");
+  EXPECT_STREQ(run("ham tx"), "ham tx is 27 dBm");
+  radio_driver.setTxPower(5);   // `set tx 5`, refused
+  ham.onTxPower(10);
+  EXPECT_EQ(radio_driver.dbm, 27);
+  radio_driver.sending = false;
   EXPECT_TRUE(ham.beforeTransmit(&message));
   EXPECT_EQ(radio_driver.dbm, 10);
-  run("ham off");   // the feature is shared between tests
-  ham.loop(&fs);
+}
+
+// Every saved normal power with every saved ham power, on two radios: after a
+// restart a private packet and an advert always go out, whichever is first, and
+// never above what was set.
+TEST_F(HamFeatureTest, NoSavedPowersStopPackets) {
+  FakeRadio sx1262, sx1276;
+  sx1262.refuse_below = -9;
+  sx1262.refuse_above = 22;
+  sx1276.refuse_below = -4;
+  sx1276.refuse_above = 20;
+  sx1276.gap = true;
+  for (const FakeRadio& radio : {sx1262, sx1276}) {
+    for (int ham_dbm = -9; ham_dbm <= 30; ham_dbm++) {
+      NativeFS saved;
+      HamMode writer;
+      writer.setCallsign("N0CALL");
+      writer.setHamDbm(ham_dbm);
+      writer.setEnabled(true);
+      ASSERT_TRUE(writer.save(&saved));
+      for (int normal = -128; normal <= 127; normal++) {
+        SCOPED_TRACE(testing::Message() << "tx " << normal << ", ham tx " << ham_dbm);
+        NativeFS disk = saved;
+        store.begin(&disk);
+        radio_driver = radio;
+        // As MyMesh::begin() does it.
+        mesh.prefs.tx_power_dbm = usableTxPower(radio_driver, (int8_t)normal, 10);
+        const int used = mesh.prefs.tx_power_dbm;
+        ham.onTxPower(used);
+        ASSERT_EQ(radio_driver.dbm, used);
+
+        const bool advert_first = normal & 1;
+        if (advert_first) ASSERT_TRUE(ham.beforeTransmit(&advert));
+        ASSERT_TRUE(ham.beforeTransmit(&message));
+        ASSERT_EQ(radio_driver.dbm, used);
+        ASSERT_TRUE(ham.beforeTransmit(&advert));
+        if (radio.accepts(ham_dbm)) ASSERT_EQ(radio_driver.dbm, ham_dbm);
+        else ASSERT_LE(radio_driver.dbm, std::max(ham_dbm, used));
+        if (normal >= radio.refuse_below) ASSERT_LE(used, normal);
+        ASSERT_TRUE(ham.beforeTransmit(&message));
+        ASSERT_EQ(radio_driver.dbm, used);
+        run("ham off");
+        ASSERT_TRUE(ham.beforeTransmit(&message));
+        ASSERT_TRUE(ham.beforeTransmit(&advert));
+        ASSERT_EQ(radio_driver.dbm, used);
+      }
+    }
+  }
 }
 
 TEST_F(HamFeatureTest, ANewNormalPowerIsUsedAtOnce) {

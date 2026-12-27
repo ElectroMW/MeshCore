@@ -17,16 +17,24 @@ class HamFeature : public RepeaterFeature {
     return HamAdvertName(prefs->node_name, prefs->advert_loc_policy != ADVERT_LOC_NONE);
   }
 
-  static bool probeRadio(void*, int8_t dbm) {
+  static const char* whyNotPower(void* ctx, int8_t dbm) {
+    HamFeature& f = *(HamFeature*)ctx;
+    const char* why = NULL;
     radio_driver.setTxPower(dbm);
-    return radio_driver.lastTxPowerOk();
+    if (radio_driver.txPowerBusy()) why = "sending a packet, try again";
+    else if (dbm > TX_POWER_MAX_DBM || !radio_driver.lastTxPowerOk()) why = "not a power this node can use";
+    // Back to the normal power. Ham power is set again before the next public packet.
+    const int8_t normal = f._mesh->getNodePrefs()->tx_power_dbm;
+    radio_driver.setTxPower(normal);
+    f._ham.noteRadioPower(normal, radio_driver.lastTxPowerOk());
+    return why;
   }
 
 public:
   void setup(MyMesh& mesh, ForkConfig& store) override {
     _mesh = &mesh;
     store.addFeature(FORK_FIELD_HAM, _ham);
-    _ham.setPowerProbe(probeRadio, NULL);
+    _ham.setPowerCheck(whyNotPower, this);
   }
 
   void loop(FILESYSTEM* fs) override {
@@ -37,7 +45,10 @@ public:
   }
 
   void onSelfAdvert() override { _ham.noteAdvertOnAir(millis()); }
-  void onTxPower(int8_t dbm) override { _ham.noteRadioPower(dbm, radio_driver.lastTxPowerOk()); }
+  void onTxPower(int8_t dbm) override {
+    _ham.noteRadioPower(dbm, radio_driver.lastTxPowerOk());
+    _ham.checkSavedPower(radio_driver, dbm);
+  }
 
   bool beforeTransmit(mesh::Packet* packet) override {
     return _ham.prepareTransmit(radio_driver, packet, advertName(), _mesh->getNodePrefs()->tx_power_dbm);

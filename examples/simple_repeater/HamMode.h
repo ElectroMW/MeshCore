@@ -15,6 +15,7 @@
 #include <Arduino.h>
 #include <Packet.h>
 #include <helpers/IdentityStore.h>   // FILESYSTEM typedef
+#include <helpers/TxPower.h>
 #include "PersistUtil.h"
 #include "HamModeConfig.h"
 
@@ -67,44 +68,38 @@ public:
   // Result of the normal power write at boot or from `set tx`.
   void noteRadioPower(int8_t dbm, bool ok);
   // The applied-power cache: only write the radio when the chosen class really
-  // changes, so RXPS duty cycle is not torn down on every packet.
-  // A power the radio refuses never blocks a send: ham power falls back to the
-  // normal setting, and a refused normal setting to the last power that worked
-  // (never above the normal setting). False only when nothing could be set.
+  // changes, so RXPS duty cycle is not torn down on every packet. False when the
+  // radio reports a failure: a private packet must not go out at ham power.
   template<class Radio>
   bool prepareTransmit(Radio& radio, const mesh::Packet* pkt, HamAdvertName name, int8_t normal) {
     bool active = isActive(name);
     if (!active && !restore_power) return true;
+    if (active) checkSavedPower(radio, normal);
     int8_t want = active ? activePower(pkt, normal) : normal;
     if (power_known && want == applied_dbm) return true;
-    // After a refused write the chip may be half configured, so the cache
-    // cannot be trusted and the fallback is always written.
-    bool failed = false;
-    int8_t used = want;
-    bool ok = tryPower(radio, want, failed);
-    if (!ok && want != normal) {
-      used = normal;
-      ok = tryPower(radio, normal, failed);
-    }
-    if (!ok && have_last_good && last_good_dbm <= normal &&
-        last_good_dbm != want && last_good_dbm != normal) {
-      used = last_good_dbm;
-      ok = tryPower(radio, used, failed);
-    }
-    power_known = ok;
-    // Anything but the normal power in place means private power is restored
-    // before the next send, including after `ham off`.
-    restore_power = !ok || used != normal;
-    if (ok) applied_dbm = used;
-    return ok;
+    radio.setTxPower(want);
+    power_known = radio.lastTxPowerOk();
+    // Private power is restored before the next send, including after `ham off`.
+    restore_power = !power_known || want != normal;
+    if (power_known) applied_dbm = want;
+    return power_known;
   }
 
-  // Lets `ham tx N` refuse a power the radio cannot do. The probe writes N to
-  // the radio and returns whether it was accepted; HamMode puts the previous
-  // power back afterwards.
-  typedef bool (*PowerProbe)(void* ctx, int8_t dbm);
-  void setPowerProbe(PowerProbe fn, void* ctx) { probe_ = fn; probe_ctx_ = ctx; }
-  bool radioCanDo(int8_t dbm);
+  // Once after settings are loaded: replaces a ham power the radio or the board
+  // doesn't allow. `normal` is what public packets are sent at instead.
+  template<class Radio>
+  void checkSavedPower(Radio& radio, int8_t normal) {
+    if (power_checked || radio.txPowerBusy()) return;
+    power_checked = true;
+    cfg.ham_dbm = usableTxPower(radio, cfg.ham_dbm, normal);
+    radio.setTxPower(normal);
+    noteRadioPower(normal, radio.lastTxPowerOk());
+  }
+
+  // Lets `ham tx N` refuse a power the node can't use: returns why, or NULL.
+  typedef const char* (*PowerCheck)(void* ctx, int8_t dbm);
+  void setPowerCheck(PowerCheck fn, void* ctx) { check_ = fn; check_ctx_ = ctx; }
+  const char* whyNotPower(int8_t dbm) { return check_ ? check_(check_ctx_, dbm) : NULL; }
 
   // Station ID timer. `loop()` arms it on a false-to-true active transition;
   // creating a local advert pushes it out another interval.
@@ -135,7 +130,7 @@ public:
 
   // Used only by the staged-save callbacks in HamMode.cpp.
   const HamCfgRecord& getRecord() const { return cfg; }
-  void applyRecord(const HamCfgRecord& rec) { cfg = rec; rebuildKeys(); }
+  void applyRecord(const HamCfgRecord& rec) { cfg = rec; power_checked = false; rebuildKeys(); }
 
 private:
   struct KnownKey {
@@ -155,23 +150,9 @@ private:
   int8_t private_dbm;
   int8_t applied_dbm;
   bool power_known, restore_power;
-  int8_t last_good_dbm;
-  bool have_last_good;
-  PowerProbe probe_ = NULL;
-  void* probe_ctx_ = NULL;
-
-  template<class Radio>
-  bool tryPower(Radio& radio, int8_t dbm, bool& failed) {
-    if (!failed && power_known && dbm == applied_dbm) return true;
-    radio.setTxPower(dbm);
-    if (radio.lastTxPowerOk()) {
-      last_good_dbm = dbm;
-      have_last_good = true;
-      return true;
-    }
-    failed = true;
-    return false;
-  }
+  bool power_checked;   // cfg.ham_dbm is a power the node can use
+  PowerCheck check_ = NULL;
+  void* check_ctx_ = NULL;
   uint32_t n_public;
   uint32_t n_private;
 

@@ -15,17 +15,23 @@ struct NodePrefs {
 };
 
 struct FakeRadio {
-  int dbm = 10;
-  bool ok = true;
-  int refuse_above = 127;   // a radio that cannot do more than this
+  int dbm = 10;             // LORA_TX_POWER, where begin() leaves the radio
+  bool ok = true;           // false: it reports a failure whatever it is asked
+  int refuse_below = -128, refuse_above = 127;
+  bool gap = false;         // an SX1276 does up to 17, and 20
+  bool sending = false;     // and cannot change its power while it sends
   bool refused = false;
   int writes = 0;
+  bool accepts(int p) const {
+    return p >= refuse_below && p <= refuse_above && !(gap && (p == 18 || p == 19));
+  }
   void setTxPower(int8_t to) {
     writes++;
-    refused = to > refuse_above;
+    refused = sending || !accepts(to);
     if (ok && !refused) dbm = to;
   }
   bool lastTxPowerOk() const { return ok && !refused; }
+  bool txPowerBusy() const { return sending; }
 };
 extern FakeRadio radio_driver;
 

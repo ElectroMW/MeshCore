@@ -280,6 +280,7 @@ struct PowerRadio {
   bool ok = true;
   void setTxPower(int8_t dbm) { writes.push_back(dbm); }
   bool lastTxPowerOk() const { return ok; }
+  bool txPowerBusy() const { return false; }
 };
 
 TEST_F(HamTest, SetTxResyncsCacheAfterPublicTraffic) {
