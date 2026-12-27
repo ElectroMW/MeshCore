@@ -63,6 +63,14 @@
                                       // grace for sender/node clock skew + mesh transit
 #endif
 
+#ifndef FLEET_JOB_STALE_SECS
+  #define FLEET_JOB_STALE_SECS 21600  // a job whose message timestamp is this far
+                                      // (6 h) behind a set node clock is refused
+                                      // as a replay: room for an operator sending
+                                      // a job again late and for clock skew. The
+                                      // persisted replay floor applies regardless
+#endif
+
 #ifndef FLEET_AT_CLOCK_FLOOR
   #define FLEET_AT_CLOCK_FLOOR 1735689600UL   // 2025-01-01 UTC: an RTC below this
                                               // counts as unset; !at scripts are

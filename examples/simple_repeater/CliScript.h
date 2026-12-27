@@ -52,6 +52,18 @@
 // CLI handlers do.
 typedef void (*CliExecFn)(void* ctx, const char* key, char* line, char* reply);
 
+// Commands a fleet script may never run, whoever holds the channel key. A
+// script line executes with serial-console privilege, and the key is shared by
+// every fleet member, so the commands that destroy or leak the node's
+// identity, or shut the admin out, stay with the console and a logged-in
+// admin: `erase` (formats identity and prefs), reading or setting `prv.key`,
+// `password`, `setperm`, and `poweroff`/`shutdown` (an unattended node does
+// not come back). True when `line` is one of them, matched the way the CLI
+// dispatch matches (leading spaces and the companion "xx|" prefix skipped,
+// then a prefix compare).
+bool cliScriptLineDenied(const char* line);
+#define FLEET_DENIED_REPLY "Err - not allowed in a fleet script"
+
 // what a script's !ack directive asked for
 enum CliAckMode {
   CLI_ACK_NONE = 0,    // no directive: run silently
