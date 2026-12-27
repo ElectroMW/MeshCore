@@ -23,4 +23,5 @@ public:
   size_t print(unsigned long v, int = DEC) override { return num("%lld", (long long)v); }
   size_t print(double v, int p = 2) override { char b[48]; snprintf(b, sizeof(b), "%.*f", p, v); return Print::print((const char*)b); }
 };
+#define ATOMIC_STREAM_BASE FileBase   // so that AtomicFile.h's comparer prints numbers too
 #endif

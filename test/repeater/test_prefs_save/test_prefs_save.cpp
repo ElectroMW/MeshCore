@@ -209,6 +209,21 @@ TEST(PrefsSave, FullStorageKeepsTheOldSettingsAndSaysSo) {
   EXPECT_GT(worked, 0);
 }
 
+// A save writes the same pages as before, and a `set` that changes nothing none.
+TEST(PrefsSave, SavesWriteAsFewPagesAsBeforeAndAnUnchangedSetNone) {
+  Disk d;
+  Adafruit_LittleFS fs(d.flash);
+  Node n(&fs);
+  n.run("set name Hill 1");
+  d.flash.writes = 0;
+  for (int i = 0; i < 50; i++) EXPECT_EQ(n.run(i % 2 ? "set name Hill 2" : "set name Hill 3"), "OK");
+  printf("[ info ] 50 saves: %ld flash page writes\n", d.flash.writes);
+  EXPECT_LE(d.flash.writes, 110);   // 2.2 a save, as before this check was added
+  d.flash.writes = 0;
+  for (int i = 0; i < 5; i++) EXPECT_EQ(n.run("set name Hill 2"), "OK");   // the last of the loop
+  EXPECT_EQ(d.flash.writes, 0);
+}
+
 // ------------------------------------------------------------------ ESP32
 // The real SPIFFS library (the commit ESP-IDF 4.4.7 uses) on a simulated flash
 // chip that can lose power at any write or erase. SPIFFS renames a file by
@@ -253,7 +268,7 @@ TEST(PrefsSave, BbnSettingsLoadAndAreKeptBySaves) {
   Node n(&fs);
   expectRest(n.prefs, "saved");
   EXPECT_EQ(changing(n.prefs), "Hill 2|x");
-  EXPECT_FALSE(fs.exists("/prefs.tmp"));   // no copy left behind
+  EXPECT_TRUE(fs.exists("/prefs.tmp"));   // the second copy
 }
 
 // Power goes at every write and erase of a save, and the last of them is lost
@@ -326,6 +341,41 @@ TEST(PrefsSave, ASecondCutDuringRecoveryLosesNothingEither) {
   EXPECT_GE(cases, 50);
 }
 
+// A cut in one save and another in the save after it, which needs each of the
+// two copies to be hit once. Not part of what the fix promises: it is counted so
+// that the figure is known.
+TEST(PrefsSave, TwoCutsInTwoSavesInARow) {
+  long cases = 0, lost = 0;
+  for (long k = 0; k < 90; k++) for (long j = 0; j < 90; j++) {
+    Chip chip = make(0);
+    std::string v0, v1, v2;
+    { fs::FS fs(chip, SZ);
+      Node n(&fs);
+      v0 = changing(n.prefs);
+      chip.ops = 0; chip.cut_at = k;
+      n.run("set name Hill 2");
+      v1 = changing(n.prefs); }
+    if (!chip.dead) break;
+    chip.powerOn();
+    chip.cut_at = j;
+    { fs::FS fs(chip, SZ);
+      Node n(&fs);
+      n.run("set name Hill 3");
+      v2 = changing(n.prefs); }
+    const bool second = chip.dead;
+    chip.powerOn();
+    if (!second) continue;
+    cases++;
+    fs::FS fs(chip, SZ);
+    Node n(&fs);
+    const std::string got = changing(n.prefs);
+    if (!restIntact(n.prefs) || (got.find("Hill \"Top\" 1|") != 0 && got.find("Hill 2|") != 0 && got.find("Hill 3|") != 0)) lost++;
+  }
+  printf("[ info ] two cuts in two saves: %ld cases, %ld lost settings\n", cases, lost);
+  EXPECT_GT(cases, 1000);
+  EXPECT_LT(lost * 20, cases);   // 58 in 770 before the fix, 19 in 1500 after
+}
+
 // Writes and erases that fail from some point on, reported or silently lost.
 TEST(PrefsSave, FailingWritesNeverLoseSettingsOrClaimASaveThatIsNotThere) {
   long hits = 0, notsaved = 0;
@@ -355,7 +405,7 @@ TEST(PrefsSave, FailingWritesNeverLoseSettingsOrClaimASaveThatIsNotThere) {
       const std::string got = changing(n.prefs);
       if (!restIntact(n.prefs) || (got != before && got != after)) { ADD_FAILURE() << "SETTINGS LOST: " << at; continue; }
       if (reply == "OK") EXPECT_EQ(got, after) << "said OK, but after a restart: " << at;
-      else { notsaved++; EXPECT_EQ(reply.find("Err - NOT SAVED"), 0u) << at << ": " << reply; }
+      else { notsaved++; EXPECT_EQ(reply.find("Err - NOT SAVED"), 0u) << at << ": " << reply; }   // either may come back
     }
   }
   printf("[ info ] %ld failing-write cases, %ld said NOT SAVED\n", hits, notsaved);
@@ -379,21 +429,43 @@ TEST(PrefsSave, FullStorageKeepsTheOldSettingsAndSaysSo) {
     Node n(&fs);
     EXPECT_TRUE(restIntact(n.prefs)) << at;
     if (reply == "OK") { saved++; EXPECT_EQ(changing(n.prefs), after) << at; }
-    else { failed++; EXPECT_EQ(reply.find("Err - NOT SAVED"), 0u) << at << ": " << reply; EXPECT_EQ(changing(n.prefs), before) << at; }
+    else {   // after a restart: the old settings, or the new if the temporary copy was whole
+      failed++;
+      EXPECT_EQ(reply.find("Err - NOT SAVED"), 0u) << at << ": " << reply;
+      EXPECT_NE(reply.find("may bring the old settings back"), std::string::npos) << at << ": " << reply;   // "may": the new ones can come back too
+      EXPECT_TRUE(changing(n.prefs) == before || changing(n.prefs) == after) << at;
+    }
   }
   EXPECT_GT(saved, 0);
   EXPECT_GT(failed, 0);
 }
 
-// Flash writes and erases of fifty saves: the wear a save causes.
+// What a save costs the flash, in a steady state: every one of 400 saves changes
+// something. Before the fix (rename): 26.0 writes and erases a save, with 0.11
+// block erases. The copy needs two file writes where the rename needed one and a
+// delete.
 TEST(PrefsSave, ASaveWearsTheFlashLittle) {
   Chip chip = make(0);
   fs::FS fs(chip, SZ);
   Node n(&fs);
+  chip.ops = 0; chip.erases = 0; chip.written = 0;
+  for (int i = 0; i < 400; i++) EXPECT_EQ(n.run(i % 2 ? "set name Hill 2" : "set name Hill 3"), "OK");
+  printf("[ info ] 400 saves: %.1f flash writes and erases a save, %.3f block erases, %.0f bytes programmed\n", chip.ops / 400.0,
+         chip.erases / 400.0, chip.written / 400.0);
+  EXPECT_LE(chip.ops, 400 * 46);
+}
+
+// A `set` that changes nothing writes nothing.
+TEST(PrefsSave, ASetThatChangesNothingWritesNothing) {
+  Chip chip = make(0);
+  fs::FS fs(chip, SZ);
+  Node n(&fs);
+  EXPECT_EQ(n.run("set name Hill 2"), "OK");
   chip.ops = 0;
-  for (int i = 0; i < 50; i++) EXPECT_EQ(n.run(i % 2 ? "set name Hill 2" : "set name Hill 3"), "OK");
-  printf("[ info ] 50 saves: %ld flash writes and erases, %.1f a save\n", chip.ops, chip.ops / 50.0);
-  EXPECT_LE(chip.ops, 50 * 38);   // no more than the rename-based save needed
+  for (int i = 0; i < 5; i++) EXPECT_EQ(n.run("set name Hill 2"), "OK");
+  EXPECT_EQ(chip.ops, 0);
+  EXPECT_EQ(n.run("set name Hill 3"), "OK");
+  EXPECT_GT(chip.ops, 0);
 }
 
 #endif

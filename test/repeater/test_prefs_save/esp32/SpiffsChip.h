@@ -34,6 +34,7 @@ struct Chip {
   bool silent = false;    // these failures look like successes
   bool fail_reads = false;
   long reads = 0;
+  long erases = 0, written = 0;   // block erases, and bytes programmed: what wears the chip
   long bad_read = -1;     // this one goes wrong, counted from 1
   long bad_len = 1;       // and this many in a row, all wrong in the same way
   bool bad_fails = false; // it fails. If not, one byte of it is wrong
@@ -65,6 +66,7 @@ struct Chip {
     if (dead || (size_t)addr + len > mem.size()) return false;
     if (fails(addr, FAIL_WRITES)) return silent;
     const uint32_t n = done(len);
+    written += n;
     remember(addr, n);
     for (uint32_t i = 0; i < n; i++) mem[addr + i] &= ((const uint8_t*)src)[i];
     return !dead;
@@ -73,6 +75,7 @@ struct Chip {
     if (dead || addr % 4096 || len % 4096 || (size_t)addr + len > mem.size()) return false;
     if (fails(addr, FAIL_ERASES)) return silent;
     const uint32_t n = done(len);
+    if (n) erases++;
     remember(addr, n);
     memset(&mem[addr], 0xFF, n);
     return !dead;
