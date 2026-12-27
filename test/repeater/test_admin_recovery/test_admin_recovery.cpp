@@ -52,7 +52,8 @@ struct Repeater {
 };
 
 const std::string WRONG(32, 'A');
-const char BAD_CODE[] = "Error: wrong or expired code, nothing was run. Send admin prepare";
+const char BAD_CODE[] =
+    "Error: wrong or expired code. If you sent it before, check the setting. Send admin prepare";
 const char USED[] = "Error: code already used. Its command ran once, not again: check the setting";
 const char OLD_FORM[] = "Error: send admin prepare alone, then admin confirm <code> <command>";
 const char NO_COMMAND[] = "Error: add the command: admin confirm <code> <command>";
@@ -202,6 +203,26 @@ TEST(AdminRecovery, AReplyIsNoUseForBuildingAConfirm) {
     for (const std::string prefix : {"", "ab|"}) {
       const size_t in_command = header + prefix.size() + 14;
       EXPECT_NE((header + reply.find(code)) % 16, in_command % 16) << reply;
+    }
+  }
+}
+
+// More spaces would move the code to another place in its cipher block: with 14, to where a reply to
+// `ab|admin prepare` has it. So only the one exact form is accepted.
+TEST(AdminRecovery, OnlyOneSpaceIsAcceptedBeforeTheCode) {
+  for (const std::string prefix : {"", "ab|"}) {
+    for (int spaces = 2; spaces <= 32; spaces++) {
+      const std::string gap(spaces, ' ');
+      Repeater r;
+      const std::string code = r.code();
+      EXPECT_EQ(r.send(prefix + "admin confirm" + gap + code + " ver").reply, prefix + BAD_CODE) << spaces;
+      EXPECT_TRUE(r.ran.empty()) << spaces;
+      // Anywhere earlier, it isn't one of the two commands, so the date check applies.
+      for (const std::string& text : {gap.substr(1) + prefix + "admin confirm " + code + " ver",
+                                      prefix + gap.substr(1) + "admin confirm " + code + " ver",
+                                      prefix + "admin" + gap + "confirm " + code + " ver"})
+        EXPECT_FALSE(AdminRecovery::isRecovery(text.c_str())) << text;
+      EXPECT_EQ(r.send(prefix + Repeater::confirm(code, "ver")).run, "ver") << spaces;   // still live
     }
   }
 }
