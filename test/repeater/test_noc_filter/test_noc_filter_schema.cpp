@@ -62,6 +62,12 @@ protected:
         .receiveGroupData(nullptr, plain.data(), plain.size(), verified);
   }
 
+  // The part applies, and one rule in it is left out.
+  void leavesOut(const std::vector<uint8_t>& target, uint32_t revision) {
+    EXPECT_EQ(send(target, revision), Result::Applied);
+    EXPECT_EQ(handler.skippedRules(), 1u);
+  }
+
   uint8_t packet(uint8_t type, uint8_t route = ROUTE_TYPE_FLOOD) {
     auto pkt = makePacket(route, type);
     return filter.checkPacket(&pkt, millis(), nullptr, 10);
@@ -85,7 +91,7 @@ TEST_F(NocFilterTest, FixedProfilesAndClearUseLocalFilterOrder) {
 }
 
 TEST_F(NocFilterTest, MalformedPartIsAtomicAndReceivableAgain) {
-  EXPECT_EQ(send(all({0x13, 0xE0, 4, 0x31, 1, 1, 0xFF})), Result::Rejected);
+  EXPECT_EQ(send(all({0x13, 0xE0, 4, 0x31, 1, 2, 0x01})), Result::Rejected);   // a length past the end
   EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_ALLOW);
   ASSERT_EQ(send(all({0x13})), Result::Applied);
   EXPECT_EQ(send(all({0x13})), Result::Replay);
@@ -236,7 +242,7 @@ TEST_F(NocFilterTest, ChannelAliasesMatchOnlyTheirConfiguredLocalKeys) {
     EXPECT_EQ(filter.checkContent(&packet, PAYLOAD_TYPE_GRP_TXT, hashtagPublic, text.data, text.len, nullptr),
               FILTER_ACT_ALLOW);
   }
-  EXPECT_EQ(send(all({0xE0, 7, 0x31, 1, 1, 0x08, 2, 1, 'a'}), Epoch + 8), Result::Rejected);
+  leavesOut(all({0xE0, 7, 0x31, 1, 1, 0x08, 2, 1, 'a'}), Epoch + 8);   // an eighth alias
 }
 
 TEST_F(NocFilterTest, NamedChannelAndHashRulesUseSeparateMatchingPaths) {
@@ -304,13 +310,14 @@ TEST_F(NocFilterTest, EntryRelayGroupRuleMatchesOnlyFirstFloodHopOnSelectedChann
   EXPECT_EQ(verdict(publicChannel), FILTER_ACT_ALLOW);
 }
 
-TEST_F(NocFilterTest, EntryRelayRejectsMalformedFieldsAndStillRequiresChannelOrType) {
-  EXPECT_EQ(send(all({0xE0, 6, 0x36, 1, 1, 1, 0x0B, 0})), Result::Rejected);
-  EXPECT_EQ(send(all({0xE0, 10, 0x36, 1, 1, 1, 0x0B, 4, 1, 2, 3, 4})), Result::Rejected);
-  EXPECT_EQ(send(all({0xE0, 10, 0x36, 1, 1, 1, 0x0B, 1, 0x08, 0x0B, 1, 0x09})), Result::Rejected);
-  EXPECT_EQ(send(all({0xE0, 4, 0x36, 0x0B, 1, 0x08})), Result::Rejected);
-  EXPECT_EQ(send(all({0xE3, 4, 0x36, 0x0B, 1, 0x08})), Result::Rejected);
-  EXPECT_EQ(send(all({0x13})), Result::Applied);
+TEST_F(NocFilterTest, EntryRelayLeavesOutBadLengthsAndStillRequiresChannelOrType) {
+  leavesOut(all({0xE0, 6, 0x36, 1, 1, 1, 0x0B, 0}), Epoch);
+  leavesOut(all({0xE0, 10, 0x36, 1, 1, 1, 0x0B, 4, 1, 2, 3, 4}), Epoch + 1);
+  EXPECT_EQ(send(all({0xE0, 10, 0x36, 1, 1, 1, 0x0B, 1, 0x08, 0x0B, 1, 0x09}), Epoch + 2), Result::Rejected);
+  leavesOut(all({0xE0, 4, 0x36, 0x0B, 1, 0x08}), Epoch + 2);
+  leavesOut(all({0xE3, 4, 0x36, 0x0B, 1, 0x08}), Epoch + 3);
+  EXPECT_EQ(handler.ruleCount(millis()), 0);
+  EXPECT_EQ(send(all({0x13}), Epoch + 4), Result::Applied);
 }
 
 TEST_F(NocFilterTest, EntryRelayPacketRuleCanBeUpdatedClearedAndExpired) {
@@ -371,9 +378,9 @@ TEST_F(NocFilterTest, UnsupportedRulesAndFutureRecordsDoNotRejectOtherRules) {
   EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_ALLOW);
   EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_DROP);
 
-  // A malformed field later in the same part must preserve every old rule.
+  // Broken framing later in the same part must preserve every old rule.
   EXPECT_EQ(send(all({0xE2, 1, 0x13, 0xE4, 3, 0x00}), Epoch + 2), Result::Rejected);
-  EXPECT_EQ(send(all({0xE2, 1, 0x13, 0xE3, 10, 0x36, 8, 2, 1, 0, 0xFF, 0, 0x14, 1, 0}),
+  EXPECT_EQ(send(all({0xE2, 1, 0x13, 0xE3, 10, 0x36, 8, 2, 1, 0, 0xFF, 0, 0x14, 2, 4}),
                  Epoch + 2), Result::Rejected);
   EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_DROP);
   ASSERT_EQ(send(all({0xE0, 7, 0x38, 1, 1, 1, 0xFE, 1, 7, 0x12}), Epoch + 2), Result::Applied);
@@ -400,12 +407,10 @@ TEST_F(NocFilterTest, PathChainsHonorAnchorsAndRequireCompleteHashes) {
     tooShort.path[1] = 0xB1;
     EXPECT_EQ(filter.checkPacket(&tooShort, millis(), nullptr), FILTER_ACT_ALLOW);
   }
-  EXPECT_EQ(send(all({0xE3, 13, 0x38, 8, 2, 1, 0, 0x0B, 1, 0xAA, 0x0E, 3, 0, 1, 0xAA}),
-                 Epoch + 4), Result::Rejected);
-  EXPECT_EQ(send(all({0xE3, 12, 0x38, 8, 2, 1, 0, 0x0B, 2, 0xAA, 0xBB, 0x11, 1, 1}),
-                 Epoch + 4), Result::Rejected);
+  leavesOut(all({0xE3, 13, 0x38, 8, 2, 1, 0, 0x0B, 1, 0xAA, 0x0E, 3, 0, 1, 0xAA}), Epoch + 4);
+  leavesOut(all({0xE3, 12, 0x38, 8, 2, 1, 0, 0x0B, 2, 0xAA, 0xBB, 0x11, 1, 1}), Epoch + 5);
   ASSERT_EQ(send(all({0xE3, 12, 0x38, 8, 2, 1, 0, 0x11, 1, 2, 0x0B, 2, 0xAA, 0xBB}),
-                 Epoch + 4), Result::Applied);
+                 Epoch + 6), Result::Applied);
   auto flood = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ, 10, 2, 1);
   flood.path[0] = 0xAA;
   flood.path[1] = 0xBB;
@@ -456,17 +461,16 @@ TEST_F(NocFilterTest, ForwardExemptsOnlyThisPublisherAndRespectsLocalRules) {
   EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);
   EXPECT_EQ(filter.getNumRules(), 1);
   EXPECT_EQ(local->action, FILTER_ACT_DROP);
-  EXPECT_EQ(send(all({0xE3, 12, 0x31, 8, 2, 1, 0, 0x0C, 1, 1, 4, 2, 60, 0}), Epoch + 5),
-            Result::Rejected);
-  EXPECT_EQ(send(all({0xE3, 14, 0x31, 8, 2, 0x10, 0, 0x0C, 1, 1, 4, 2, 60, 0, 0x0A, 0}), Epoch + 5),
-            Result::Rejected);
+  leavesOut(all({0xE3, 12, 0x31, 8, 2, 1, 0, 0x0C, 1, 1, 4, 2, 60, 0}), Epoch + 5);
+  leavesOut(all({0xE3, 14, 0x31, 8, 2, 0x10, 0, 0x0C, 1, 1, 4, 2, 60, 0, 0x0A, 0}), Epoch + 6);
 }
 
 TEST_F(NocFilterTest, LeaseEndpointsAndOrderOnlyRenewalKeepCountersAndThrottle) {
   const auto lease = [](uint8_t units) {
     return all({0xE3, 8, 0x31, 8, 2, 1, 0, 0x14, 1, units});
   };
-  for (uint8_t units : {0, 0x61}) EXPECT_EQ(send(lease(units)), Result::Rejected);
+  leavesOut(lease(0), Epoch - 2);
+  leavesOut(lease(0x61), Epoch - 1);
   ASSERT_EQ(send(lease(1)), Result::Applied);
   g_mock_millis = 15 * 60 * 1000 - 1;
   EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);
@@ -520,9 +524,8 @@ TEST_F(NocFilterTest, ExactNameAndNodeFieldsAreMatchedOrSkippedByCapability) {
   EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_ALLOW);
 #endif
   EXPECT_EQ(verdict("Alice2"), FILTER_ACT_ALLOW);
-  EXPECT_EQ(send(all({0xE0, 10, 0x37, 1, 1, 1, 2, 1, 'A', 0x12, 1, 'A'}), Epoch + 2), Result::Rejected);
-  EXPECT_EQ(send(all({0xE3, 13, 0x3A, 8, 2, 0x10, 0, 6, 1, 1, 0x13, 3, 1, 1, 1}), Epoch + 2),
-            Result::Rejected);
+  leavesOut(all({0xE0, 10, 0x37, 1, 1, 1, 2, 1, 'A', 0x12, 1, 'A'}), Epoch + 2);
+  leavesOut(all({0xE3, 13, 0x3A, 8, 2, 0x10, 0, 6, 1, 1, 0x13, 3, 1, 1, 1}), Epoch + 3);
 }
 
 TEST_F(NocFilterTest, GeneralPacketRuleUsesFloodRouteHopRangeAndUnknownTypeBits) {
@@ -630,12 +633,19 @@ TEST_F(NocFilterTest, LiteralAndNameListRequireDecryptedText) {
   EXPECT_NE(strstr(reply, "schema=01 id=31 drops=1"), nullptr);
 }
 
-TEST_F(NocFilterTest, InvalidAdditiveFieldsRejectWholePart) {
-  EXPECT_EQ(send(all({0x13, 0xE0, 8, 0x31, 1, 1, 1, 0x16, 2, 3, 'a'})), Result::Rejected);
-  EXPECT_EQ(send(all({0x13, 0xE0, 8, 0x31, 1, 1, 1, 0x17, 2, 2, 'a'})), Result::Rejected);
-  EXPECT_EQ(send(all({0x13, 0xE0, 8, 0x31, 1, 1, 1, 0x18, 2, 2, 1})), Result::Rejected);
-  EXPECT_EQ(send(all({0x13, 0xE0, 9, 0x31, 1, 1, 1, 0x15, 0, 0x0C, 1, 1})), Result::Rejected);
-  EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_ALLOW);
+TEST_F(NocFilterTest, InvalidAdditiveFieldsLeaveOutOnlyTheirOwnRule) {
+  const std::vector<uint8_t> bad[] = {
+    all({0x13, 0xE0, 8, 0x31, 1, 1, 1, 0x16, 2, 3, 'a'}),
+    all({0x13, 0xE0, 8, 0x31, 1, 1, 1, 0x17, 2, 2, 'a'}),
+    all({0x13, 0xE0, 8, 0x31, 1, 1, 1, 0x18, 2, 2, 1}),
+    all({0x13, 0xE0, 9, 0x31, 1, 1, 1, 0x15, 0, 0x0C, 1, 1}),
+  };
+  uint32_t revision = Epoch;
+  for (const auto& target : bad) {
+    leavesOut(target, revision++);
+    EXPECT_EQ(handler.ruleCount(millis()), 1);
+    EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_DROP);
+  }
 }
 
 TEST_F(NocFilterTest, ExactNameListFollowsExactNameRulesForControlBytesAndUtf8) {
@@ -643,13 +653,14 @@ TEST_F(NocFilterTest, ExactNameListFollowsExactNameRulesForControlBytesAndUtf8) 
   const auto withName = [](uint8_t first, uint8_t second) {
     return all({0xE0, 9, 0x31, 1, 1, 1, 0x17, 3, 2, first, second});
   };
+  uint32_t revision = Epoch - 10;
   for (const uint8_t bad : {uint8_t(0x09), uint8_t(0x0A), uint8_t(0x1F), uint8_t(0x7F)}) {
-    EXPECT_EQ(send(withName('a', bad), Epoch, nullptr, nullptr, 1, nullptr, 0, 2), Result::Rejected) << int(bad);
+    leavesOut(withName('a', bad), revision++);
   }
   // Truncated and stray UTF-8 bytes.
-  EXPECT_EQ(send(withName(0xC3, 'a'), Epoch, nullptr, nullptr, 1, nullptr, 0, 2), Result::Rejected);
-  EXPECT_EQ(send(withName('a', 0xFF), Epoch, nullptr, nullptr, 1, nullptr, 0, 2), Result::Rejected);
-  EXPECT_EQ(send(withName(0x80, 'a'), Epoch, nullptr, nullptr, 1, nullptr, 0, 2), Result::Rejected);
+  leavesOut(withName(0xC3, 'a'), revision++);
+  leavesOut(withName('a', 0xFF), revision++);
+  leavesOut(withName(0x80, 'a'), revision++);
   // A valid two-byte UTF-8 character and plain ASCII still apply.
   EXPECT_EQ(send(withName(0xC3, 0xAB), Epoch, nullptr, nullptr, 1, nullptr, 0, 2), Result::Applied);
   EXPECT_EQ(send(withName('A', 'l'), Epoch + 1, nullptr, nullptr, 1, nullptr, 0, 2), Result::Applied);

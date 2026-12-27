@@ -63,8 +63,8 @@ revision, present only for a fresh signed part (applied, rejected, unsupported, 
 A part refused as `replay`, `tooold` or `toonew` and an untrusted or invalid frame carry none.
 `ago` is seconds since it arrived. The result is
 kept in RAM only. `skipped` appears only when the latest applied update held rules this repeater
-left out, and counts them over all parts of that update. A rule is left out if it uses a field this
-build lacks, or a channel tag while `chanhash` is `off`. Anyone can send junk on the public channel,
+left out, and counts them over all parts of that update. A rule is left out if it holds anything this
+build doesn't accept (see "What is refused and what is left out"), or a channel tag while `chanhash` is `off`. Anyone can send junk on the public channel,
 which changes `last` to `invalid` or `untrusted` and does nothing else. Check `noc rules` too. With
 `filter off`, feed rules don't act, although `last` can still say `applied`. `clock` is `ok`, `unset`, or `off` if the clock check is off. Fields are appended, so parse by `key=value`.
 Schema IDs are two-digit hexadecimal values separated by commas, or `none`
@@ -161,7 +161,7 @@ Schema 01 version 01 supports flooded request and advert profiles (`12` and
 (`E2 01 <id>`). It shares the local filter evaluator and keeps up to eight feed
 rules in a separate RAM table. Manual rules run first. Extended rules require a
 locally configured alias channel and support sender and text patterns, throttle,
-and hop bounds. A malformed or over-capacity part applies no rules. The
+and hop bounds. A part with broken framing, or with more rules than fit, applies no rules. The
 [protocol diagrams](https://github.com/ElectroMW/meshcore-noc-protocol/tree/main)
 show the rule fields, aliases and target encodings.
 
@@ -177,10 +177,20 @@ Rules for requests and transit direct messages use aggregate throttles.
 Both E0 and E3 support first-relay and path-chain matches, payload length,
 region and path width. Rules can set an order and a lease of 15 minutes to
 24 hours. E0 still needs a channel selector and E3 still needs a payload-type
-mask. Unsupported fields skip the rule and clear its previous version from
-the same publisher and schema. Malformed fields reject the matching part.
+mask. A rule this build doesn't accept is left out, and its previous version
+from the same publisher and schema is cleared.
 This build skips exact sender name (`12`) and node prefix (`13`) rules because its local
 filter engine lacks those predicates, even though `noc caps` reports `fields=18`.
+
+**What is refused and what is left out**
+
+- The whole part is refused, and nothing in it applies, when its bytes can't be told apart: field tag `00`,
+  a field given twice, a length past the end, bytes left over, a rule ID that isn't allowed or is used twice, or
+  a record that isn't a rule and isn't `E4` to `EF`. It's refused too if the rules that do apply don't fit.
+- Anything else wrong or new inside one rule leaves out that whole rule: a length, flag, value, combination or
+  field this build doesn't know. The other rules apply. The repeater never drops only the field, because the
+  rest of the rule would then match more than was signed. A rule that is left out takes no place.
+- An unused bit in the packet-type mask (`08`) isn't an error. It matches a packet type nobody sends yet.
 
 A matching admin rule is final. A feed forward exempts the packet from later
 rules by the same publisher and leaves the owner's controls in force. Feed

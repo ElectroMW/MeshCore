@@ -20,6 +20,7 @@ inline uint32_t& mockShaFinalizeCount() {
 class SHA256 {
   uint8_t _state[32];
   size_t _len;
+  uint32_t _mac = 2166136261u;
 public:
   SHA256() : _len(0) { memset(_state, 0, sizeof(_state)); }
 
@@ -29,6 +30,7 @@ public:
       uint8_t b = bytes[i];
       _state[_len % 32] ^= b;
       _state[(_len + 1) % 32] += (uint8_t)((b >> 1) | (b << 7));
+      _mac = (_mac ^ b) * 16777619u;
       _len++;
     }
   }
@@ -40,6 +42,14 @@ public:
     }
   }
 
-  void resetHMAC(const uint8_t* key, size_t keyLen) {}
-  void finalizeHMAC(const uint8_t* key, size_t keyLen, uint8_t* hash, size_t hashLen) {}
+  // Not an HMAC either, but the result depends on every byte of the key and the
+  // data. Not counted above.
+  void resetHMAC(const uint8_t* key, size_t keyLen) {
+    _mac = 2166136261u;
+    update(key, keyLen);
+  }
+  void finalizeHMAC(const uint8_t* key, size_t keyLen, uint8_t* hash, size_t hashLen) {
+    update(key, keyLen);
+    for (size_t i = 0; i < hashLen; i++) hash[i] = (uint8_t)(_mac >> (8 * (i % 4)));
+  }
 };
