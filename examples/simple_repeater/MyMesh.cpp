@@ -1123,6 +1123,11 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
 void MyMesh::begin(FILESYSTEM *fs) {
   mesh::Mesh::begin();
   _fs = fs;
+#if defined(ESP32) && !defined(WITH_MQTT_OBSERVER)
+  // No background filesystem user is running during these boot loads: one directory
+  // listing replaces a lookup for every file that is not there (PersistUtil.h).
+  const ScopedBootFileIndex bootFiles(fs);
+#endif
   // load persisted prefs
   _cli.loadPrefs(_fs);
   acl.load(_fs, self_id);
