@@ -140,13 +140,14 @@ TEST(E22pBuilds, EveryE22pThirtyDbmBoardSetsTheLimitAndStartsAtIt) {
   }
 }
 
-TEST(E22pBuilds, TheXiaoE22pRepeaterStartsAtFiveNotTwentyTwo) {
+TEST(E22pBuilds, TheXiaoE22pRepeaterStartsAtFiveAndSetsTheLimit) {
   const std::string ini = readFile("variants/xiao_nrf52/platformio.ini");
   ASSERT_FALSE(ini.empty()) << "run from the project folder";
   const std::string env = section(ini, "[env:Xiao_nrf52_E22P_repeater]");
   ASSERT_FALSE(env.empty());
   EXPECT_NE(env.find("build_unflags = -D LORA_TX_POWER=22"), std::string::npos);
   EXPECT_NE(env.find("-D LORA_TX_POWER=5"), std::string::npos);
+  EXPECT_NE(env.find("-D MAX_LORA_TX_POWER=20"), std::string::npos);
   EXPECT_NE(env.find("extends = env:Xiao_nrf52_repeater"), std::string::npos);
 }
 
