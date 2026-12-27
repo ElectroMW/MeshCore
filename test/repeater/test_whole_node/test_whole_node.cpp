@@ -408,6 +408,140 @@ TEST_F(WholeNode, EveryWaitingFleetMessageIsProtectedNotOnlyTheNewest) {
   EXPECT_EQ(counts(), std::make_pair(before.first + 3, before.second));
 }
 
+// ---------------------------------------------------------------- a feed rule on a # channel nobody here added
+
+static void hashtagKey(const char* name, uint8_t (&secret)[32], uint8_t& tag) {
+  memset(secret, 0, sizeof(secret));
+  mesh::Utils::sha256(secret, 16, (const uint8_t*)name, strlen(name));
+  mesh::Utils::sha256(&tag, 1, secret, 16);
+}
+static Bytes channelText(const char* name, const std::string& body, uint32_t ts) {
+  uint8_t secret[32], data[200] = {}, p[255];
+  hashtagKey(name, secret, p[0]);
+  memcpy(data, &ts, 4);
+  memcpy(data + 5, body.data(), body.size());
+  return wire(PAYLOAD_TYPE_GRP_TXT, p, 1 + mesh::Utils::encryptThenMAC(secret, p + 1, data, 5 + body.size()));
+}
+// One signed feed part for everyone.
+static Bytes feedPart(const mesh::LocalIdentity& noc, uint32_t revision, const Bytes& records) {
+  Bytes m{0xB7, 0xFF, uint8_t(revision), uint8_t(revision >> 8), uint8_t(revision >> 16), uint8_t(revision >> 24), 0, 1, 1,
+          0, uint8_t(records.size())};
+  m.insert(m.end(), records.begin(), records.end());
+  uint8_t signature[64], secret[32], p[255];
+  noc.sign(signature, m.data(), m.size());
+  Bytes plain{0xB7, 0xFF, uint8_t(m.size() - 2 + 64)};
+  plain.insert(plain.end(), m.begin() + 2, m.end());
+  plain.insert(plain.end(), signature, signature + 64);
+  hashtagKey("#noc", secret, p[0]);
+  return wire(PAYLOAD_TYPE_GRP_DATA, p, 1 + mesh::Utils::encryptThenMAC(secret, p + 1, plain.data(), plain.size()));
+}
+
+TEST_F(WholeNode, AFeedRuleOnAChannelNobodyAddedIsSeenByNothingElse) {
+  mesh::LocalIdentity noc(&rng);
+  char hex[65];
+  mesh::Utils::toHex(hex, noc.pub_key, 32);
+  std::string seen[2], relays[2];
+  for (int with : {0, 1}) {   // the same traffic, with a rule on another channel and with one on #far
+    SetUp();
+    start();
+    auto usb = [&](const std::string& command) {   // for the noc commands
+      char in[200], reply[400] = "";
+      strcpy(in, command.c_str());
+      node.mesh->handleCommand(0, in, reply, nullptr, &Serial);
+      return std::string(reply);
+    };
+    cmd("filter flow reset");
+    EXPECT_STARTS(cmd("filter on"), "OK");
+    EXPECT_STARTS(cmd("filter spam drop"), "OK");
+    EXPECT_STARTS(cmd("filter add action=drop text=secret"), "OK");
+    EXPECT_STARTS(usb(std::string("noc trust ") + hex), "OK");
+    fleetOn();
+    cmd("bot on");
+    const std::string channels = cmd("filter chan list");
+    node.run(5000);
+    const auto files = LittleFS.files;
+    const uint8_t last = with ? 'r' : 'x';
+    radio_driver.in.push_back(feedPart(noc, rtc_clock.getCurrentTime(),
+        {0xE0, 14, 0x31, 7, 4, '#', 'f', 'a', last, 2, 5, '^', 'S', 'p', 'a', 'm'}));
+    node.run(6000);
+    EXPECT_NE(usb("noc rules").find("1/1 schema=01 id=31 drops=0"), std::string::npos) << usb("noc rules") << usb("noc caps");
+    cmd("filter stats reset");
+    auto relayed = [&](const char* channel, const char* body) {
+      radio_driver.out.clear();
+      radio_driver.in.push_back(channelText(channel, body, rtc_clock.getCurrentTime()));
+      node.run(9000);
+      return radio_driver.out.size();
+    };
+    for (const char* body : {"Alice: hello", "Bob: a secret", "Bob: !ping", "Alice: ping", "Rover: test"}) {
+      relays[with] += std::to_string(relayed("#far", body)) + std::to_string(relayed("#near", body));
+    }
+    for (const char* c : {"filter", "filter stats", "filter list", "filter get 0", "filter spam", "filter spam last",
+                          "filter flow", "filter chan list", "fleet", "bot"}) seen[with] += cmd(c) + "\n";
+    EXPECT_EQ(relayed("#far", "Spammer: buy"), with ? 0u : 1u);
+    EXPECT_EQ(relayed("#near", "Spammer: buy"), 1u);
+    if (with) EXPECT_NE(usb("noc rules").find(" drops=1 "), std::string::npos) << usb("noc rules");
+    EXPECT_EQ(cmd("filter chan list"), channels);
+    node.run(10000);
+    EXPECT_TRUE(LittleFS.files == files);
+    usb("noc reset");
+  }
+  EXPECT_EQ(relays[0], relays[1]);
+  EXPECT_EQ(seen[0], seen[1]);
+}
+
+// A feed rule stops a message being relayed. It never keeps it from the owner's bot or fleet.
+TEST_F(WholeNode, AFeedRuleSilencesNeitherTheBotNorTheFleet) {
+  mesh::LocalIdentity noc(&rng);
+  char hex[65];
+  mesh::Utils::toHex(hex, noc.pub_key, 32);
+  start();
+  const auto usb = [&](const std::string& command) {
+    char in[200], reply[400] = "";
+    strcpy(in, command.c_str());
+    node.mesh->handleCommand(0, in, reply, nullptr, &Serial);
+    return std::string(reply);
+  };
+  EXPECT_STARTS(cmd("filter on"), "OK");
+  EXPECT_STARTS(cmd("bot chan #far"), "OK");
+  EXPECT_STARTS(cmd("bot on"), "OK");
+  EXPECT_STARTS(usb(std::string("noc trust ") + hex), "OK");
+  uint32_t revision = rtc_clock.getCurrentTime();
+  const auto rules = [&](const Bytes& records) {
+    radio_driver.in.push_back(feedPart(noc, revision++, records));
+    node.run(6000);
+    EXPECT_NE(usb("noc rules").find("1/1 schema=01 id=31 drops=0"), std::string::npos) << usb("noc rules") << usb("noc caps");
+  };
+  const auto sent = [&](const char* body) {   // texts out: the message relayed, and the bot's answer
+    node.run(60000);
+    radio_driver.out.clear();
+    radio_driver.in.push_back(channelText("#far", body, rtc_clock.getCurrentTime()));
+    node.run(20000);
+    int texts = 0;   // not the node's own adverts
+    for (const auto& packet : radio_driver.out) texts += ((packet[0] >> PH_TYPE_SHIFT) & PH_TYPE_MASK) == PAYLOAD_TYPE_GRP_TXT;
+    return texts;
+  };
+  EXPECT_EQ(sent("Alice: ping"), 2);
+  rules({0xE0, 13, 0x31, 7, 4, '#', 'f', 'a', 'r', 3, 4, 'p', 'i', 'n', 'g'});
+  EXPECT_EQ(sent("Bob: ping"), 1);
+  EXPECT_NE(usb("noc rules").find(" drops=1 "), std::string::npos) << usb("noc rules");
+
+  // Every group text, whatever its channel.
+  rules({0xE3, 5, 0x31, 8, 2, 0x20, 0});
+  EXPECT_EQ(sent("Carol: ping"), 1);
+  fleetOn();
+  const auto ran = [&] { const std::string r = cmd("fleet"); return atoi(r.c_str() + r.find("scripts ran:") + 12); };
+  const int before = ran();
+  radio_driver.in.push_back(fleetPacket("!id feed1\nver", rtc_clock.getCurrentTime()));
+  node.run(6000);
+  EXPECT_EQ(ran(), before + 1) << cmd("fleet");
+
+  // The owner's own rule hides the message from the bot, as it always did.
+  EXPECT_STARTS(cmd("filter add action=drop text=ping"), "OK");
+  EXPECT_EQ(sent("Dave: ping"), 0);
+  usb("noc reset");
+  cmd("bot off");
+}
+
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
