@@ -47,7 +47,8 @@ won't start.
 | nRF52 | `--nrf52.uf2` | USB |
 | RP2040, such as the Pico W | `--rp2040.uf2` | USB. These boards have no wireless update |
 
-**Never put the USB file on the Wi-Fi page.** The repeater may not start again until you flash it over USB.
+**Never put the USB file on the Wi-Fi page.** It won't install. In our tests the repeater restarted on its old
+firmware, but don't rely on that.
 
 Is your board not there? See [Boards this build doesn't support](./README.md#boards-this-build-doesnt-support).
 
@@ -74,14 +75,20 @@ This keeps your repeater's identity and settings. On some boards, flashing over 
 3. Join the Wi-Fi network `MeshCore-OTA`. It has no password. If your phone warns that it has no
    internet, stay connected.
 4. Open the address from the reply in a browser. Leave **Firmware** selected, not Filesystem. Choose the file.
-5. Wait. **The page may simply lose its connection**, whether the update worked or was refused. The
-   repeater restarts either way.
-6. Give it a minute, then [check that it worked](#first-steps-afterwards). If it was refused, the repeater
+5. Wait about a minute. **The page may stay at 100% or lose its connection**, whether the update worked or was
+   refused. The repeater restarts either way.
+6. Give the repeater a minute to start, then [check that it worked](#first-steps-afterwards). If it was refused, the repeater
    is still running its old firmware. Check that you have the right file and try again.
 
 ### From standard MeshCore over Bluetooth (nRF52)
 
 This keeps your repeater's identity and settings.
+
+**Do this only when you can stay close until it finishes, and could reach the repeater with a USB cable if you
+had to.** If the upload breaks off partway, most boards then turn Bluetooth off and wait for USB. The identity
+and settings are still safe. The MeshCore FAQ recommends the
+[OTAFIX bootloader](https://github.com/oltaco/Adafruit_nRF52_Bootloader_OTAFIX), which lets you try again over
+Bluetooth instead. Install it before you put a repeater somewhere hard to reach.
 
 1. Download the `--nrf52.zip` file to your phone. Don't unzip it.
 2. Install Nordic's free app, **nRF Device Firmware Update**. In its settings, turn on **Packet receipt
@@ -89,10 +96,11 @@ This keeps your repeater's identity and settings.
 3. In the MeshCore app, log in to the repeater as admin and open its command line. Send `start ota`. The
    reply starts `OK - mac:`.
 4. Stand near the repeater. In the Nordic app, choose the zip file, select your repeater and tap **Upload**.
-   It can take a few minutes.
+   It can take 5 to 10 minutes. Don't walk away or close the app.
 5. Give the repeater a minute to start, then [check that it worked](#first-steps-afterwards).
 
-If the upload fails, try it again. The
+**If the upload breaks off,** try it again once. If the app can't find the repeater, connect it by USB. It appears as
+a USB drive: copy the `--nrf52.uf2` file to it. If no drive appears, press **RESET** twice quickly. The
 [MeshCore FAQ](./docs/faq.md#7-other-questions) has more tips.
 
 ### Over USB
