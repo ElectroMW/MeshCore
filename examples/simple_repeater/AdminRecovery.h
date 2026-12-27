@@ -14,7 +14,8 @@
 //   ever applied to a live code that comes with a command to run.
 // - The key and the 16-byte cipher blocks are the same in both directions, so an answer must not
 //   hold blocks that a confirm could be built from. It never starts with `admin confirm <code>`,
-//   and the code never sits at the same place in a block as it does in a command.
+//   and the code never sits at the same place in a block as it does in a command. So a confirm must
+//   have exactly one space before the code: more would move the code to where a reply has it.
 //
 // Codes are in RAM only and are counted in uptime, not clock time.
 
@@ -56,12 +57,17 @@ public:
     run = nullptr;
     const size_t prefix = prefixLength(text);
     const bool confirm = text[prefix + 6] == 'c';
-    const char* arg = skipSpaces(text + prefix + 13);
+    const char* arg = text + prefix + 13;
+    if (confirm) {
+      if (*arg) arg++;   // one space only, see above
+    } else {
+      arg = skipSpaces(arg);
+    }
     Slot* slot = find(owner);
 
     const char* error = nullptr;
     if (confirm) {
-      error = "Error: wrong or expired code, nothing was run. Send admin prepare";
+      error = "Error: wrong or expired code. If you sent it before, check the setting. Send admin prepare";
       if (slot && holdsCode(*slot, arg)) {
         const char* command = skipSpaces(arg + 2 * CODE_SIZE);
         if (slot->used) {

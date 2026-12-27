@@ -67,12 +67,13 @@ A repeater ignores commands dated earlier than your last one, so one command sen
 1. Send `admin prepare`. The repeater answers `Now send: admin confirm <code> <command> (120 s left)`.
 2. Send `admin confirm`, that code and your command, for example `admin confirm 0123456789ABCDEF0123456789ABCDEF set tx 10`.
 
-To end the lockout, use it for `reboot`: the repeater keeps the time of your last command only until it restarts.
+To end the lockout, use it for `reboot`: the repeater keeps the time of your last command only until it restarts. After the restart, correct your clock and send any ordinary command straight away. Until you do, the repeater could accept an old command that someone recorded.
 
 **Notes:**
 - Both commands must come from the same companion identity, which must already have admin access. They don't work from USB, where there's no lockout.
 - A code runs one command, once, and lasts two minutes. Asking again shows the same code and the time it has left.
-- No reply to a confirm? Send it again. If the command already ran, you get `Error: code already used. Its command ran once, not again: check the setting`. After a `reboot`, the code is forgotten and you get the wrong-code error.
+- Put exactly one space between `admin confirm` and the code.
+- No reply to a confirm? Send it again. If the command already ran, you get `Error: code already used. Its command ran once, not again: check the setting`. After a restart or a newer `admin prepare`, the old code is forgotten and you get `Error: wrong or expired code`, even if its command ran: check the setting.
 - The command can be up to 113 characters (110 if your app adds a prefix such as `ab|`).
 - `identity sign` works this way too, with a challenge of up to 49 bytes.
 - `region load` can't be used this way, and nothing can while a region load is open.
