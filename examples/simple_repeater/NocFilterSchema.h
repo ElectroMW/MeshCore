@@ -11,6 +11,7 @@ struct NocRuleMatch {
   uint8_t data[64] = {};               // 07: the channel's name (hasName), up to 31 bytes and a zero
                                        // 09: the advert's public key (hasOrigin)
                                        // 19: the starts of encrypted blocks, raw (blockWidth)
+                                       // 1A: the keys of the channels to spare (unreadable)
   uint16_t originThrottleSeconds = 0;  // 0A
   uint16_t slowSeconds = 0;            // 04, when the allowance below is used in place of FilterRule::throttle
   uint8_t allowance = 0;               // 1B: messages let through before slowing starts
@@ -25,6 +26,9 @@ struct NocRuleMatch {
   uint8_t maxUnits = 0;
   uint8_t blockWidth = 0;              // 19: bytes of each
   uint8_t blockBytes = 0;              //     and of all of them
+  uint8_t unreadable = 0;              // 1A: only messages no stored or spared channel can read
+  uint8_t spared = 0;                  //     how many keys are in `data`
+  uint8_t sparedTags[4] = {};          //     and the channel tag of each
   uint8_t route = 0;                   // 1C: 1 flooded, 2 routed, 3 both. The same bits as FILTER_ROUTE_*
   uint8_t countOnly = 0;               // 1D
   uint8_t order = 0x80;                // 0D. From here on a change doesn't start the rule afresh
@@ -37,7 +41,7 @@ struct NocRuleMatch {
     return memcmp(this, &other, offsetof(NocRuleMatch, order)) == 0;
   }
 };
-static_assert(offsetof(NocRuleMatch, order) == 64 + 2 * 2 + 14, "NocRuleMatch::sameAs() compares padding");
+static_assert(offsetof(NocRuleMatch, order) == 64 + 2 * 2 + 20, "NocRuleMatch::sameAs() compares padding");
 
 class NocFilterSchema final : public NocFeedRules, public FilterRuleOverlay {
 public:
@@ -63,7 +67,8 @@ public:
   bool apply(const mesh::noc::Part& part) override;
   void publisherRemoved(const uint8_t* publisher) override;
   void partIsCurrent() override { _partIsCurrent = _receiving; }
-  void receiving(bool on) override { _receiving = on; _partIsCurrent = false; }
+  void receiving(bool on) override { _receiving = on; _partIsCurrent = false; _read = nullptr; }
+  void packetRead(const mesh::Packet* packet) override { _read = packet; }
   int ruleCount(uint64_t now) override;
   FilterRule* ruleAt(int index) override;
   uint16_t publisherBit(int index) const override;
@@ -123,6 +128,7 @@ private:
   RepeaterAllowance _repeaters[16];
   Passed _passed[16];
   uint8_t _nextPassed = 0;
+  const mesh::Packet* _read = nullptr;   // the packet being received, once a stored key has read it
   bool _receiving = false;
   bool _partIsCurrent = false;   // the packet being received is a current part of a trusted feed
   uint32_t _skipRevision = 0;
@@ -130,6 +136,7 @@ private:
   uint8_t _skipped = 0;
 
   void clearCounts(size_t slot);
+  bool readable(const NocRuleMatch& match, const mesh::Packet& packet) const;
   bool passedBefore(size_t slot, PacketHashCache& hash, uint64_t now) const;
   void notePassed(size_t slot, PacketHashCache& hash, uint64_t now);
   uint64_t& allowanceFor(size_t slot, const mesh::Packet& packet, uint64_t now);

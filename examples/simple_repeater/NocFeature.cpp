@@ -45,6 +45,7 @@ public:
     if (type == PAYLOAD_TYPE_GRP_DATA && packet->isRouteFlood() && _noc.onGroupData(channel, data, len)) {
       nocFilterAllowPart(packet);
     }
+    if (_rules) _rules->packetRead(packet);
     return true;
   }
   void beforeReceive(mesh::Packet*) override { if (_rules) _rules->receiving(true); }

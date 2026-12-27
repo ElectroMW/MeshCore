@@ -1,6 +1,7 @@
 #pragma once
 
 #include <helpers/NocReceiver.h>
+#include <Packet.h>
 
 // What the `noc` commands ask of the code that applies feed rules. NocFilterSchema
 // implements it. The rest of the NOC code knows the packet filter only through this
@@ -13,5 +14,7 @@ public:
   virtual unsigned skippedRules() const = 0;
   // The repeater starts (true) or has finished (false) handling a received packet.
   virtual void receiving(bool on) = 0;
+  // It has read that packet with a key it holds, whichever feature the key belongs to.
+  virtual void packetRead(const mesh::Packet* packet) = 0;
   virtual void formatRuleStatus(const char* arg, char* reply) = 0;
 };

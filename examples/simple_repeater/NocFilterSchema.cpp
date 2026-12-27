@@ -4,6 +4,7 @@
 #include "CliUtil.h"
 #include "KeyedChannel.h"
 #include <string.h>
+#include <SHA256.h>
 #include <helpers/UTF8Helpers.h>
 
 namespace {
@@ -23,10 +24,11 @@ constexpr uint8_t LiteralText = 0x16;
 constexpr uint8_t ExactNames = 0x17;
 constexpr uint8_t RenewOnDrop = 0x18;
 constexpr uint8_t RepeatedBlock = 0x19;
+constexpr uint8_t Unreadable = 0x1A;
 constexpr uint8_t Allowance = 0x1B;
 constexpr uint8_t Route = 0x1C;
 constexpr uint8_t CountOnly = 0x1D;
-constexpr uint8_t LastField = RenewOnDrop;
+constexpr uint8_t LastField = CountOnly;
 constexpr uint32_t LeaseUnitMillis = 15 * 60 * 1000;
 constexpr size_t MaxUpdates =
     (mesh::noc::MaxPayloadSize - mesh::noc::SignatureSize - mesh::noc::HeaderSize) / 3 + 2;
@@ -72,6 +74,26 @@ bool hashtagKey(const char* name, uint8_t* key, uint8_t& tag) {
   memset(key, 0, CIPHER_KEY_SIZE);
   if (name[0] != '#' || !name[1]) return false;
   deriveChannelKey(name, key, &tag);
+  return true;
+}
+
+// Field 1A: [1], then up to four # names, each after its length. Their keys are worked out
+// once, here.
+bool readSpared(const uint8_t* fields, size_t length, NocRuleMatch& match) {
+  if (!length || fields[0] != 1) return false;
+  match.unreadable = true;
+  for (size_t at = 1; at < length;) {
+    const uint8_t n = fields[at++];
+    char name[NocRuleMatch::MaxName + 1];
+    if (match.spared == sizeof(match.sparedTags) || n > length - at || !wireText(name, fields + at, n)) return false;
+    at += n;
+    uint8_t* key = match.data + match.spared * CIPHER_KEY_SIZE;
+    if (!hashtagKey(name, key, match.sparedTags[match.spared])) return false;
+    for (uint8_t i = 0; i < match.spared; ++i) {   // the same name twice
+      if (memcmp(match.data + i * CIPHER_KEY_SIZE, key, CIPHER_KEY_SIZE) == 0) return false;
+    }
+    match.spared++;
+  }
   return true;
 }
 
@@ -292,6 +314,9 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
         match.blockBytes = length - 1;
         memcpy(match.data, fields + 1, length - 1);
         break;
+      case Unreadable:
+        if (!readSpared(fields, length, match)) return Decode::Skip;
+        break;
       case Allowance:
         if (length != 3 || fields[0] > 1 || fields[1] > 1 || !fields[2] || fields[2] > 15) return Decode::Skip;
         match.onlyNewNames = fields[0];
@@ -320,7 +345,13 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
   if (has(CountOnly) && (!stops || has(ShadowFresh) || has(RenewOnDrop))) return Decode::Skip;
   // What rules on encrypted messages can't be combined with: anything that needs them read.
   constexpr uint32_t NeedsReading = these(1, 2, 3, 7, 9, 10, 0x12, 0x13, ShadowFresh, LiteralText, ExactNames);
-  if (has(RepeatedBlock) && (!stops || !has(6) || match.onlyNewNames || any(NeedsReading))) return Decode::Skip;
+  if (has(RepeatedBlock) && (!stops || !has(6) || match.onlyNewNames || any(NeedsReading | these(Unreadable)))) return Decode::Skip;
+  if (has(Unreadable)) {
+    const bool fromHere = has(5) && !rule.hops.lo && !rule.hops.hi && !(rule.hops.flags & FILTER_IV_HI_ANY);   // 05 = 00 00
+    if (!stops || match.onlyNewNames || any(NeedsReading) ||
+        !(has(6) || (packetRule && (fromHere || any(these(EntryRelay, 0x0E)))))) return Decode::Skip;
+    for (uint8_t i = 0; has(6) && i < match.spared; ++i) if (match.sparedTags[i] != rule.chan_hash) return Decode::Skip;
+  }
   if (has(Allowance)) {
     if (!stops || !has(4) || any(these(10, ShadowFresh, RenewOnDrop))) return Decode::Skip;
     if (match.onlyNewNames && (packetRule || any(these(2, 6, 0x12, LiteralText, ExactNames)))) return Decode::Skip;
@@ -361,9 +392,9 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
     // Routed text and traces only, slowed or counted but never blocked. A routed packet's path
     // is the road ahead, so nothing here may look at who relayed it.
     if (routed && ((types & ~(FILTER_TYPE_TXT_MSG | FILTER_TYPE_TRACE)) || !(has(4) || has(CountOnly)) ||
-                   any(these(5, 6, 9, 10, EntryRelay, 0x0E, 0x10, 0x11, RenewOnDrop, RepeatedBlock)) || !stops ||
+                   any(these(5, 6, 9, 10, EntryRelay, 0x0E, 0x10, 0x11, RenewOnDrop, RepeatedBlock, Unreadable)) || !stops ||
                    match.perRepeater || (has(0x13) && types != FILTER_TYPE_TXT_MSG))) return Decode::Skip;
-    if (hash && (types & ~(FILTER_TYPE_GRP_TXT | FILTER_TYPE_GRP_DATA))) return Decode::Skip;
+    if ((hash || match.unreadable) && (types & ~(FILTER_TYPE_GRP_TXT | FILTER_TYPE_GRP_DATA))) return Decode::Skip;
   } else {
     const bool alias = rule.chan_mask != 0, named = match.hasName;
     if ((unsigned)alias + (unsigned)named + (unsigned)hash != 1) return Decode::Skip;
@@ -391,6 +422,24 @@ bool holdsBlock(const NocRuleMatch& match, const mesh::Packet& packet) {
     }
   }
   return false;
+}
+
+// Does `noc chanhash off` turn the rule off? 1A counts even without a tag, because it too acts
+// on channels nobody here can read.
+bool usesChannelTag(const FilterRule& rule, const NocRuleMatch& match) {
+  return (rule.chan_flags & FILTER_CHANFLG_HASH_SET) || match.unreadable;
+}
+
+// Does the key fit the message? Only its check is worked out: the message isn't decrypted, so
+// there is nothing here for another rule or feature to see.
+bool keyFits(const uint8_t* secret, const mesh::Packet& packet) {
+  const size_t first = encryptedBlocks(packet);
+  uint8_t check[CIPHER_MAC_SIZE];
+  SHA256 sha;
+  sha.resetHMAC(secret, PUB_KEY_SIZE);
+  sha.update(packet.payload + first, packet.payload_len - first);
+  sha.finalizeHMAC(secret, PUB_KEY_SIZE, check, sizeof(check));
+  return memcmp(check, packet.payload + 1, sizeof(check)) == 0;
 }
 
 struct Update {
@@ -462,7 +511,7 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
         if (result == Decode::Invalid) return false;
         // The owner's chanhash setting turns off channel-tag rules only. The rest
         // of the part still applies.
-        const bool tagOff = (decoded.chan_flags & FILTER_CHANFLG_HASH_SET) && !_filter.nocChannelHashEnabled();
+        const bool tagOff = usesChannelTag(decoded, match) && !_filter.nocChannelHashEnabled();
         if (result == Decode::Skip || tagOff) {
           operation = ClearRule;
           ++skipped;
@@ -670,6 +719,29 @@ uint64_t& NocFilterSchema::allowanceFor(size_t slot, const mesh::Packet& packet,
   return unused->full;
 }
 
+// Can a channel this repeater stores, or one the rule spares, read the message? The stored
+// ones core has tried are answered by packetRead(). What's left is any it had no room for.
+// Not inlined: a hash and a key would otherwise be on the stack for every rule.
+__attribute__((noinline)) bool NocFilterSchema::readable(const NocRuleMatch& match, const mesh::Packet& packet) const {
+  if (_read == &packet) return true;
+  const uint8_t tag = packet.payload[0];
+  for (int i = _filter.firstUntriedChannel(); i < _filter.getNumChannels(); ++i) {
+    const FilterChannel& stored = *_filter.getChannel(i);
+    if (stored.name[0] && stored.hash == tag && keyFits(stored.secret, packet)) return true;
+  }
+  for (uint8_t i = 0; i < match.spared; ++i) {
+    if (match.sparedTags[i] != tag) continue;
+    uint8_t secret[PUB_KEY_SIZE] = {};
+    memcpy(secret, match.data + i * CIPHER_KEY_SIZE, CIPHER_KEY_SIZE);
+    bool tried = false;   // the owner has this channel, so its key has had its turn
+    for (int j = 0; j < _filter.getNumChannels() && !tried; ++j) {
+      tried = memcmp(_filter.getChannel(j)->secret, secret, sizeof(secret)) == 0;
+    }
+    if (!tried && keyFits(secret, packet)) return true;
+  }
+  return false;
+}
+
 bool NocFilterSchema::passedBefore(size_t slot, PacketHashCache& hash, uint64_t now) const {
   for (const Passed& entry : _passed) {
     if ((entry.slots >> slot & 1) && uint32_t(now / 1000) - entry.at < PassedSeconds &&
@@ -702,6 +774,7 @@ bool NocFilterSchema::skips(int index, PacketHashCache& hash, uint64_t now) {
   if (_partIsCurrent) return true;   // the feed itself always gets through
   const mesh::Packet& packet = hash.packet();
   if (match.blockWidth && !holdsBlock(match, packet)) return true;
+  if (match.unreadable && (!encryptedBlocks(packet) || readable(match, packet))) return true;
   const bool routed = match.route & FILTER_ROUTE_DIRECT;
   if (routed && passedBefore(number, hash, now)) return true;
   if (match.allowance) {
@@ -743,7 +816,7 @@ void NocFilterSchema::formatRuleStatus(const char* arg, char* reply) {
 
 bool NocFilterSchema::matchesVerifiedOrigin(int index, const uint8_t* advertKey) const {
   const Slot& slot = _slots[_ordered[index]];
-  if ((slot.rule.chan_flags & FILTER_CHANFLG_HASH_SET) && !_filter.nocChannelHashEnabled()) return false;
+  if (usesChannelTag(slot.rule, slot.match) && !_filter.nocChannelHashEnabled()) return false;
   if (slot.match.originThrottleSeconds && !advertKey) return false;
   return !slot.match.hasOrigin ||
          (advertKey && memcmp(slot.match.data, advertKey, mesh::noc::PublicKeySize) == 0);
