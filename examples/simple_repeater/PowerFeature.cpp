@@ -20,9 +20,26 @@
   #define POWER_HAS_CPU_FREQ 1
 #endif
 
+// Wi-Fi and ESP-NOW do not work with the processor under 80 MHz.
+static bool buildNeeds80Mhz() {
+#if defined(POWER_FEATURE_TEST)
+  return g_power_build_needs_80;
+#else
+  #if defined(WITH_MQTT_OBSERVER) || defined(WITH_ESPNOW_BRIDGE)
+  return true;
+  #else
+  return false;
+  #endif
+#endif
+}
+
 class PowerFeature : public RepeaterFeature {
   MyMesh* _mesh = NULL;
   uint16_t _boot_mhz = 0;
+  // `start ota` was typed: the update page (Wi-Fi) stays up until a reboot.
+  // The board lifts the clock to 80 itself when it opens; this keeps a later
+  // `set cpu.freq 40` from dropping it again.
+  bool _update_page_open = false;
 
   static bool isCpuFreq(long mhz) {
     return mhz == 0 || mhz == 40 || mhz == 80 || mhz == 160 || mhz == 240;
@@ -33,6 +50,7 @@ class PowerFeature : public RepeaterFeature {
     uint16_t mhz = _mesh->getNodePrefs()->cpu_freq_mhz;
     // Only from a damaged or hand-edited file: the command refuses the rest.
     if (mhz == 0 || !isCpuFreq(mhz)) mhz = _boot_mhz;
+    if (mhz < 80 && (buildNeeds80Mhz() || _update_page_open)) mhz = 80;
     if (mhz == getCpuFrequencyMhz()) return;   // leaves the serial port alone too
     if (!setCpuFrequencyMhz(mhz)) {
       MESH_DEBUG_PRINTLN("CPU frequency %u MHz was not applied", (unsigned)mhz);
@@ -50,10 +68,16 @@ class PowerFeature : public RepeaterFeature {
       strcpy(reply, "Err - cpu.freq must be 0, 40, 80, 160 or 240");
       return;
     }
+    if (mhz != 0 && mhz < 80 && _update_page_open) {
+      strcpy(reply, "Err - cpu.freq must be 80 or more while the update page is open");
+      return;
+    }
     _mesh->getNodePrefs()->cpu_freq_mhz = (uint16_t)mhz;
     applyCpuFreq();
     _mesh->savePrefs();
-    if (mhz) snprintf(reply, CLI_REPLY_MAX, "OK - %u MHz", (unsigned)mhz);
+    if (mhz != 0 && mhz < 80 && buildNeeds80Mhz()) {
+      strcpy(reply, "OK - 80 MHz (this build needs at least 80)");
+    } else if (mhz) snprintf(reply, CLI_REPLY_MAX, "OK - %u MHz", (unsigned)mhz);
     else strcpy(reply, "OK - default");
 #else
     strcpy(reply, "Board not supported");
@@ -63,6 +87,7 @@ class PowerFeature : public RepeaterFeature {
 public:
   void setup(MyMesh& mesh, ForkConfig&) override {
     _mesh = &mesh;
+    _update_page_open = false;
 #if POWER_HAS_CPU_FREQ
     _boot_mhz = getCpuFrequencyMhz();   // before anything changes it
 #endif
@@ -82,6 +107,8 @@ public:
       else strcpy(reply, "> default");
       return true;
     }
+    // Seen here, handled by the board: the stock command is not ours.
+    if (strncmp(command, "start ota", 9) == 0) _update_page_open = true;
     if (cliStartsWith(command, "set cpu.freq ")) {
       setCpuFreq(command + 13, reply);
       return true;

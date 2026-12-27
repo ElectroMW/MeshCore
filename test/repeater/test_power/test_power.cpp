@@ -40,6 +40,7 @@ struct PowerTest : public ::testing::Test {
   void SetUp() override {
     g_cpu_mhz = 160;
     g_cpu_refuses = false;
+    g_power_build_needs_80 = false;
     g_applied_sf = 0;
     power.setup(mesh, store);
   }
@@ -69,6 +70,39 @@ TEST_F(PowerTest, SlowsTheProcessorAndPutsItBack) {
   EXPECT_STREQ(run("get cpu.freq"), "> 80");
   EXPECT_STREQ(run("set cpu.freq 0"), "OK - default");
   EXPECT_EQ(g_cpu_mhz, 160u);   // the board's own, not an assumed 240
+}
+
+// Wi-Fi and ESP-NOW stop working under 80 MHz.
+TEST_F(PowerTest, ObserverAndBridgeBuildsCountAnythingUnder80As80) {
+  g_power_build_needs_80 = true;
+  EXPECT_STREQ(run("set cpu.freq 40"), "OK - 80 MHz (this build needs at least 80)");
+  EXPECT_EQ(g_cpu_mhz, 80u);
+  EXPECT_STREQ(run("set cpu.freq 160"), "OK - 160 MHz");
+  mesh.prefs.cpu_freq_mhz = 40;   // saved by an earlier build
+  power.begin(&fs);
+  EXPECT_EQ(g_cpu_mhz, 80u);
+  g_cpu_mhz = 40;                 // a board that starts slow
+  power.setup(mesh, store);
+  EXPECT_STREQ(run("set cpu.freq 0"), "OK - default");
+  EXPECT_EQ(g_cpu_mhz, 80u);
+}
+
+TEST_F(PowerTest, PlainBuildsStillAllow40) {
+  EXPECT_STREQ(run("set cpu.freq 40"), "OK - 40 MHz");
+  EXPECT_EQ(g_cpu_mhz, 40u);
+}
+
+TEST_F(PowerTest, NoSlowClockWhileTheUpdatePageIsOpen) {
+  run("start ota");   // the board's command: not answered here
+  EXPECT_STREQ(run("start ota"), "(not ours)");
+  g_cpu_mhz = 80;     // as the board left it
+  mesh.saves = 0;
+  EXPECT_STREQ(run("set cpu.freq 40"), "Err - cpu.freq must be 80 or more while the update page is open");
+  EXPECT_EQ(g_cpu_mhz, 80u);
+  EXPECT_EQ(mesh.saves, 0);
+  EXPECT_NE(mesh.prefs.cpu_freq_mhz, 40);
+  EXPECT_STREQ(run("set cpu.freq 160"), "OK - 160 MHz");
+  EXPECT_STREQ(run("set cpu.freq 80"), "OK - 80 MHz");
 }
 
 TEST_F(PowerTest, SavedClockIsUsedAtStartUp) {

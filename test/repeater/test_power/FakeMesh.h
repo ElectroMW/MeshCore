@@ -8,6 +8,7 @@
 
 inline uint32_t g_cpu_mhz = 160;
 inline bool g_cpu_refuses = false;
+inline bool g_power_build_needs_80 = false;   // an observer or ESP-NOW bridge build
 inline uint32_t getCpuFrequencyMhz() { return g_cpu_mhz; }
 inline bool setCpuFrequencyMhz(uint32_t mhz) {
   if (g_cpu_refuses) return false;
