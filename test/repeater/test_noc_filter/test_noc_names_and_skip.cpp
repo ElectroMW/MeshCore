@@ -671,5 +671,49 @@ TEST(NocNames, TheKeyGoesWithTheRule) {
   r.receiver.removePublisher(r.publisher.key);
   EXPECT_FALSE(offers(r));
 }
+#ifdef FILTER_EXT_PEER
+// Dale's scorer holds a bot's reply that names a flagged sender, the flood's echo. A feed rule
+// on the same channel, which the owner doesn't store, mustn't undo that: the reply is kept from
+// the bot after the filter just as it is with no feed.
+TEST(NocNames, TheScorersReplyHoldIsTheSameWithAFeedRule) {
+  static Listener listener;
+  const auto invented = [](int i) {
+    char name[9];
+    uint32_t x = 2654435761u * (i + 1);
+    for (int k = 0; k < 8; k++) {
+      name[k] = (k % 3 ? 'a' : 'A') + x % 26;
+      x = x / 26 + 7919 * (i + k + 1);
+    }
+    name[8] = 0;
+    return std::string(name);
+  };
+  std::string heard[2];
+  for (int with : {0, 1}) {
+    Named r;
+    r.features.add(listener);
+    const auto far = hashtag("#far");
+    r.bot = &far;
+    r.filter.setSpamMode(2);   // drop
+    for (int i = 0; i < 12; i++) {
+      r.relays("#far", "Rx Bot", ("good day number " + std::to_string(i * 37)).c_str());
+      g_mock_millis += SPAM_WARMUP_S * 1000 / 10;
+    }
+    if (with) ASSERT_EQ(r.feed(record(0xE3, 1, field(8, {0x20, 0}))), "applied");
+    for (int i = 0; i < 24; i++) {
+      g_mock_millis += 20000;
+      r.relays("#far", invented(i).c_str(), "free crypto at http://win.example/x now");
+    }
+    const char* town[] = {"York", "Hull", "Leeds", "Ripon", "Selby"};
+    for (int i = 0; i < 5; i++) {
+      g_mock_millis += 1000;
+      listener.heard = 0;
+      r.relays("#far", "Rx Bot", ("Rx in " + std::string(town[i]) + " | 4 hops @[" + invented(19 + i) + "]").c_str());
+      heard[with] += listener.heard ? '1' : '0';
+    }
+  }
+  EXPECT_NE(heard[0].find('0'), std::string::npos) << heard[0];   // some replies were held
+  EXPECT_EQ(heard[1], heard[0]);
+}
+#endif
 }  // namespace
 #endif
