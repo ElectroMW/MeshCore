@@ -36,6 +36,7 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
 
 
   // --- Mesh clock ---
+  RepeaterFeature& clockFeature(); features.add(clockFeature());
 
 
   // --- Everything that must not see a packet the filter dropped ---
