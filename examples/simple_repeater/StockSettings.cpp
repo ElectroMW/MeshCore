@@ -651,7 +651,7 @@ class Mover {
     uint8_t ours[96];
     uint32_t page = 0;
     const bool have = findIdentity(_ours, page, ours);
-    bool may_format = !have;
+    bool may_format = !have && !finish;
     if (!have && _l.overlaps() && stockMarksThere()) {
       // Settings of ours without an identity. The repeater will make a new one,
       // and writing it could destroy stock's. So keep a copy first, closed.
