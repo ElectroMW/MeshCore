@@ -1,0 +1,370 @@
+#include <gtest/gtest.h>
+#include <memory>
+#include <string>
+#include <vector>
+#include "MyMesh.h"
+#include "PacketFilter.h"
+#include "old_files.h"
+
+Board board;
+Driver radio_driver;
+VolatileRTCClock rtc_clock;
+SensorManager sensors;
+HostSerial Serial;
+fs::FS LittleFS;
+static struct HostRNG : mesh::RNG {
+  void random(uint8_t* d, size_t n) override { while (n--) *d++ = (uint8_t)rand(); }
+} rng;
+static ArduinoMillis host_ms;
+mesh::LocalIdentity radio_new_identity() { return mesh::LocalIdentity(&rng); }
+unsigned long POWERSAVING_FIRSTSLEEP_SECS = 120;   // main.cpp
+
+typedef std::vector<uint8_t> Bytes;
+static const uint32_t NOW = 1900000000;   // later than this firmware's build
+
+static Bytes wire(uint8_t type, const uint8_t* payload, int len) {
+  mesh::Packet p;
+  p.header = ROUTE_TYPE_FLOOD | (type << PH_TYPE_SHIFT);
+  p.setPathHashSizeAndCount(1, 0);
+  memcpy(p.payload, payload, len);
+  p.payload_len = len;
+  uint8_t out[255];
+  return Bytes(out, out + p.writeTo(out));
+}
+
+// The node. The features are single objects that live as long as the program, so
+// one test's settings are the next one's unless it says otherwise: see SetUp().
+struct Node {
+  mesh::LocalIdentity id;
+  std::unique_ptr<SimpleMeshTables> tables;
+  std::unique_ptr<MyMesh> mesh;
+  void run(int ms) {
+    for (int i = 0; i < ms; i += 100) { g_ms += 100; rtc_clock.tick(); mesh->loop(); }
+  }
+  void boot() {
+    mesh.reset();
+    board.rebooted = false;
+    radio_driver.in.clear();
+    radio_driver.tx = LORA_TX_POWER;
+    tables.reset(new SimpleMeshTables());
+    mesh.reset(new MyMesh(board, radio_driver, host_ms, rng, rtc_clock, *tables));
+    mesh->self_id = id;
+    mesh->begin(&LittleFS);
+    run(1000);
+    radio_driver.out.clear();
+    radio_driver.out_dbm.clear();
+  }
+  std::string cmd(const std::string& command) {
+    char in[200], reply[400] = "";
+    strcpy(in, command.c_str());
+    mesh->handleCommand(0, in, reply);
+    return reply;
+  }
+};
+
+struct WholeNode : public ::testing::Test {
+  static mesh::LocalIdentity keys() { static mesh::LocalIdentity k(&rng); return k; }
+  Node node;
+  void SetUp() override {
+    LittleFS.files.clear();
+    LittleFS.full = false;
+    rtc_clock.setCurrentTime(NOW);
+    node.id = keys();
+    node.boot();
+    for (const char* c : {"ham off", "fleet off", "fleet forget all", "fleet tag clear", "bot off", "battery off", "qos off",
+                          "req off", "req threshold 90", "req budget 60", "filter clear", "filter off",
+                          "filter spam default", "clock mesh off"}) node.cmd(c);
+    LittleFS.files.clear();
+    node.mesh.reset();
+  }
+  void start() { node.boot(); }
+  std::string cmd(const std::string& c) { return node.cmd(c); }
+  static bool starts(const std::string& s, const char* with) { return s.compare(0, strlen(with), with) == 0; }
+  void loadOldFiles() { for (const OldFile& f : kOldFiles) LittleFS.files[f.name] = f.bytes; }
+
+  // A fleet message on the air, with the key 00 01 .. 0f.
+  Bytes fleetPacket(const std::string& text, uint32_t ts) {
+    uint8_t secret[32] = {}, data[200] = {}, p[255];
+    for (int i = 0; i < 16; i++) secret[i] = i;
+    uint8_t h[32];
+    mesh::Utils::sha256(h, 32, secret, 16);
+    const std::string body = "sam: " + text;
+    memcpy(data, &ts, 4);
+    memcpy(data + 5, body.data(), body.size());
+    p[0] = h[0];
+    return wire(PAYLOAD_TYPE_GRP_TXT, p, 1 + mesh::Utils::encryptThenMAC(secret, p + 1, data, 5 + body.size()));
+  }
+  void fleetOn() {
+    ASSERT_TRUE(starts(cmd("fleet chan set 000102030405060708090a0b0c0d0e0f"), "OK"));
+    ASSERT_EQ(cmd("fleet on"), "OK - fleet on");
+  }
+};
+#define EXPECT_STARTS(reply, with) do { const std::string r_ = (reply); EXPECT_EQ(r_.substr(0, strlen(with)), with) << r_; } while (0)
+
+// ---------------------------------------------------------------- settings of 0.3.2 and 0.3.3
+
+TEST_F(WholeNode, EverySettingOfBbn032And033ComesAcross) {
+  loadOldFiles();
+  for (int start_no = 1; start_no <= 2; start_no++) {
+    SCOPED_TRACE(start_no);
+    start();
+    // /filter_cfg
+    EXPECT_STARTS(cmd("filter"), "on; rules 3/32; chans 3/32; ratelimit advert 24h;");
+    EXPECT_EQ(cmd("filter list"), "0: drop chan=#test sender=^Bot$\n1: drop type=advert hops=[4,63] prob=50\n"
+                                  "2: disabled forward chan=#wardriving throttle=60");
+    EXPECT_EQ(cmd("filter chan list"), "0:Public:11 1:#test:D9 2:#wardriving:81");
+    // /spam_cfg, /qos_cfg
+    EXPECT_STARTS(cmd("filter spam"), "spam drop; threshold 80;");
+    EXPECT_STARTS(cmd("qos"), "qos active;");
+    EXPECT_STARTS(cmd("req"), "req drop; threshold 85; budget 120/h;");
+    // /meshclock, /batt_cfg, /ham_cfg, /fleet_cfg, /bot_cfg
+    EXPECT_NE(cmd("clock mesh").find("slots=4/6 tol=200/90"), std::string::npos) << cmd("clock mesh");
+    EXPECT_STARTS(cmd("clock mesh"), "on ");
+    EXPECT_NE(cmd("battery").find("3300"), std::string::npos) << cmd("battery");
+    EXPECT_NE(cmd("ham").find("N0CALL"), std::string::npos) << cmd("ham");
+    EXPECT_STARTS(cmd("ham"), "waiting - node name must include N0CALL");   // on, and as 0.3.3 said
+    EXPECT_STARTS(cmd("fleet"), "on, chan h=BE, tags 1/8;");
+    EXPECT_EQ(cmd("fleet tag list"), "tags: roof");
+    EXPECT_NE(cmd("bot").find("Rover"), std::string::npos) << cmd("bot");
+    EXPECT_NE(cmd("bot").find("8D"), std::string::npos) << cmd("bot");
+    // /bbn-ooh.json, /regions2, /bbn-any-region.json, /prefs.json
+    EXPECT_EQ(cmd("get out_of_hours.begin"), "> 1 (UTC)");
+    EXPECT_EQ(cmd("get out_of_hours.end"), "> 5 (UTC)");
+    const std::string regions = cmd("region");
+    EXPECT_NE(regions.find("* F"), std::string::npos) << regions;
+    EXPECT_NE(regions.find(" uk^ F"), std::string::npos) << regions;
+    EXPECT_NE(regions.find("any F"), std::string::npos) << regions;
+    EXPECT_EQ(cmd("get name"), "> Hill 1");
+    EXPECT_EQ(cmd("get repeat"), "> off");
+    EXPECT_STREQ(node.mesh->getNodePrefs()->password, "s3cret");
+    // The old limit was the chip's, 22. A board's own limit applies from the first start.
+    EXPECT_EQ(cmd("get tx"), "> " + std::to_string(TX_POWER_MAX_DBM < 20 ? TX_POWER_MAX_DBM : 20));
+    node.run(20000);
+  }
+  // Moved to the shared file, so 0.3 finds none of these and starts with the defaults.
+  for (const char* gone : {"/filter_cfg", "/spam_cfg", "/qos_cfg", "/meshclock", "/batt_cfg", "/ham_cfg", "/fleet_cfg", "/bot_cfg"})
+    EXPECT_FALSE(LittleFS.exists(gone)) << gone;
+  EXPECT_TRUE(LittleFS.exists("/model_cfg"));   // not used, not touched
+}
+
+TEST_F(WholeNode, OldSpamAndTrafficSettingsAreKeptUntilTheNewFileIsWritten) {
+  loadOldFiles();
+  LittleFS.full = true;
+  start();
+  EXPECT_STARTS(cmd("filter spam"), "spam drop; threshold 80;");
+  EXPECT_TRUE(LittleFS.exists("/spam_cfg"));
+  EXPECT_TRUE(LittleFS.exists("/qos_cfg"));
+}
+
+TEST_F(WholeNode, SettingsMadeInBetweenWinOverAForgottenOldFile) {
+  start();   // a build that didn't know the old files, in between: take its marker out by hand
+  cmd("filter spam shadow");
+  cmd("qos shadow");
+  node.run(5000);
+  Bytes& f = LittleFS.files["/fork_cfg"];
+  bool cut = false;
+  for (size_t i = 4; i + 6 <= f.size();) {
+    const size_t len = 6 + (f[i + 2] | f[i + 3] << 8);
+    if ((f[i] | f[i + 1] << 8) == 0x8011) { f.erase(f.begin() + i, f.begin() + i + len); cut = true; break; }
+    i += len;
+  }
+  ASSERT_TRUE(cut);
+  LittleFS.files["/spam_cfg"] = {1, 2, 80};
+  LittleFS.files["/qos_cfg"] = {1, 2, 2, 85, 120, 0};
+  start();
+  EXPECT_STARTS(cmd("filter spam"), "spam shadow; threshold 90;");
+  EXPECT_STARTS(cmd("qos"), "qos shadow;");
+  EXPECT_STARTS(cmd("req"), "req off;");
+}
+
+TEST_F(WholeNode, DamagedOldSpamAndTrafficFilesChangeNothing) {
+  LittleFS.files["/spam_cfg"] = {1, 3, 80};
+  LittleFS.files["/qos_cfg"] = {1, 2, 2, 85};
+  start();
+  EXPECT_STARTS(cmd("filter spam"), "spam off; threshold 90;");
+  EXPECT_STARTS(cmd("qos"), "qos off");
+}
+
+// ---------------------------------------------------------------- transmit power
+
+TEST_F(WholeNode, ASavedPowerAboveTheBoardsLimitStartsAtTheLimit) {
+  start();
+  node.mesh->getNodePrefs()->tx_power_dbm = 22;   // as stock allows on a Station G2
+  node.mesh->savePrefs();
+  start();
+  const int want = TX_POWER_MAX_DBM < 22 ? TX_POWER_MAX_DBM : 22;
+  EXPECT_EQ(radio_driver.tx, want);
+  EXPECT_EQ(cmd("get tx"), "> " + std::to_string(want));
+}
+
+TEST_F(WholeNode, HamModeKeepsToTheBoardsLimit) {
+  loadOldFiles();   // a saved ham power of 27 dBm
+  start();
+  EXPECT_EQ(cmd("set name N0CALL Hill"), "OK");   // ham mode does nothing until the name has the callsign
+  const int limit = TX_POWER_MAX_DBM < 22 ? TX_POWER_MAX_DBM : 22;
+  for (int dbm = limit + 1; dbm <= 30; dbm++) {
+    EXPECT_STARTS(cmd("ham tx " + std::to_string(dbm)), "Err");
+    EXPECT_LE(radio_driver.tx, limit);
+  }
+  node.mesh->sendSelfAdvertisement(100, true);
+  node.run(20000);
+  ASSERT_FALSE(radio_driver.out_dbm.empty());
+  for (int8_t dbm : radio_driver.out_dbm) EXPECT_LE(dbm, limit);
+  EXPECT_STARTS(cmd("ham tx 12"), "OK");
+  radio_driver.out_dbm.clear();
+  node.mesh->sendSelfAdvertisement(100, true);
+  node.run(20000);
+  ASSERT_FALSE(radio_driver.out_dbm.empty());
+  EXPECT_EQ(radio_driver.out_dbm.back(), 12);
+}
+
+// ---------------------------------------------------------------- fleet, scripts and USB against the admin commands
+
+struct Admin {   // a remote admin with the password
+  mesh::LocalIdentity id{&rng};
+  uint8_t secret[32];
+  explicit Admin(const mesh::LocalIdentity& node) { id.calcSharedSecret(secret, node.pub_key); }
+  Bytes login(const mesh::LocalIdentity& node, uint32_t ts, const char* password) {
+    uint8_t d[64] = {}, p[255];
+    memcpy(d, &ts, 4);
+    strcpy((char*)d + 4, password);
+    p[0] = node.pub_key[0];
+    memcpy(p + 1, id.pub_key, 32);
+    return wire(PAYLOAD_TYPE_ANON_REQ, p, 33 + mesh::Utils::encryptThenMAC(secret, p + 33, d, 5 + strlen(password)));
+  }
+  Bytes text(const mesh::LocalIdentity& node, uint32_t ts, const std::string& s) {
+    uint8_t d[200] = {}, p[255];
+    memcpy(d, &ts, 4);
+    d[4] = TXT_TYPE_CLI_DATA << 2;
+    memcpy(d + 5, s.data(), s.size());
+    p[0] = node.pub_key[0];
+    p[1] = id.pub_key[0];
+    return wire(PAYLOAD_TYPE_TXT_MSG, p, 2 + mesh::Utils::encryptThenMAC(secret, p + 2, d, 5 + s.size()));
+  }
+  std::string reply() {
+    std::string last;
+    for (const Bytes& w : radio_driver.out) {
+      mesh::Packet k;
+      if (!k.readFrom(w.data(), w.size()) || k.getPayloadType() != PAYLOAD_TYPE_TXT_MSG || k.payload[0] != id.pub_key[0]) continue;
+      uint8_t d[256];
+      const int n = mesh::Utils::MACThenDecrypt(secret, d, k.payload + 2, k.payload_len - 2);
+      if (n > 5) { d[n] = 0; last = (char*)d + 5; }
+    }
+    return last;
+  }
+};
+
+TEST_F(WholeNode, AFleetJobAScriptOrUsbCannotReachAdminRecovery) {
+  start();
+  strcpy(node.mesh->getNodePrefs()->password, "adminpw");
+  fleetOn();
+  cmd("set tx 10");
+  Admin admin(node.id);
+  auto give = [&](const Bytes& w) {
+    radio_driver.out.clear();
+    radio_driver.in.push_back(w);
+    node.run(12000);
+    return admin.reply();
+  };
+  give(admin.login(node.id, NOW, "adminpw"));
+  const std::string prepared = give(admin.text(node.id, NOW + 1, "admin prepare set tx 13"));
+  const size_t at = prepared.find("admin confirm ");
+  ASSERT_NE(at, std::string::npos) << prepared;   // it works for a remote admin
+  const std::string confirm = prepared.substr(at);
+
+  // The same code from anywhere else does nothing.
+  EXPECT_STARTS(cmd(confirm), "Unknown");
+  EXPECT_STARTS(cmd("admin prepare set tx 13"), "Unknown");
+  uint32_t ts = rtc_clock.getCurrentTime();
+  give(fleetPacket("!id r1\n" + confirm, ts));
+  give(fleetPacket("!id r2\nadmin prepare set tx 13", ts + 1));
+  EXPECT_EQ(cmd("get tx"), "> 10");
+  EXPECT_NE(cmd("fleet").find("scripts ran:2"), std::string::npos) << cmd("fleet");
+  for (const std::string& w : {confirm, std::string("Confirm with")}) EXPECT_EQ(Serial.out.find("-> " + w), std::string::npos);
+
+  // Lines a job may never run, and one it may.
+  const std::string before = Serial.out;
+  give(fleetPacket("!id r3\nidentity sign 00112233", ts + 20));
+  give(fleetPacket("!id r4\nget prv.key", ts + 21));
+  give(fleetPacket("!id r5\npassword other", ts + 22));
+  EXPECT_EQ(Serial.out.substr(before.size()).find("cli[r"), std::string::npos) << Serial.out.substr(before.size());
+  EXPECT_STREQ(node.mesh->getNodePrefs()->password, "adminpw");
+  give(fleetPacket("!id r6\nset tx 11", ts + 23));
+  EXPECT_EQ(cmd("get tx"), "> 11");
+
+  // The remote admin's own code still works afterwards.
+  give(admin.text(node.id, NOW + 2, "admin prepare set tx 13"));
+  give(admin.text(node.id, NOW + 3, confirm));
+  EXPECT_EQ(cmd("get tx"), "> 13");
+}
+
+// ---------------------------------------------------------------- saving
+
+TEST_F(WholeNode, AFailedSaveSaysSo) {
+  start();
+  cmd("set out_of_hours.begin 2");
+  node.mesh->savePrefs();
+  LittleFS.full = true;
+  for (const char* c : {"set out_of_hours.begin 3", "set name Other", "set tx 9"}) EXPECT_STARTS(cmd(c), "Err - NOT SAVED");
+  LittleFS.full = false;
+  EXPECT_EQ(cmd("set out_of_hours.begin 3"), "OK");
+  start();
+  EXPECT_EQ(cmd("get out_of_hours.begin"), "> 3 (UTC)");
+}
+
+// ---------------------------------------------------------------- `any` region and the filter
+
+TEST_F(WholeNode, FilterRulesCanNameTheAnyRegion) {
+  start();
+  EXPECT_STARTS(cmd("region allowf any"), "OK");
+  EXPECT_STARTS(cmd("filter add region=any action=drop"), "OK");
+  EXPECT_STARTS(cmd("filter on"), "OK");
+  uint8_t junk[40];
+  auto relayed = [&](uint8_t route) {
+    rng.random(junk, sizeof(junk));
+    junk[0] = node.id.pub_key[0] ^ 1;
+    Bytes w = wire(PAYLOAD_TYPE_TXT_MSG, junk, 34);
+    if (route == ROUTE_TYPE_TRANSPORT_FLOOD) {   // a scope that this node has no key for
+      w[0] = (w[0] & ~PH_ROUTE_MASK) | route;
+      const uint8_t codes[4] = {0x34, 0x12, 0, 0};
+      w.insert(w.begin() + 1, codes, codes + 4);
+    }
+    radio_driver.out.clear();
+    radio_driver.in.push_back(w);
+    node.run(8000);
+    return radio_driver.out.size();
+  };
+  EXPECT_EQ(relayed(ROUTE_TYPE_TRANSPORT_FLOOD), 0u);
+  EXPECT_EQ(relayed(ROUTE_TYPE_FLOOD), 1u);   // unscoped is not `any`
+  cmd("filter clear");
+  EXPECT_EQ(relayed(ROUTE_TYPE_TRANSPORT_FLOOD), 1u);
+  EXPECT_STARTS(cmd("region denyf any"), "OK");
+  EXPECT_EQ(relayed(ROUTE_TYPE_TRANSPORT_FLOOD), 0u);
+}
+
+// ---------------------------------------------------------------- relays that must get through
+
+TEST_F(WholeNode, EveryWaitingFleetMessageIsProtectedNotOnlyTheNewest) {
+  start();
+  fleetOn();
+  uint32_t ts = rtc_clock.getCurrentTime();
+  auto counts = [&] {
+    const std::string r = cmd("relay protection");
+    const size_t at = r.find("fleet protected "), over = r.find("over limit ", at);
+    if (at == std::string::npos || over == std::string::npos) { ADD_FAILURE() << r; return std::make_pair(0L, 0L); }
+    return std::make_pair(atol(r.c_str() + at + 16), atol(r.c_str() + over + 11));
+  };
+  const auto before = counts();
+  for (int i = 0; i < 3; i++) radio_driver.in.push_back(fleetPacket("!id p" + std::to_string(i) + "\nver", ts + i));
+  node.run(500);
+  EXPECT_EQ(counts().first, before.first + 3);
+  // A recording from yesterday doesn't use up the allowance.
+  radio_driver.in.push_back(fleetPacket("!id p9\nver", ts - 86400));
+  node.run(500);
+  EXPECT_EQ(counts(), std::make_pair(before.first + 3, before.second));
+}
+
+int main(int argc, char** argv) {
+  ::testing::InitGoogleTest(&argc, argv);
+  return RUN_ALL_TESTS();
+}
