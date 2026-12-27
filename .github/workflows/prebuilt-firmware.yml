@@ -134,7 +134,7 @@ jobs:
             fi
             base="out/$target-$FIRMWARE_VERSION"
             target_images=$(mktemp -d)
-            package_args=("$target" "$arch" "$target_images" --base "$base")
+            package_args=("$target" "$arch" "$target_images" --base "$base" --commit "$(git rev-parse --short HEAD)")
             validation_args=()
             if [[ $arch == esp32 ]]; then
               # <target>--esp32.bin is the merged file for USB; <target>--esp32-wifi-update.bin
@@ -243,7 +243,8 @@ jobs:
               --title "$TAG" --notes 'Board-specific firmware images for this tag.'
           fi
           gh release upload "$TAG" "${images[@]}" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
-          draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
-          if [[ "$draft" == true ]]; then
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+          # A new release stays a draft: its files are tried on real boards before anyone else
+          # sees them. Publish it by hand: gh release edit <tag> --draft=false --latest=false
+          if [[ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" == true ]]; then
+            echo "::notice::$TAG is a DRAFT. Check its files, then publish it by hand."
           fi
