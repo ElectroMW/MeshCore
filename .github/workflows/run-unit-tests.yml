@@ -58,6 +58,6 @@ jobs:
             echo "No packet filter in this branch: nothing to require."; exit 0
           fi
           pio test -e native_noc_filter -vv 2>&1 | tee noc_filter.log
-          .github/scripts/require-suite.sh noc_filter.log 80 native_noc_filter
+          .github/scripts/require-suite.sh noc_filter.log 86 native_noc_filter
           pio test -e native_noc_filter_san -vv 2>&1 | tee noc_filter_san.log
-          .github/scripts/require-suite.sh noc_filter_san.log 80 native_noc_filter_san
+          .github/scripts/require-suite.sh noc_filter_san.log 86 native_noc_filter_san

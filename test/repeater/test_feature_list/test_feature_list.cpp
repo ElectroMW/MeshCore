@@ -37,3 +37,8 @@ TEST(FeatureList, NocFilterAndClockAreInTheListAndNocIsFirst) {
     EXPECT_EQ(count, 1) << want << " must be in the list exactly once";
   }
 }
+
+int main(int argc, char** argv) {
+  ::testing::InitGoogleTest(&argc, argv);
+  return RUN_ALL_TESTS();
+}
