@@ -48,6 +48,7 @@
 // times: at one save a day, with the flow baselines, that page would reach its
 // rated 10,000 erases in under five years.
 #define SPAM_NAMES_FIRST_S     3600
+#define SPAM_NAMES_AGAIN_S     1800   // switched on again: learn for this long before a save that is due
 #define SPAM_NAMES_SAVE_S      (48UL * 3600UL)
 #define SPAM_NAMES_RETRY_MAX_S (24UL * 3600UL)
 #define SPAM_LINES_FILE        "/spam_lines"   // convicted-line memory (days), saved with the names
@@ -330,6 +331,8 @@ class FilterRules {
   bool admin_pkt = false;      // this packet must get through: not scored, not held by either tier
   uint32_t spam_names_saved_s = 0;   // uptime of the last name-memory save attempt
   uint32_t spam_names_wait_s = SPAM_NAMES_FIRST_S;   // ...and how long after it the next one is due
+  bool spam_names_timed = false;     // those two are set: switching the scorer off and on doesn't start them again
+  uint32_t spam_on_s = 0;            // uptime when the scorer was last switched on
   uint32_t spam_names_mark = 0;      // messages scored at the last good save: nothing new, nothing to write
   bool spam_names_failed = false;    // the last attempt failed: the wait doubles
   // Recent flagged group texts and held replies, for `filter spam last` (RAM-only;

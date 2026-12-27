@@ -539,3 +539,67 @@ TEST(LearnedFiles, NamesAreRemovedWhenTheSettingsCannotBeSaved) {
   EXPECT_FALSE(n.store->savePending());
   EXPECT_GE(n.filter.spamNamesNextSaveS(), 3600u);   // and it stays away for a good while
 }
+
+// Counts the times the name memory's file is written, by watching what is in it.
+struct NameWrites {
+  Node& n;
+  Bytes last;
+  int count = 0;
+  void look() {
+    auto it = n.fs.files.find(SPAM_NAMES_FILE);
+    if (it != n.fs.files.end() && it->second != last) { last = it->second; count++; }
+  }
+};
+
+TEST(LearnedFiles, ASpamLeaseThatKeepsLapsingDoesNotKeepWritingTheNames) {
+  Node n; FakeOverlay noc;
+  n.filter.setRuleOverlay(noc);
+  n.cmd("filter spam feed on");
+  NameWrites w{ n, {} };
+  mesh::GroupChannel chan;
+  memset(&chan, 0, sizeof(chan));
+  uint32_t salt = 0;
+  bool learned_kept = false;
+  // Ten days: the scorer is on for an hour in every hour and a half.
+  for (uint32_t minute = 0; minute < 10 * 24 * 60; minute++) {
+    noc.mode = minute % 90 < 61 ? SPAM_MODE_SHADOW : SPAM_MODE_OFF;
+    g_mock_millis += 60000;
+    n.loop();
+    auto p = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, 60, 1, 3);
+    salt++;
+    memcpy(&p.payload[3], &salt, 4);
+    auto t = makeGroupText(("Name" + std::to_string(salt)).c_str(), "hello there");
+    n.filter_f.beforeReceive(&p);
+    n.filter_f.onGroupData(&p, PAYLOAD_TYPE_GRP_TXT, chan, t.data, t.len);
+    n.filter_f.afterReceive(&p);
+    w.look();
+    if (n.filter.spamScorer().hasState() && n.filter.spamNamesLoaded()) learned_kept = true;
+  }
+  EXPECT_LE(w.count, 6);
+  EXPECT_GE(w.count, 4);      // but what it learns is still saved, about every two days
+  EXPECT_TRUE(learned_kept);
+}
+
+// Switched on again when a save is long due: not before there's something new to save.
+TEST(LearnedFiles, SwitchingTheScorerOnAgainDoesNotSaveAtOnce) {
+  Node n;
+  n.cmd("filter spam shadow");
+  n.loop();
+  NameWrites w{ n, {} };
+  n.cmd("filter spam off");
+  g_mock_millis += 100u * 3600 * 1000;
+  n.loop();
+  n.cmd("filter spam shadow");
+  mesh::GroupChannel chan;
+  memset(&chan, 0, sizeof(chan));
+  auto p = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, 60, 1, 3);
+  auto t = makeGroupText("Alice", "hello there");
+  n.loop();
+  n.filter_f.onGroupData(&p, PAYLOAD_TYPE_GRP_TXT, chan, t.data, t.len);
+  g_mock_millis += 60000;
+  n.loop(); w.look();
+  EXPECT_EQ(w.count, 0);
+  g_mock_millis += SPAM_NAMES_AGAIN_S * 1000u;
+  n.loop(); w.look();
+  EXPECT_EQ(w.count, 1);
+}
