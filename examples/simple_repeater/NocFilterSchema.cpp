@@ -2,6 +2,7 @@
 #if NOC_HAS_FILTER   // the rules are written in the packet filter's own types
 #include "NocFilterSchema.h"
 #include "CliUtil.h"
+#include "KeyedChannel.h"
 #include <string.h>
 #include <helpers/UTF8Helpers.h>
 
@@ -52,6 +53,16 @@ bool wireText(char (&out)[N], const uint8_t* bytes, size_t size) {
 bool wireName(const uint8_t* bytes, size_t size) {
   char name[32];
   return size < sizeof(name) && wireText(name, bytes, size);
+}
+
+// The key of a public # channel, worked out from its name as `filter chan add #name`
+// does. False for any other name: a private channel's key can't come from its name.
+bool hashtagKey(const char* name, uint8_t (&key)[CIPHER_KEY_SIZE], uint8_t& tag) {
+  uint8_t secret[PUB_KEY_SIZE], length;
+  memset(key, 0, sizeof(key));
+  if (name[0] != '#' || !parseChannelSpec(name, secret, &length, &tag)) return false;
+  memcpy(key, secret, sizeof(key));
+  return true;
 }
 
 // Invalid: the bytes can't be told apart, so the whole part is refused. Skip: this build
@@ -421,10 +432,7 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
 
   for (size_t i = 0; i < count; ++i) {
     const Update& entry = updates[i];
-    if (entry.encoding == ClearRule && entry.slot >= 0) {
-      _slots[entry.slot].expires = 0;
-      clearAdvertBudgets(entry.slot);
-    }
+    if (entry.encoding == ClearRule && entry.slot >= 0) endRule(entry.slot);
   }
   for (size_t i = 0; i < count; ++i) {
     const Update& entry = updates[i];
@@ -448,6 +456,7 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
       clearAdvertBudgets(entry.slot);
       slot.rule = decoded;
       slot.match = match;
+      slot.hasKey = hashtagKey(match.channel, slot.key, slot.keyTag);
     }
     memcpy(slot.publisher, part.publisher, sizeof(slot.publisher));
     slot.schema = part.schema;
@@ -463,15 +472,20 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
 
 uint8_t NocFilterSchema::lastRuleField() { return LastField; }
 
+void NocFilterSchema::endRule(size_t index) {
+  Slot& slot = _slots[index];
+  clearAdvertBudgets(index);
+  slot.expires = 0;
+  slot.hasKey = false;
+  memset(slot.key, 0, sizeof(slot.key));
+}
+
 void NocFilterSchema::updateExpiry(uint64_t now) {
   _nextExpiry = UINT64_MAX;
   _ruleCount = 0;
   for (size_t i = 0; i < MaxRules; ++i) {
     Slot& slot = _slots[i];
-    if (slot.expires && slot.expires <= now) {
-      clearAdvertBudgets(i);
-      slot.expires = 0;
-    }
+    if (slot.expires && slot.expires <= now) endRule(i);
     if (slot.expires) {
       if (slot.expires < _nextExpiry) _nextExpiry = slot.expires;
       _publisherBits[i] = uint16_t(1u << i);
@@ -581,9 +595,10 @@ void NocFilterSchema::formatRuleStatus(const char* arg, char* reply) {
     mesh::Utils::toHex(key, slot.publisher, sizeof(slot.publisher));
     const char* counter = slot.match.shadowFresh ? "shadow" :
                           slot.rule.action == FILTER_ACT_DROP ? "drops" : "forwards";
-    snprintf(reply, CLI_REPLY_MAX, "%ld/%d schema=%02X id=%02X %s=%lu left=%lus key=%s",
+    snprintf(reply, CLI_REPLY_MAX, "%ld/%d schema=%02X id=%02X %s=%lu left=%lus key=%s%s",
              page, count, slot.schema, slot.id, counter, (unsigned long)slot.rule.hits,
-             (unsigned long)((slot.expires - now + 999) / 1000), key);
+             (unsigned long)((slot.expires - now + 999) / 1000), key,
+             lacksChannel(slot) ? " channel=not-added" : "");
   }
 }
 
@@ -620,9 +635,37 @@ bool NocFilterSchema::admitsAdvert(int index, const uint8_t* advertKey, uint64_t
   return true;
 }
 
+// The channel a rule names, while the owner hasn't stored one of that name. Once the
+// owner does, theirs is used.
+bool NocFilterSchema::derivedChannel(const Slot& slot, mesh::GroupChannel& channel) const {
+  if (!slot.hasKey || _filter.findChannel(slot.match.channel)) return false;
+  memset(channel.secret, 0, sizeof(channel.secret));
+  memcpy(channel.secret, slot.key, sizeof(slot.key));
+  channel.hash[0] = slot.keyTag;
+  return true;
+}
+
+bool NocFilterSchema::unstoredChannel(int index, uint8_t tag, mesh::GroupChannel& channel) const {
+  const Slot& slot = _slots[_ordered[index]];
+  return slot.hasKey && slot.keyTag == tag && derivedChannel(slot, channel);
+}
+
+// The rule can't match anything until the owner adds a channel it names.
+bool NocFilterSchema::lacksChannel(const Slot& slot) const {
+  if (!(slot.rule.chan_flags & FILTER_CHANFLG_MASK_SET)) return false;
+  if (slot.match.channel[0]) return !slot.hasKey && !_filter.findChannel(slot.match.channel);
+  for (size_t i = 0; i < AliasCount; ++i) {
+    if ((slot.rule.chan_mask & (1u << i)) && _filter.findChannel(ChannelAliases[i])) return false;
+  }
+  return true;
+}
+
 bool NocFilterSchema::matchesChannel(int index, const mesh::GroupChannel& channel) {
   const Slot& slot = _slots[_ordered[index]];
   if (slot.match.channel[0]) {
+    // Another feature, such as the bot, can hold the key of a channel the owner hasn't stored.
+    mesh::GroupChannel derived;
+    if (derivedChannel(slot, derived)) return memcmp(derived.secret, channel.secret, sizeof(channel.secret)) == 0;
     const auto* local = _filter.findChannel(slot.match.channel);
     return local && memcmp(local->secret, channel.secret, sizeof(channel.secret)) == 0;
   }
@@ -640,10 +683,7 @@ void NocFilterSchema::publisherRemoved(const uint8_t* publisher) {
   if (!memcmp(_skipPublisher, publisher, sizeof(_skipPublisher))) _skipped = 0;
   for (size_t i = 0; i < MaxRules; ++i) {
     Slot& slot = _slots[i];
-    if (slot.expires && memcmp(slot.publisher, publisher, sizeof(slot.publisher)) == 0) {
-      clearAdvertBudgets(i);
-      slot.expires = 0;
-    }
+    if (slot.expires && memcmp(slot.publisher, publisher, sizeof(slot.publisher)) == 0) endRule(i);
   }
   updateExpiry(_filter.uptimeMillis(millis()));
 }

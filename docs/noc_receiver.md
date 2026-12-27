@@ -39,7 +39,7 @@ use `clkreboot`, then set the time again.
 | Command | Effect |
 | --- | --- |
 | `noc` | Show the channel, key and group counts, channel-tag setting, schema handler count and whether the clock is set. USB also lists the keys and groups |
-| `noc rules [n]` | Show one active feed rule, with its schema, ID, publisher, seconds left and drop, forward or shadow count |
+| `noc rules [n]` | Show one active feed rule, with its schema, ID, publisher, seconds left and drop, forward or shadow count. `channel=not-added` at the end means it does nothing until you add its channel |
 | `noc caps` | Report the supported filter schema IDs, the channel-tag and spam-feed settings, the firmware version, what happened to the last feed part, how many rules were skipped, and whether the clock is set |
 | `noc keys [n]` | Read one full public key with its index and total |
 | `noc groups [n]` | Read one full group name with its index and total |
@@ -133,6 +133,23 @@ Anyone can record a signed part and send it again later. The clock check refuses
 `noc trust`, `noc untrust`, `noc reset`, `noc rules` and the other admin commands work whatever
 the clock says.
 
+## Channels by name
+
+A rule can name a channel (field `07`) that you haven't added with `filter chan add`.
+
+- **A public `#` channel works anyway.** The repeater works out its key from the name, as
+  `filter chan add #name` does, and holds it in RAM for as long as the rule runs. It isn't added to
+  `filter chan list`, takes none of your 32 places and is never saved.
+- **Only the feed's rules see those messages.** Your own rules, the spam scorer, the flow guard, the bot and
+  the counters go on as if the repeater couldn't read the channel. A rule that counts unfamiliar names
+  (`15`) counts most names there, because the scorer never learns names from that channel.
+- **Your own entry comes first.** If you add the channel, before or during the rule, your entry is used and your
+  own filters see its messages.
+- **Any other name needs you to add it.** A private channel's key can't be worked out from its name. Until
+  you add it the rule does nothing, and `noc rules` ends with `channel=not-added`. The same goes for the
+  built-in channel numbers (field `01`), `#test` and the rest included: a feed that wants those to work
+  everywhere names them with field `07`.
+
 ## Channel-tag rules
 
 Some rules match a channel by its one-byte on-air tag (field `06`), for channels whose key the
@@ -159,8 +176,8 @@ check and ignores that setting.
 Schema 01 version 01 supports flooded request and advert profiles (`12` and
 `13`), extended group text filters (`E0`) and publisher-scoped clears
 (`E2 01 <id>`). It shares the local filter evaluator and keeps up to eight feed
-rules in a separate RAM table. Manual rules run first. Extended rules require a
-locally configured alias channel and support sender and text patterns, throttle,
+rules in a separate RAM table. Manual rules run first. Extended rules select
+a channel and support sender and text patterns, throttle,
 and hop bounds. A part with broken framing, or with more rules than fit, applies no rules. The
 [protocol diagrams](https://github.com/ElectroMW/meshcore-noc-protocol/tree/main)
 show the rule fields, aliases and target encodings.
@@ -169,7 +186,7 @@ The channel alias bytes are `01` Public, `02` #test, `03` #wardriving,
 `04` #ping, `05` #bot, `06` #testing and `07` #weather. Public is the built-in
 channel, separate from the `#public` hashtag. Each alias requires a matching
 local filter channel key.
-Extended group text rules can instead select one exact local channel name or,
+Extended group text rules can instead select one channel by its exact name (see "Channels by name") or,
 unless `noc chanhash` is off, one channel tag. An E3 rule selects flooded packet types
 and can also set hop limits or a throttle. E3 advert rules can use a verified
 origin key or independent throttle budgets for verified advert origins.

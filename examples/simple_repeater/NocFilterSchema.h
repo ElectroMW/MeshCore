@@ -25,8 +25,8 @@ public:
   // Highest rule field this build understands; a rule with a higher one is skipped whole.
   static uint8_t lastRuleField();
   uint8_t highestRuleField() const override { return lastRuleField(); }
-  // Rules left out of the latest applied update, over all its parts: fields this
-  // build lacks, or channel-tag rules while chanhash is off. Stops at 99.
+  // Rules left out of the latest applied update, over all its parts: ones this
+  // build doesn't accept, or channel-tag rules while chanhash is off. Stops at 99.
   unsigned skippedRules() const override { return _skipped; }
   void formatRuleStatus(const char* arg, char* reply) override;
   bool contentOnly(int index) const override;
@@ -43,6 +43,7 @@ public:
   FilterRule* ruleAt(int index) override;
   uint16_t publisherBit(int index) const override;
   bool matchesChannel(int index, const mesh::GroupChannel& channel) override;
+  bool unstoredChannel(int index, uint8_t tag, mesh::GroupChannel& channel) const override;
   bool matchesVerifiedOrigin(int index, const uint8_t* advertKey) const override;
   bool admitsAdvert(int index, const uint8_t* advertKey, uint64_t now) override;
 
@@ -55,6 +56,10 @@ private:
     uint8_t id;
     FilterRule rule;
     NocRuleMatch match;
+    // The key of the # channel the rule names, held for as long as the rule. RAM only.
+    uint8_t key[CIPHER_KEY_SIZE];
+    uint8_t keyTag;
+    bool hasKey = false;
   };
 
   struct AdvertBudget {
@@ -75,6 +80,9 @@ private:
   uint8_t _skipped = 0;
 
   void clearAdvertBudgets(size_t slot);
+  void endRule(size_t index);
+  bool derivedChannel(const Slot& slot, mesh::GroupChannel& channel) const;
+  bool lacksChannel(const Slot& slot) const;
 
   void updateExpiry(uint64_t now);
 };
