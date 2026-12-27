@@ -70,7 +70,8 @@ Download it from the [Releases page](https://github.com/ElectroMW/MeshCore/relea
 the [web flasher](https://meshcore-flasher.thebuzzard.uk), which works over USB.
 
 **Moving an ESP32 repeater from standard MeshCore?** Update it over Wi-Fi or USB. Both keep its identity and
-settings, as long as you don't choose a full erase: see [PARTITIONS.md](./PARTITIONS.md). nRF52 boards,
+settings on most boards, as long as you don't choose a full erase. Check the exceptions in
+[PARTITIONS.md](./PARTITIONS.md) first. nRF52 boards,
 such as the RAK4631, update over Bluetooth. The steps are in the
 [release notes](./RELEASE_NOTES.md#how-to-install).
 
