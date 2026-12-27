@@ -16,6 +16,9 @@ SX1262 chip that stop receiving (PR 3824), and one for safer detection of sensor
 
 ## Before you start
 
+**Start with a repeater you can reach with a USB cable.** Run it for a few days before you update one that's hard
+to get to. This is a new release and few boards have been tested.
+
 **New board?** You have nothing to save. Go straight to [Over USB](#over-usb).
 
 **Save your repeater's key and settings.** The key is your repeater's identity. Without it, a repeater
