@@ -12,6 +12,7 @@ struct NocRuleMatch {
                                        // 09: the advert's public key (hasOrigin)
                                        // 19: the starts of encrypted blocks, raw (blockWidth)
                                        // 1A: the keys of the channels to spare (unreadable)
+                                       // 13: after an origin, from NodesAt: 8 nodes of 4 bytes (nodeRoles)
   uint16_t originThrottleSeconds = 0;  // 0A
   uint16_t slowSeconds = 0;            // 04, when the allowance below is used in place of FilterRule::throttle
   uint8_t allowance = 0;               // 1B: messages let through before slowing starts
@@ -30,18 +31,23 @@ struct NocRuleMatch {
   uint8_t spared = 0;                  //     how many keys are in `data`
   uint8_t sparedTags[4] = {};          //     and the channel tag of each
   uint8_t route = 0;                   // 1C: 1 flooded, 2 routed, 3 both. The same bits as FILTER_ROUTE_*
+  // 13, sender or recipient. Used only where the filter's own rules can't hold it.
+  uint8_t nodeRoles = 0;               //     1 sender, 2 recipient, 3 either
+  uint8_t nodeCount = 0;
+  uint8_t nodeWidths[2] = {};          //     two bits for each node: its bytes, less one
   uint8_t countOnly = 0;               // 1D
   uint8_t order = 0x80;                // 0D. From here on a change doesn't start the rule afresh
   uint8_t leaseUnits = 4;              // 14
 
   static constexpr size_t MaxName = 31;
+  static constexpr size_t NodesAt = 32;
   // The name of the channel the rule is for, "" if it has none.
   const char* channel() const { return hasName ? reinterpret_cast<const char*>(data) : ""; }
   bool sameAs(const NocRuleMatch& other) const {
     return memcmp(this, &other, offsetof(NocRuleMatch, order)) == 0;
   }
 };
-static_assert(offsetof(NocRuleMatch, order) == 64 + 2 * 2 + 20, "NocRuleMatch::sameAs() compares padding");
+static_assert(offsetof(NocRuleMatch, order) == 64 + 2 * 2 + 24, "NocRuleMatch::sameAs() compares padding");
 
 class NocFilterSchema final : public NocFeedRules, public FilterRuleOverlay {
 public:

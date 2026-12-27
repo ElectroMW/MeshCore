@@ -263,6 +263,9 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
 #ifdef FILTER_EXT_PEER
           rule.peer[count][0] = n;
           memcpy(rule.peer[count] + 1, fields + i, n);
+#else
+          memcpy(match.data + NocRuleMatch::NodesAt + 4 * count, fields + i, n);
+          match.nodeWidths[count / 4] |= (n - 1) << (2 * (count % 4));
 #endif
           ++count;
           i += n;
@@ -271,7 +274,8 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
         rule.peer_n = count;
         rule.ext |= (fields[0] & 1 ? FILTER_EXT_SRC : 0) | (fields[0] & 2 ? FILTER_EXT_DST : 0);
 #else
-        return Decode::Skip;
+        match.nodeCount = count;
+        match.nodeRoles = fields[0];
 #endif
         break;
       }
@@ -449,6 +453,32 @@ struct Update {
   uint8_t size;
   int8_t slot;
 };
+
+#ifndef FILTER_EXT_PEER
+// Field 13: is one of the rule's nodes the packet's sender or recipient? Most packets carry one
+// byte of each, so a longer node is compared by its first byte. An advert and an anonymous
+// request carry the sender's whole key. An advert has no recipient.
+bool namesNode(const NocRuleMatch& match, const uint8_t* sender, uint8_t onAir, const uint8_t* recipient) {
+  for (uint8_t i = 0; i < match.nodeCount; ++i) {
+    const uint8_t* node = match.data + NocRuleMatch::NodesAt + 4 * i;
+    const uint8_t width = (match.nodeWidths[i / 4] >> (2 * (i % 4)) & 3) + 1;
+    if ((match.nodeRoles & 1) && memcmp(sender, node, width < onAir ? width : onAir) == 0) return true;
+    if ((match.nodeRoles & 2) && recipient && *recipient == node[0]) return true;
+  }
+  return false;
+}
+
+bool namesNode(const NocRuleMatch& match, const mesh::Packet& packet) {
+  const uint8_t type = packet.getPayloadType();
+  constexpr uint16_t Named = FILTER_TYPE_REQ | FILTER_TYPE_RESPONSE | FILTER_TYPE_TXT_MSG | FILTER_TYPE_PATH |
+                             FILTER_TYPE_ANON_REQ | FILTER_TYPE_ADVERT;
+  if (!(Named >> type & 1) || packet.payload_len < 5) return false;
+  const bool advert = type == PAYLOAD_TYPE_ADVERT;
+  const uint8_t* sender = packet.payload + (advert ? 0 : 1);
+  const uint8_t onAir = advert || type == PAYLOAD_TYPE_ANON_REQ ? 4 : 1;
+  return namesNode(match, sender, onAir, advert ? nullptr : packet.payload);
+}
+#endif
 
 bool sameRule(const FilterRule& a, const FilterRule& b) {
 #ifdef FILTER_EXT_PEER
@@ -774,6 +804,9 @@ bool NocFilterSchema::skips(int index, PacketHashCache& hash, uint64_t now) {
   if (_partIsCurrent) return true;   // the feed itself always gets through
   const mesh::Packet& packet = hash.packet();
   if (match.blockWidth && !holdsBlock(match, packet)) return true;
+#ifndef FILTER_EXT_PEER
+  if (match.nodeRoles && !namesNode(match, packet)) return true;
+#endif
   if (match.unreadable && (!encryptedBlocks(packet) || readable(match, packet))) return true;
   const bool routed = match.route & FILTER_ROUTE_DIRECT;
   if (routed && passedBefore(number, hash, now)) return true;
@@ -835,6 +868,9 @@ bool NocFilterSchema::admitsAdvert(int index, const uint8_t* advertKey, uint64_t
   const uint8_t slot = _ordered[index];
   const auto seconds = _slots[slot].match.originThrottleSeconds;
   if (!seconds) return false;
+#ifndef FILTER_EXT_PEER
+  if (_slots[slot].match.nodeRoles && !namesNode(_slots[slot].match, advertKey, 4, nullptr)) return false;
+#endif
   AdvertBudget* available = nullptr;
   for (AdvertBudget& entry : _advertBudgets) {
     if (entry.until <= now) {
