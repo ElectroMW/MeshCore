@@ -25,6 +25,17 @@ standard MeshCore over USB. The move without the layout does nothing.
   `check_flash_layout.py` and `check_keep_settings_flag.py` fail if the three don't agree. Then list those
   others in `.github/layout/must-fit-stock-slot.txt`, which this branch empties.
 
+## With the second identity copy
+
+The branch `fix/identity-copy` isn't in here. Neither needs the other. A build can have both: then the move
+runs first, and the next start makes the second copy from the identity that was moved. Two things to do in
+the merge:
+
+- `loadIdentity()` in `StockSettingsEsp32.cpp` is no longer needed, because `IdentityStore::load()` then has
+  the same retries. Leaving it in does no harm.
+- Commit `6628ea71` in this branch's history has the two together, with a test of a move over an old second
+  copy (`TheMoveFromStockLeavesNoStaleCopy`). Bring that test across.
+
 ## Before it's used
 
 - **It has never run on a real board.** Do the bench plan at the end of

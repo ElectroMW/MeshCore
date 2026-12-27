@@ -266,6 +266,25 @@ fs::FS* startSettings() {
   return &run;
 }
 
+// False if there's no identity, and the repeater should make one. One failed or
+// wrong reading mustn't be a reason to. SPIFFS keeps a page it read wrong in its
+// cache, so each try mounts again.
+bool loadIdentity(IdentityStore& store, mesh::LocalIdentity& id) {
+  bool loaded = store.load("_main", id);
+  for (int i = 0; i < 3 && !s_run_fs; i++) {
+    uint8_t pub[PUB_KEY_SIZE], prv[PRV_KEY_SIZE];
+    id.writeTo(prv, sizeof(prv));
+    ed25519_derive_pub(pub, prv);
+    memset(prv, 0, sizeof(prv));
+    __asm__ __volatile__("" : : "r"(prv) : "memory");
+    if (loaded && memcmp(pub, id.pub_key, sizeof(pub)) == 0) break;
+    SPIFFS.end();
+    SPIFFS.begin(false);
+    loaded = store.load("_main", id);
+  }
+  return loaded;
+}
+
 void addUnfinishedMove(RepeaterFeatures& features) {
   static UnfinishedMove feature;
   if (s_run_fs) features.add(feature);
