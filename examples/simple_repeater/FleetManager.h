@@ -172,10 +172,12 @@ class FleetManager {
   // and none of them runs before it's written (see floorWaiting()): a `reboot`
   // job is on disk before it executes.
   //
-  // A job dated ahead of a clock that's set doesn't move the floor, or every
-  // job sent with the right time would be refused after the next reboot. Its
-  // date is kept beside the floor, as a second number, so it can't be replayed
-  // either.
+  // A job dated more than a day ahead of a clock that's set doesn't move the
+  // floor, or every job sent with the right time would be refused after the next
+  // reboot. Its date is kept beside the floor, as a second number, so it can't be
+  // replayed either. Up to a day ahead it does move the floor: the clock may be
+  // slow, and then the recorded jobs would run again. With no clock set, the same
+  // goes for a job dated 90 days or more after every other.
   //
   // Known limit (decided, not fixed): with two jobs dated ahead and a restart
   // that loses the clock, the earlier of the two can run again, because only

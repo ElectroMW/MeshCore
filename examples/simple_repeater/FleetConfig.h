@@ -72,9 +72,15 @@
 #endif
 
 #ifndef FLEET_JOB_AHEAD_SECS
-  #define FLEET_JOB_AHEAD_SECS 600    // a job dated more than this (10 min) after a
+  #define FLEET_JOB_AHEAD_SECS 86400  // a job dated more than this (a day) after a
                                       // set node clock still runs, but doesn't move
-                                      // the replay floor
+                                      // the replay floor. Any less is taken as a
+                                      // node clock that runs slow
+#endif
+
+#ifndef FLEET_JOB_FAR_SECS
+  #define FLEET_JOB_FAR_SECS 7776000  // with no clock set: the same for a job dated
+                                      // this long (90 days) after every other job
 #endif
 
 #ifndef FLEET_AT_CLOCK_FLOOR

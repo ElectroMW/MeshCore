@@ -263,7 +263,8 @@ bool FleetManager::datedAhead(uint32_t ts) const {
 }
 
 void FleetManager::raiseBootFloor(uint32_t ts) {
-  if (datedAhead(ts)) {
+  // With no clock, noteJobAccepted() has already told a wrong date from the rest.
+  if (clockSet() ? datedAhead(ts) : ts > floor_ts) {
     if (ts > boot_ahead) boot_ahead = ts;
   } else if (ts > boot_floor) {
     boot_floor = ts;
@@ -271,15 +272,20 @@ void FleetManager::raiseBootFloor(uint32_t ts) {
 }
 
 void FleetManager::noteJobAccepted(uint32_t job_ts) {
-  // A floor ahead of a clock that is set (see jobFresh) becomes the ahead date,
-  // so a job dated now can take the floor and keep it across the next restart.
-  if (floor_valid && datedAhead(floor_ts)) {
+  const bool clock = clockSet();
+  // A floor that turns out to be a wrong date (see jobFresh) becomes the ahead
+  // date, so a job dated now can take the floor and keep it across the next
+  // restart.
+  if (floor_valid && (clock ? datedAhead(floor_ts)
+                            : (int64_t)floor_ts - (int64_t)job_ts > FLEET_JOB_FAR_SECS)) {
     if (floor_ts > ahead_ts) ahead_ts = floor_ts;
     floor_ts = 0;
     floor_valid = false;
     if (!floor_flag.isDirty()) floor_flag.markDirty();
   }
-  if (datedAhead(job_ts)) {
+  const uint32_t newest = floor_ts > ahead_ts ? floor_ts : ahead_ts;
+  if (clock ? datedAhead(job_ts)
+            : newest != 0 && (int64_t)job_ts - (int64_t)newest > FLEET_JOB_FAR_SECS) {
     if (job_ts <= ahead_ts) return;
     ahead_ts = job_ts;
   } else {
@@ -810,6 +816,8 @@ void FleetManager::loadFloor(FILESYSTEM* fs) {
     char tmp[64];
     persistPath(tmp, sizeof(tmp), FLEET_SEEN_FILE, PERSIST_TMP_SUFFIX);
     if (!readFloorFile(fs, tmp, rec, &n)) return;
+    if (fs->exists(FLEET_SEEN_FILE)) fs->remove(FLEET_SEEN_FILE);   // damaged
+    fs->rename(tmp, FLEET_SEEN_FILE);
   }
   const bool two = rec[2] == FLEET_SEEN2_VERSION;
   floor_ts = getU32le(&rec[3]);
@@ -833,7 +841,11 @@ static inline File openToRewrite(FILESYSTEM* fs, const char* name, size_t bytes)
 }
 
 bool FleetManager::saveFloor(FILESYSTEM* fs) {
+  char tmp[64];
+  persistPath(tmp, sizeof(tmp), FLEET_SEEN_FILE, PERSIST_TMP_SUFFIX);
   if (!floor_valid && ahead_ts == 0) {
+    // The new file first, or loadFloor() would bring its floor back.
+    if (fs->exists(tmp) && !fs->remove(tmp)) return false;
     return !fs->exists(FLEET_SEEN_FILE) || fs->remove(FLEET_SEEN_FILE);
   }
   // The second number is only written when there is one, so older firmware can
@@ -858,8 +870,6 @@ bool FleetManager::saveFloor(FILESYSTEM* fs) {
   // Writing over the file empties it first, and a failed write or a power cut
   // then loses the floor. Write a new file, check it, and only then let it take
   // the old one's place.
-  char tmp[64];
-  persistPath(tmp, sizeof(tmp), FLEET_SEEN_FILE, PERSIST_TMP_SUFFIX);
   File f = fsOpenWrite(fs, tmp);
   if (!f) return false;
   size_t n = f.write(rec, bytes);

@@ -2792,6 +2792,21 @@ TEST_F(FleetReplayTest, AFloorWrittenButNotYetRenamedIsStillUsed) {
   FleetManager next;
   rebootInto(next);
   EXPECT_EQ(next.getJobFloor(), env.clock_now - 100);
+  EXPECT_TRUE(fs.exists("/fleet_seen"));   // and put in the old one's place
+  EXPECT_FALSE(fs.exists("/fleet_seen.tmp"));
+}
+
+TEST_F(FleetReplayTest, ClearingTheFloorLeavesNoCopyToComeBack) {
+  flushSave();
+  deliverTs("!id k1\nset a", env.clock_now - 100);
+  flushSave();
+  fs.files["/fleet_seen.tmp"] = fs.files["/fleet_seen"];   // a swap that failed
+  cli(fleet, "forget all");
+  flushSave();
+  FleetManager next;
+  rebootInto(next);
+  EXPECT_EQ(next.getJobFloor(), (uint32_t)0);
+  EXPECT_FALSE(fs.exists("/fleet_seen.tmp"));
 }
 
 // ---------------------------------------------------------------- jobs dated ahead
@@ -2845,7 +2860,7 @@ TEST_F(FleetReplayTest, AJobDatedAheadCannotBeReplayed) {
   EXPECT_EQ(much_later.getScripts().getPendingCount(), 1);
 }
 
-TEST_F(FleetReplayTest, TenMinutesAheadIsJustASlowClock) {
+TEST_F(FleetReplayTest, ADayAheadIsJustASlowClock) {
   deliverTs("!id k1\nset a", env.clock_now + FLEET_JOB_AHEAD_SECS);
   EXPECT_EQ(fleet.getJobFloor(), env.clock_now + FLEET_JOB_AHEAD_SECS);
   deliverTs("!id k2\nset a", env.clock_now + FLEET_JOB_AHEAD_SECS + 1);
@@ -2859,6 +2874,126 @@ TEST_F(FleetReplayTest, AClockThatIsNotSetJudgesNothing) {
   deliverTs("!id k1\nset a", env.clock_now + YEAR);
   EXPECT_EQ(fleet.getJobFloor(), env.clock_now + YEAR);
   EXPECT_EQ(fleet.getJobAhead(), (uint32_t)0);
+}
+
+// A clock that runs behind after a restart makes the saved floor look dated
+// ahead. The jobs recorded before it must still be refused.
+TEST_F(FleetReplayTest, ASlowClockAfterARestartDoesNotLetARecordedJobRun) {
+  const uint32_t right = env.clock_now;
+  flushSave();
+  for (uint32_t slow : {11 * 60, 3600, 5 * 3600}) {
+    SCOPED_TRACE(slow);
+    fs.files.erase("/fleet_seen");
+    env.clock_now = right;
+    FleetManager first;
+    rebootInto(first);
+    deliverTo(first, "!id early\nreboot", right - slow);
+    deliverTo(first, "!id late\nreboot", right);
+    ASSERT_EQ(first.getScripts().getPendingCount(), 2);
+    first.flushFloor(&fs);
+
+    env.clock_now = right + 60 - slow;
+    FleetManager next;
+    rebootInto(next);
+    deliverTo(next, "!id early\nreboot", right - slow);
+    deliverTo(next, "!id late\nreboot", right);
+    EXPECT_EQ(next.getScripts().getPendingCount(), 0);
+    deliverTo(next, "!id fresh\nset a", right + 60);
+    EXPECT_EQ(next.getScripts().getPendingCount(), 1);
+    // A job accepted by the slow clock doesn't open the way for them either.
+    next.flushFloor(&fs);
+    FleetManager later;
+    rebootInto(later);
+    deliverTo(later, "!id early\nreboot", right - slow);
+    deliverTo(later, "!id late\nreboot", right);
+    deliverTo(later, "!id fresh\nset a", right + 60);
+    EXPECT_EQ(later.getScripts().getPendingCount(), 0);
+  }
+}
+
+TEST_F(FleetReplayTest, AClockThatIsAlwaysSlowDoesNotLetARecordedJobRun) {
+  const uint32_t right = env.clock_now;
+  flushSave();
+  env.clock_now = right - 3600;
+  deliverTs("!id one\nreboot", right);
+  env.clock_now += 7200;
+  deliverTs("!id two\nreboot", right + 7200);
+  flushSave();
+  env.clock_now += 600;
+  FleetManager next;
+  rebootInto(next);
+  deliverTo(next, "!id one\nreboot", right);
+  deliverTo(next, "!id two\nreboot", right + 7200);
+  EXPECT_EQ(next.getScripts().getPendingCount(), 0);
+}
+
+// With no clock, a date far beyond the newest other job is taken as wrong, or
+// every later job with the right date would be refused after a restart.
+TEST_F(FleetReplayTest, WithNoClockAFarDateDoesNotHoldUpTheOthers) {
+  const uint32_t right = env.clock_now;
+  flushSave();
+  env.clock_now = 0;
+  for (bool wrong_first : {false, true}) {
+    SCOPED_TRACE(wrong_first);
+    fs.files.erase("/fleet_seen");
+    FleetManager first;
+    rebootInto(first);
+    if (wrong_first) deliverTo(first, "!id wrong\nset a", right + YEAR);
+    deliverTo(first, "!id one\nset a", right);
+    if (!wrong_first) deliverTo(first, "!id wrong\nset a", right + YEAR);
+    ASSERT_EQ(first.getScripts().getPendingCount(), 2);
+    first.flushFloor(&fs);
+
+    FleetManager next;
+    rebootInto(next);
+    deliverTo(next, "!id one\nset a", right);
+    deliverTo(next, "!id wrong\nset a", right + YEAR);
+    EXPECT_EQ(next.getScripts().getPendingCount(), 0);
+    deliverTo(next, "!id fresh\nset a", right + 60);
+    EXPECT_EQ(next.getScripts().getPendingCount(), 1);
+  }
+}
+
+// A long gap between jobs is not a wrong date once a second job confirms it.
+TEST_F(FleetReplayTest, WithNoClockALongGapIsNotAWrongDateForLong) {
+  const uint32_t day = 86400, start = env.clock_now;
+  flushSave();
+  env.clock_now = 0;
+  const uint32_t dates[] = {start, start + 100 * day, start + 101 * day};
+  char job[32];
+  for (int i = 0; i < 3; i++) {
+    snprintf(job, sizeof(job), "!id gap%d\nset a", i);
+    deliverTs(job, dates[i]);
+    pass();
+  }
+  flushSave();
+  FleetManager next;
+  rebootInto(next);
+  for (int i = 0; i < 3; i++) {
+    snprintf(job, sizeof(job), "!id gap%d\nset a", i);
+    deliverTo(next, job, dates[i]);
+  }
+  EXPECT_EQ(next.getScripts().getPendingCount(), 0);
+  deliverTo(next, "!id fresh\nset a", start + 102 * day);
+  EXPECT_EQ(next.getScripts().getPendingCount(), 1);
+}
+
+TEST_F(FleetReplayTest, WithNoClockAFarDateLeavingTheRingHoldsNothingUp) {
+  const uint32_t right = env.clock_now;
+  env.clock_now = 0;
+  deliverTs("!id wrong\nset a", right + YEAR);
+  pass();
+  for (int i = 0; i < FLEET_CLI_SEEN_SIZE; i++) {
+    char job[32];
+    snprintf(job, sizeof(job), "!id more%d\nset a", i);
+    deliverTs(job, right + i);
+    pass();
+  }
+  ASSERT_FALSE(fleet.getScripts().keySeen("wrong"));
+  deliverTs("!id wrong\nset a", right + YEAR);
+  EXPECT_EQ(fleet.getScripts().getPendingCount(), 0);
+  deliverTs("!id fresh\nset a", right + 500);
+  EXPECT_EQ(fleet.getScripts().getPendingCount(), 1);
 }
 
 TEST_F(FleetReplayTest, ForgetAllDropsTheAheadDateToo) {
