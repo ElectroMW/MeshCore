@@ -572,7 +572,8 @@ TEST(NocTargeting, UnreadableNamesFollowTheTable) {
   EXPECT_FALSE(byRepeater({1, 2, '#', 0xFF}));
   EXPECT_TRUE(byRepeater(Bytes{1, 31} + str("#" + std::string(30, 'a'))));
   EXPECT_FALSE(byRepeater(Bytes{1, 32} + str("#" + std::string(31, 'a'))));
-  EXPECT_TRUE(byRepeater(Bytes{1, 31} + str("#" + std::string(30, 'a')) + Bytes{31} + str("#" + std::string(30, 'b'))));
+  EXPECT_TRUE(byRepeater(Bytes{1, 31} + str("#" + std::string(30, 'a')) + Bytes{30} + str("#" + std::string(29, 'b'))));    // 64 bytes
+  EXPECT_FALSE(byRepeater(Bytes{1, 31} + str("#" + std::string(30, 'a')) + Bytes{31} + str("#" + std::string(30, 'b'))));   // 65
 }
 
 TEST(NocTargeting, AStoredChannelIsSparedPastTheFourKeysCoreTriesAndNoKeyIsTriedTwice) {

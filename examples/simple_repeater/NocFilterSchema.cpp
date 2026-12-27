@@ -77,10 +77,10 @@ bool hashtagKey(const char* name, uint8_t* key, uint8_t& tag) {
   return true;
 }
 
-// Field 1A: [1], then up to four # names, each after its length. Their keys are worked out
-// once, here.
+// Field 1A: [1], then up to four # names, each after its length, 64 bytes at most. Their keys
+// are worked out once, here.
 bool readSpared(const uint8_t* fields, size_t length, NocRuleMatch& match) {
-  if (!length || fields[0] != 1) return false;
+  if (!length || length > 64 || fields[0] != 1) return false;
   match.unreadable = true;
   for (size_t at = 1; at < length;) {
     const uint8_t n = fields[at++];
