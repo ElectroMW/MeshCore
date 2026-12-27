@@ -9,6 +9,7 @@
 #include "target.h"
 #include "helpers/CommonRadioPrefs.h"
 #include "helpers/TxPower.h"
+#include "helpers/radiolib/CustomSX1262.h"
 
 FakeTxRadio radio_driver;
 
@@ -104,6 +105,23 @@ TEST(E22pStartUp, ASavedPowerOverTwentyBecomesTwenty) {
   for (int saved = -9; saved <= 20; saved++) {
     FakeTxRadio radio;
     EXPECT_EQ(usableTxPower(radio, (int8_t)saved, 20), saved);
+  }
+}
+
+// The driver itself refuses more, so code that goes straight to the radio can't pass the limit either.
+TEST(E22pDriver, RefusesMoreThanTheBoardsLimit) {
+  CustomSX1262 radio(nullptr);
+  SX1262& chip = radio;   // as RadioLibWrapper sees it: the base class
+  ASSERT_TRUE(radio.std_init());
+  EXPECT_EQ(radio.chip_dbm, 20);   // LORA_TX_POWER, through begin()
+  for (int p = -9; p <= 20; p++) {
+    EXPECT_EQ(chip.setOutputPower(p), RADIOLIB_ERR_NONE) << p;
+    EXPECT_EQ(radio.chip_dbm, p);
+  }
+  EXPECT_EQ(radio.setOutputPower(14), RADIOLIB_ERR_NONE);
+  for (int p : {21, 22, 23, 127, -10}) {
+    EXPECT_EQ(chip.setOutputPower(p), RADIOLIB_ERR_INVALID_OUTPUT_POWER) << p;
+    EXPECT_EQ(radio.chip_dbm, 14) << p;
   }
 }
 
