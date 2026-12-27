@@ -17,10 +17,16 @@ class HamFeature : public RepeaterFeature {
     return HamAdvertName(prefs->node_name, prefs->advert_loc_policy != ADVERT_LOC_NONE);
   }
 
+  static bool probeRadio(void*, int8_t dbm) {
+    radio_driver.setTxPower(dbm);
+    return radio_driver.lastTxPowerOk();
+  }
+
 public:
   void setup(MyMesh& mesh, ForkConfig& store) override {
     _mesh = &mesh;
     store.addFeature(FORK_FIELD_HAM, _ham);
+    _ham.setPowerProbe(probeRadio, NULL);
   }
 
   void loop(FILESYSTEM* fs) override {

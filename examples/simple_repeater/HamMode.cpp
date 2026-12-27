@@ -71,6 +71,8 @@ void HamMode::resetToDefaults() {
   private_dbm = HAM_TX_POWER;
   applied_dbm = HAM_TX_POWER;
   power_known = restore_power = false;
+  have_last_good = false;
+  last_good_dbm = HAM_TX_POWER;
   n_public = 0;
   n_private = 0;
   next_id_at = 0;
@@ -174,9 +176,21 @@ void HamMode::noteRadioPower(int8_t dbm, bool ok) {
   private_dbm = dbm;
   power_known = ok;
   if (ok) {
+    last_good_dbm = dbm;
+    have_last_good = true;
     applied_dbm = dbm;
     restore_power = false;
   }
+}
+
+bool HamMode::radioCanDo(int8_t dbm) {
+  if (probe_ == NULL) return true;
+  bool ok = probe_(probe_ctx_, dbm);
+  // Put the radio back on what it was using. The probe itself never changes
+  // what this class believes is applied.
+  if (power_known) probe_(probe_ctx_, applied_dbm);
+  else if (have_last_good) probe_(probe_ctx_, last_good_dbm);
+  return ok;
 }
 
 // ---------------------------------------------------------------- station ID
@@ -496,6 +510,10 @@ void hamCLI(HamMode& ham, HamAdvertName node_name, const char* command, char* re
         return;
       }
       if (!cliNoExtra(p, reply, HAM_USAGE)) return;
+      if (!ham.radioCanDo((int8_t)v)) {
+        snprintf(reply, CLI_REPLY_MAX, "Err - the radio cannot do %ld dBm", v);
+        return;
+      }
       ham.setHamDbm((int8_t)v);
       snprintf(reply, CLI_REPLY_MAX, "OK - ham tx set to %ld dBm", v);
     }

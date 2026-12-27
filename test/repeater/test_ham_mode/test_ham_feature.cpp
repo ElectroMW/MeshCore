@@ -74,6 +74,57 @@ TEST_F(HamFeatureTest, APrivatePacketIsHeldIfPowerCannotGoBack) {
   EXPECT_EQ(radio_driver.dbm, 10);
 }
 
+// A radio that refuses more than 22 dBm, and `set tx 30` (which the real
+// dispatch writes to the radio itself, then reports through onTxPower()).
+TEST_F(HamFeatureTest, RefusedNormalPowerDoesNotSilenceThePrivatePackets) {
+  radio_driver.refuse_above = 22;
+  start(fs);
+  run("ham callsign n0call");
+  run("ham on");
+  mesh.prefs.tx_power_dbm = 30;
+  radio_driver.setTxPower(30);
+  ham.onTxPower(30);
+  // Private packets go out at the last power that worked, not 30 and not none.
+  EXPECT_TRUE(ham.beforeTransmit(&message));
+  EXPECT_LE(radio_driver.dbm, 22);
+  EXPECT_TRUE(ham.beforeTransmit(&advert));
+  EXPECT_TRUE(ham.beforeTransmit(&message));
+  // `ham off` does not leave the radio refusing sends.
+  run("ham off");
+  EXPECT_TRUE(ham.beforeTransmit(&message));
+  EXPECT_TRUE(ham.beforeTransmit(&advert));
+  EXPECT_LE(radio_driver.dbm, 22);
+  ham.loop(&fs);
+}
+
+TEST_F(HamFeatureTest, RefusedHamPowerFallsBackToNormalPower) {
+  radio_driver.refuse_above = 22;
+  start(fs);
+  run("ham callsign n0call");
+  run("ham on");
+  run("ham tx 20");
+  // The owner cannot choose it now...
+  EXPECT_STREQ(run("ham tx 30"), "Err - the radio cannot do 30 dBm");
+  EXPECT_STREQ(run("ham tx"), "ham tx is 20 dBm");
+  EXPECT_EQ(radio_driver.dbm, 10);   // the probe put the radio back
+  // ...and a stored 30 (older firmware, or another radio) is not fatal.
+  NativeFS old;
+  HamMode writer;
+  writer.setCallsign("N0CALL");
+  writer.setHamDbm(30);
+  writer.setEnabled(true);
+  ASSERT_TRUE(writer.save(&old));
+  start(old);
+  start(old);
+  EXPECT_STREQ(run("ham tx"), "ham tx is 30 dBm");
+  EXPECT_TRUE(ham.beforeTransmit(&advert));
+  EXPECT_EQ(radio_driver.dbm, 10);
+  EXPECT_TRUE(ham.beforeTransmit(&message));
+  EXPECT_EQ(radio_driver.dbm, 10);
+  run("ham off");   // the feature is shared between tests
+  ham.loop(&fs);
+}
+
 TEST_F(HamFeatureTest, ANewNormalPowerIsUsedAtOnce) {
   start(fs);
   turnOn();

@@ -17,8 +17,15 @@ struct NodePrefs {
 struct FakeRadio {
   int dbm = 10;
   bool ok = true;
-  void setTxPower(int8_t to) { if (ok) dbm = to; }
-  bool lastTxPowerOk() const { return ok; }
+  int refuse_above = 127;   // a radio that cannot do more than this
+  bool refused = false;
+  int writes = 0;
+  void setTxPower(int8_t to) {
+    writes++;
+    refused = to > refuse_above;
+    if (ok && !refused) dbm = to;
+  }
+  bool lastTxPowerOk() const { return ok && !refused; }
 };
 extern FakeRadio radio_driver;
 
