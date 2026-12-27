@@ -1019,7 +1019,14 @@ bool NocFilterSchema::unstoredChannel(int index, uint8_t tag, mesh::GroupChannel
 // The rule can't match anything until the owner adds a channel it names.
 bool NocFilterSchema::lacksChannel(const Slot& slot) const {
   if (!(slot.rule.chan_flags & FILTER_CHANFLG_MASK_SET)) return false;
-  if (slot.match.hasName) return !slot.hasKey && !_filter.findChannel(slot.match.channel());
+  if (slot.match.hasName) {
+    if (!slot.hasKey) return !_filter.findChannel(slot.match.channel());
+    if (!slot.match.shadowFresh && !slot.match.onlyNewNames) return false;
+    mesh::GroupChannel channel{};   // a rule that learns names learns them only where they're stored
+    memcpy(channel.secret, slot.key, sizeof(slot.key));
+    channel.hash[0] = slot.keyTag;
+    return !_filter.storesChannel(channel);
+  }
   for (size_t i = 0; i < AliasCount; ++i) {
     if ((slot.rule.chan_mask & (1u << i)) && _filter.findChannel(ChannelAliases[i])) return false;
   }

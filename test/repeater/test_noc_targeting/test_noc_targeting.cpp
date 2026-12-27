@@ -1300,6 +1300,20 @@ TEST(NocTargeting, AFeaturesChannelBehindFourStoredTwinsIsReadable) {
   listener.name = "";
 }
 
+// `noc rules` says when a rule that learns names has no channel the owner stores to learn on.
+TEST(NocTargeting, ARuleThatLearnsNamesSaysItsChannelIsNotAdded) {
+  for (const Bytes& what : {Slow + allow(1, 0, 2), field(0x15, {})}) {
+    Node r;
+    ASSERT_EQ(r.feed(record(0xE0, 1, field(7, str("#far")) + what)), "applied");
+    EXPECT_NE(r.rule().find(" channel=not-added"), std::string::npos) << r.rule();
+    r.add("#far");
+    EXPECT_EQ(r.rule().find("not-added"), std::string::npos) << r.rule();
+  }
+  Node r;
+  ASSERT_EQ(r.feed(record(0xE0, 1, field(7, str("#far")) + Slow + allow(0, 0, 2))), "applied");
+  EXPECT_EQ(r.rule().find("not-added"), std::string::npos) << r.rule();   // it acts there all the same
+}
+
 // ---------------------------------------------------------------- 13: sender or recipient
 
 TEST(NocTargeting, NodesMatchTheSameInEveryBuild) {
