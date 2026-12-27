@@ -1,4 +1,4 @@
-// schema-01's own feature list. RepeaterFeatureList.cpp is compiled as it is in the
+// schema-02's own feature list. RepeaterFeatureList.cpp is compiled as it is in the
 // firmware; each feature it names is replaced by a probe that notes when it is called.
 // If a merge drops a line from the list, a feature is silently missing from the
 // firmware and `noc caps` can still say rules are applied. This catches it.
@@ -21,17 +21,21 @@ struct Probe : public RepeaterFeature {
 
 RepeaterFeature& nocFeature() { static Probe p("noc"); return p; }
 RepeaterFeature& filterFeature() { static Probe p("filter"); return p; }
+RepeaterFeature& relayProtection() { static Probe p("relay"); return p; }
+RepeaterFeature& trafficFeature() { static Probe p("traffic"); return p; }
 RepeaterFeature& clockFeature() { static Probe p("clock"); return p; }
 
-TEST(FeatureList, NocFilterAndClockAreInTheListAndNocIsFirst) {
+TEST(FeatureList, EveryFeatureIsInTheListAndInTheRightOrder) {
   RepeaterFeatures features;
   addRepeaterFeatures(features);
   mesh::Packet packet;
   order.clear();
   EXPECT_TRUE(features.allowForward(&packet));
-  ASSERT_GE(order.size(), 3u);
+  ASSERT_GE(order.size(), 5u);
   EXPECT_EQ(order[0], "noc");
-  for (const char* want : {"noc", "filter", "clock"}) {
+  EXPECT_EQ(order[1], "relay");   // before anything that saves airtime
+  EXPECT_EQ(order[2], "filter");  // decides before airtime control counts
+  for (const char* want : {"noc", "relay", "filter", "traffic", "clock"}) {
     int count = 0;
     for (const std::string& n : order) count += (n == want);
     EXPECT_EQ(count, 1) << want << " must be in the list exactly once";

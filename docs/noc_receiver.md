@@ -1,4 +1,4 @@
-# NOC receiver and schema 01
+# NOC receiver and the filter schemas
 
 The repeater can receive signed NOC v1.1.0 Group Data on the public hashtag
 channel `#noc` under pilot application ID `0xFFB7`. It trusts no publishers
@@ -53,7 +53,7 @@ send `clkreboot`, wait a minute, then set the time again.
 | `noc reset` | Clear all publisher and group enrollment, restore `#noc`, and turn on channel-tag rules and the clock check |
 
 `noc caps` returns one line, for example
-`NOC schemas=01,02 chanhash=on spamfeed=off fields=18 fw=schema-01-v1.1.0 last=applied rev=1798333323 ago=34s clock=ok`.
+`NOC schemas=01,02 chanhash=on spamfeed=off fields=18 fw=schema-02-v1.1.0 last=applied rev=1798333323 ago=34s clock=ok`.
 `fields` is the highest rule field the build understands, as two hex digits. A rule that carries a
 higher field is skipped whole, so a publisher can use it to decide whether to send a fallback rule.
 `fw` is the NOC firmware version. `last` is the result of the most recent
@@ -240,7 +240,7 @@ All of it is in `examples/simple_repeater`, except the receiver itself
 | --- | --- |
 | `NocFeature.cpp` | Connects the NOC to the repeater's hooks |
 | `NocRepeater.*` | The `noc` commands, the channel and the saved settings, `/noc_cfg` |
-| `NocFilterSchema.*` | Reads schema 01 rules. Compiled only in a build with the packet filter |
+| `NocFilterSchema.*` | Reads schema 01 and 02 rules. Compiled only in a build with the packet filter |
 | `NocFilterLink.*` | The only code that calls the packet filter |
 | `NocFeedRules.h` | What the `noc` commands ask of the rules |
 

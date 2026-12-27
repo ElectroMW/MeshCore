@@ -1,7 +1,8 @@
-# MeshCore: Remote-Configurable Repeater Firmware (NOC schema 01)
+# MeshCore: Remote-Configurable Repeater Firmware (NOC schema 02)
 
 This is a feature fork of [MeshCore](https://github.com/meshcore-dev/MeshCore).
-This release, **NOC schema 01**, is stock MeshCore v1.19.0 plus jhuebert's packet filter,
+This release, **NOC schema 02**, is stock MeshCore v1.19.0 plus jhuebert's packet filter, Dale Ruane's
+additions to it,
 his mesh clock sync and the NOC receiver, plus two upstream fixes, and nothing more. Everything else
 (clients, protocols, build system) is the same as upstream; see the
 [upstream README](https://github.com/meshcore-dev/MeshCore#readme) for the general
@@ -10,8 +11,7 @@ project, hardware support, and getting-started guide.
 **Installing it?** Follow the **[release notes](./RELEASE_NOTES.md)** from the top. They cover saving your
 repeater's identity, choosing the right file, installing it, and what to do afterwards.
 
-**Tested on hardware: Heltec V4 and RAK4631 only.** The Xiao C3 and Tenstar C3 builds haven't been run
-on a real board, so try one within easy reach first.
+**Not tested on hardware yet.**
 
 ## What this build adds
 
@@ -32,14 +32,14 @@ originating node: each node's advert is forwarded at most once per window
 (up to 30 days), taming advert storms on busy channels while still relaying
 each node about once per window.
 
-A small on-device behaviour scorer (`filter spam shadow`, then `filter spam drop`
-once it says `warmed up`; off by default) can flag or drop decrypted group-text
-floods from new names, repeated lines, fast resends and hub surges. Learned state is
-RAM-only (under 4 KB of lazily allocated heap) and the weights are fixed at build time.
-Inspired by Dale Ruane's repeater SpamScorer work in PR #41 and PR #54, and by
-Flackrat's openHop SpamGuard (clean-room implementation, no shared code).
+Dale Ruane's filtering adds:
 
-Full guides: **[FILTER.md](./FILTER.md)** and **[SPAM.md](./SPAM.md)**.
+- a **spam scorer** for floods of group text (`filter spam`; off by default)
+- a **flow guard**, which shows who is using the airtime and can hold back floods (`filter flow`; only counts by default)
+- **airtime control** and **request limits** for a busy mesh (`qos` and `req`; off by default)
+- rules for single nodes and exact names (`src=`, `dst=`, `peer=`, `srcname=`)
+
+Full guides: **[FILTER.md](./FILTER.md)**, **[SPAM.md](./SPAM.md)** and **[FLOW.md](./FLOW.md)**.
 
 ### NOC receiver
 
@@ -83,9 +83,9 @@ There are three releases, each built from its own branch:
 |---|---|---|---|
 | BBN Brew | Everything in this fork | `bbn-brew` | `bbn-brew-v*` |
 | NOC schema 01 | jhuebert's packet filtering and the NOC feed, nothing more | `repeater-filter-noc-schema-01` | `noc-schema-01-v*` |
-| NOC schema 02 | Schema 01 plus Dale's spam model | `repeater-filter-noc-schema-02` | `noc-schema-02-v*` |
+| NOC schema 02 | Schema 01 plus Dale's filtering | `repeater-filter-noc-schema-02` | `noc-schema-02-v*` |
 
-This README describes NOC schema 01.
+This README describes NOC schema 02.
 
 <!-- unsupported-boards:start -->
 ## Boards this build doesn't support

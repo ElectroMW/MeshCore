@@ -1,14 +1,16 @@
-# Release notes: NOC schema 01, v1.1.0
+# Release notes: NOC schema 02, v1.1.0
 
-This is standard MeshCore v1.19.0 with four additions for repeaters:
+This is [NOC schema 01](https://github.com/ElectroMW/MeshCore/releases) with Dale Ruane's filtering. It's standard
+MeshCore v1.19.0 with these additions for repeaters:
 
 - a **packet filter**, to choose what your repeater passes on
-- a **spam scorer**, to drop floods of junk messages
+- a **spam scorer**, to drop floods of junk messages. It's Dale's, and replaces the one in schema 01
+- a **flow guard**, **airtime control** and **request limits**, for a busy mesh
 - **clock sync** from the mesh, for repeaters with no clock of their own
 - a **NOC receiver**, to take filter rules from a network operations centre (NOC) you trust
 
-The filter starts switched on, but with no rules, so it drops nothing. Everything else waits until you
-set it up. The [README](./README.md) says more about each one. Room servers and companion radios get
+The filter starts switched on, but with no rules, so it drops nothing. The flow guard counts traffic and changes nothing.
+Everything else waits until you set it up. The [README](./README.md) says more about each one. Room servers and companion radios get
 standard MeshCore, with the two fixes below.
 
 It also has two fixes from the main MeshCore project that came after v1.19.0: one for radios with the
@@ -112,7 +114,7 @@ a USB drive: copy the `--nrf52.uf2` file to it. If no drive appears, press **RES
 listed there, USB wipes its identity and settings.
 
 1. Open the [flasher](https://meshcore-flasher.thebuzzard.uk) in Chrome or Edge. For **Firmware type**, choose
-   **Just NOC (jhuebert’s filter)**. Then choose this release and your board, connect the board, and follow the page.
+   the NOC schema 02 entry. Then choose this release and your board, connect the board, and follow the page.
 2. nRF52 and RP2040 boards can use the `.uf2` file instead. Put the board in update mode, so that it
    appears as a USB drive, then copy the file to it. On most nRF52 boards, press **RESET** twice quickly.
    On most RP2040 boards, hold **BOOTSEL** while you plug it in.
@@ -131,14 +133,15 @@ listed there, USB wipes its identity and settings.
 
 These are for repeaters. On a room server, send `ver` and check that the build date has changed.
 
-1. **Check the version.** Send `noc caps`. The reply should include `fw=schema-01-v1.1.0`. If it's
+1. **Check the version.** Send `noc caps`. The reply should include `fw=schema-02-v1.1.0`. If it's
    `Unknown command`, the repeater is still on its old firmware. (`ver` doesn't settle it: it says
    `v1.19.0`, as standard MeshCore does.)
 2. **Check the identity.** The name and `get public.key` should be the same as before.
 3. **Set the clock.** Use the clock sync button in the MeshCore app. Over USB, send
    `time <UTC Unix seconds>` instead. Then `noc caps` should end with `clock=ok`.
 4. **Turn on spam scoring, if you want it.** Send `filter spam shadow` on the first day. It counts spam but
-   drops nothing. When `filter spam` says `warmed up`, which takes up to 6 hours, send `filter spam drop`.
+   drops nothing. When `filter spam` says `warmed up`, which takes an hour from the first message, look at
+   `filter spam last`. If you agree with it, send `filter spam drop`.
    See [SPAM.md](./SPAM.md).
 5. **Join a NOC, if you want to.** See [docs/noc_receiver.md](./docs/noc_receiver.md).
 6. Send `settings`. It should say `> saved`.
@@ -147,13 +150,14 @@ To write your own rules, start with [FILTER.md](./FILTER.md#quick-start).
 
 ## Known limits
 
-- **Tested on hardware: Heltec V4 and RAK4631 only.** The other boards build, but we haven't run them.
+- **Not tested on hardware yet.**
 - **Xiao C3 and Tenstar C3:** these builds haven't been run on a real board. Try one within easy reach
   first, not one on a mast.
 - **Many boards forget the time.** nRF52 and RP2040 boards with no clock chip or GPS lose it at every
   restart, including the one after an update. ESP32 boards lose it in a power cut. NOC rules do nothing until
   the clock is set again.
-- **Spam scoring starts learning again after every restart**, and drops nothing until it says `warmed up`.
+- **Coming from schema 01:** your spam mode and threshold are kept, and learning starts again. If you never set
+  them, send `filter spam default` for this scorer's own threshold (90, not 80).
 - **If you fill the filter completely on a RAK4631**, it may not all save. `settings` then says `NOT SAVED`.
 
 ## How to go back

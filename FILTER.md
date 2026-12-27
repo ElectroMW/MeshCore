@@ -5,8 +5,8 @@ add, inspect, and remove filter rules over the repeater CLI: locally via serial,
 or remotely over the mesh as an authenticated admin. No rebuild or physical
 access to the repeater is required.
 
-> This guide is for the NOC schema 01 build (`noc-schema-01-v1.1.0` and later), built
-> on [jhuebert's](https://github.com/jhuebert/MeshCore) packet filter. Prebuilt firmware
+> This guide is for the NOC schema 02 build (`noc-schema-02-v1.1.0` and later), built
+> on [jhuebert's](https://github.com/jhuebert/MeshCore) packet filter and Dale Ruane's additions to it. Prebuilt firmware
 > is on this repository's [Releases page](https://github.com/ElectroMW/MeshCore/releases).
 > To install it, follow [RELEASE_NOTES.md](./RELEASE_NOTES.md). The spam
 > scorer has its own guide, [SPAM.md](./SPAM.md), and the mesh clock has
@@ -306,27 +306,63 @@ reboot.
 
 ## Spam scorer
 
-A small behaviour-based scorer can flag or drop decrypted group-text floods:
-new or random-looking sender names, repeated lines and campaigns, fast resends,
-hub surges and a sender rate budget. It runs after the rule list, so an
-explicit `action=forward` rule always wins, and it is off by default. Learned
-state is RAM-only; mode and threshold are saved.
+A small model can flag or drop floods of group text the repeater can read. It judges how a
+message is sent: rotating sender names, bursts through one repeater, repeated lines. It runs after
+the rule list, so an explicit `action=forward` rule always wins, and it is off by default.
 
-Turn it on in two steps. First `shadow`, which scores and counts flags but drops
-nothing. Wait until `filter spam` says `warmed up` (learning takes 6 hours, or 128
-different sender names, whichever comes first), look at the `flagged` count, then
-switch to `drop`. Going from `shadow` to `drop` keeps what has been learned.
+Turn it on in two steps. First `shadow`, which counts flags but drops nothing. When `filter spam` no
+longer says `warming up`, which takes an hour from the first message, look at `filter spam last`. If
+you agree with what it flagged, switch to `drop`.
 
 ```text
 filter spam shadow       # score and count flags, do not drop
-filter spam              # ...spam shadow; threshold 80; scored 41; flagged 0; dropped 0; warmed up
-filter spam drop         # drop flagged messages, once it says "warmed up"
-filter spam threshold 80
-filter spam reset        # zero totals only
+filter spam              # ...spam shadow; threshold 90; scored 41; flagged 0; dropped 0; warmed up...
+filter spam last         # what it flagged lately
+filter spam drop         # drop flagged messages
 ```
 
-See **[SPAM.md](./SPAM.md)** for scoring details, warm-up, limits and memory
-use.
+What it learns is saved, so it carries on after a restart. A NOC can change its mode or threshold
+only if you allow that, and never what you have set yourself. See **[SPAM.md](./SPAM.md)**.
+
+## Flow guard
+
+Counts who is using the airtime, on channels the repeater can't read too. By default it only flags,
+and changes nothing that is sent. With `filter flow hold` it stops repeating far traffic from a source that
+is flooding a busy mesh. See **[FLOW.md](./FLOW.md)**.
+
+## Airtime control and request limits
+
+Two more ways to save airtime, both off by default. Start with `shadow`, which counts what it would
+have done and changes nothing.
+
+**`qos`** acts when the air around the repeater is busy. Local messages are never delayed or dropped at
+either level.
+
+| Level | When | What `active` does |
+|---|---|---|
+| 1 | At least 30% busy for a minute | Requests, adverts and traffic from 12 or more hops away wait up to 4 times longer |
+| 2 | At least 45% busy for 5 minutes | Also drops adverts from 3 or more hops and requests from 10 or more |
+| Any | At least 45% busy | Leaves out a relay that other repeaters have very likely covered already |
+
+It steps down one level after 5 minutes below 25%.
+
+**`req`** scores requests flooded by one sender again and again, and gives each sender an hourly budget:
+30 by default, half at level 1 and a quarter at level 2 of `qos`.
+
+| Command | Effect |
+|---|---|
+| `qos` | Status |
+| `qos off` / `shadow` / `active` | Set the mode (saved; default `off`) |
+| `qos feat` / `qos reset` | Average measurements of recent relays / zero the counters |
+| `req` | Status |
+| `req off` / `shadow` / `drop` | Set the mode (saved; default `off`) |
+| `req threshold <0-100>` | Score at which a request is flagged (saved; default 90) |
+| `req budget <0-1000>` | Requests an hour for each sender (saved; default 30; 0 is no budget) |
+| `req last` / `req reset` | The last flagged requests / zero history and counters |
+| `monitor` | The spam scorer, `req` and `qos` on one line |
+
+Neither touches signed messages from a NOC you trust, up to a limit: see
+[docs/noc_receiver.md](./docs/noc_receiver.md#relays-of-noc-parts). Both are Dale Ruane's.
 
 ## Command reference
 
@@ -358,10 +394,15 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter pause on` / `filter pause off` | Start or renew a one-hour forwarding pause, or end it |
 | `filter pause add <public-key>` / `filter pause del <public-key>` | Add or remove an exact 64-digit hexadecimal public key |
 | `filter pause get <index>` | Show the full key at a zero-based whitelist index |
-| `filter spam` | Spam scorer status: mode, threshold, scored/flagged/dropped totals, then `warming up Nh` or `warmed up` while the scorer is on (see [SPAM.md](./SPAM.md)) |
+| `filter spam` | Spam scorer status: mode, threshold, scored/flagged/dropped totals, then more while the scorer is on (see [SPAM.md](./SPAM.md)) |
 | `filter spam off` / `shadow` / `drop` | Set the spam scorer mode (saved; off by default). Subject to `filter on` |
-| `filter spam threshold <1-100>` | Set the flag/drop threshold (saved; default 80) |
-| `filter spam reset` | Zero the spam scorer counters only; learned state stays |
+| `filter spam threshold <1-100>` | Set the flag/drop threshold (saved; default 90) |
+| `filter spam default` | Give up your own mode and threshold: back to the defaults, which a NOC may then change if the feed is on |
+| `filter spam feed` / `feed on` / `feed off` | Show or set whether a NOC you trust may set what you haven't (saved; default off) |
+| `filter spam last [model] [<skip>]` | The latest flagged messages, without their text |
+| `filter spam reset` | Zero the spam scorer counters and the list; learned state stays |
+| `filter flow ...` | The flow guard: see [FLOW.md](./FLOW.md#command-reference) |
+| `qos`, `req`, `monitor` | Not `filter` commands: see [Airtime control and request limits](#airtime-control-and-request-limits) |
 | `settings` | Says whether the repeater's settings are saved. Changes nothing. Not a `filter` command: see [Checking that your settings are saved](#checking-that-your-settings-are-saved) |
 | anything else | Error reply (`Err - usage`) |
 
@@ -679,22 +720,32 @@ not always unwanted, probe before you drop.
 | `filter add snr=(-8.5,0]` | Stronger than −8.5, up to 0 dB |
 | `filter add type=advert snr=[5,*]` | Adverts AND strong signal |
 
-### `src`
+### `src`, `dst` and `peer`
 
-The one-byte source hash carried by `req`, `response`, `msg` and `path`
-packets. `src=` takes up to 4 comma-separated 2-hex-digit bytes and matches
-`payload[1]` on those four packet types only. Every other packet type
-(adverts, group traffic, `anonreq`, whose second payload byte is an ephemeral
-key rather than a source hash) has no source hash to test, so a rule with
-`src=` does not match it. A packet of one of the four types too short to carry
-the byte does not match either. Because `chan=`, `chanhash=`, `sender=` and
-`text=` only match group traffic, a rule carrying both `src=` and any of them
-is rejected, as is a `type=` that names only other packet types.
+The node a packet is from (`src=`), for (`dst=`), or either (`peer=`). Give 1 to 8 IDs, each the first
+2, 4, 6 or 8 hex digits of a public key, separated by commas. Use one of the three in a rule.
+
+- `req`, `response`, `msg` and `path` packets carry only the first byte of each key, so only the first two
+  digits of an ID count, and other nodes can share them.
+- `anonreq` carries the sender's whole key and the first byte of the target's. An `advert` carries its own
+  whole key, and has no target.
+- Other packets, group messages among them, name no node. Such a rule never matches them, and is refused
+  if it also has `chan=`, `chanhash=`, `sender=`, `srcname=` or `text=`.
 
 | Command | What matches |
 |---|---|
-| `filter add src=A7` | Traffic whose source hash byte is `A7` |
-| `filter add type=req,response src=A7,11` | Requests or responses from either of two source hashes |
+| `filter add src=A7` | Traffic from nodes whose key starts `A7` |
+| `filter add type=req,response src=A7,11` | Requests or responses from either |
+| `filter add type=advert src=a1b2c3d4` | One node's adverts |
+| `filter add peer=a1b2 action=forward` | Everything from or for one node |
+
+A `src=` rule saved by an older build keeps to the four packet types it had there. Going back to an older
+build, a rule these builds can't check is kept but doesn't act.
+
+### `srcname`
+
+An exact sender name in group text: `filter add srcname="Bob Smith"`. Unlike `sender=` it isn't a pattern.
+Look-alike letters and invisible characters count as the plain ones. It can't be combined with `sender=`.
 
 ### `path`
 
@@ -1095,7 +1146,8 @@ packets than you meant.
 
 All settings of the features in this build live in one binary file, `/fork_cfg`,
 written lazily through a staged save (scratch copy, read back, backup, swap in). The
-filter is group 1 and the mesh clock is group 5. The NOC keeps its own file,
+filter is group 1, the mesh clock is group 5, and the flow guard, `qos` and `req` share group `0x8010`.
+What the scorer and flow guard learn is in `/spam_names`, `/spam_lines` and `/flow_base`. The NOC keeps its own file,
 `/noc_cfg`. You only need this section if you write firmware or tooling that touches
 the file.
 
@@ -1107,8 +1159,10 @@ the file.
   In the filter message, field 1 is the filter enabled flag, field 2 the advert
   window, repeated fields 3 and 4 are channels and rules, field 5 an old dead-pair
   switch (kept and written back, no effect in this build), field 6 the spam mode, field
-  7 the spam threshold and field `0x8000` repeats the forwarding-pause keys. A rule
-  that carries an `rssi` condition (fields 30 to 32) keeps it.
+  7 the spam threshold field `0x8000` repeats the forwarding-pause keys, `0x8001` is the spam feed switch and
+  `0x8002` says which of fields 6 and 7 you set (1 the mode, 2 the threshold; missing means both). A rule
+  that carries an `rssi` condition (fields 30 to 32) keeps it. In a rule, fields `0x8000` and `0x8001` hold
+  `src=`, `dst=`, `peer=` and `srcname=`.
 - Field ids are append-only within each message and are never reused. Unknown
   fields inside a group are skipped, so a newer file loads on older firmware.
 - **Groups of features this build doesn't have** (battery 2, fleet 3, bot 4, radio2 6,
