@@ -17,6 +17,15 @@ class CustomSX1262 : public SX1262 {
   public:
     CustomSX1262(Module *mod) : SX1262(mod) { }
 
+  #ifdef MAX_LORA_TX_POWER
+    // The board's own limit (an amplifier that more would overdrive), whoever asks. begin() comes
+    // through here too. RadioLib's (power, optimize) overload is hidden on purpose: it has no limit.
+    static_assert(LORA_TX_POWER <= MAX_LORA_TX_POWER, "LORA_TX_POWER is above the board's MAX_LORA_TX_POWER");
+    int16_t setOutputPower(int8_t power) override {
+      return power > MAX_LORA_TX_POWER ? RADIOLIB_ERR_INVALID_OUTPUT_POWER : SX1262::setOutputPower(power);
+    }
+  #endif
+
   #ifdef RP2040_PLATFORM
     bool std_init(SPIClassRP2040* spi = NULL)
   #else
