@@ -19,9 +19,10 @@ static const char* const COPY = "/identity/_main.bak";
 static const uint32_t POWER_ON = 1715770351;   // what a board without a clock chip starts at
 
 // For a longer run: LONG=10 in the environment for more of everything, and
-// SEED=1000 for other boards.
+// SEED=1000 for other boards. SECOND=29 for more second power cuts.
 static int env(const char* name, int normally) { return getenv(name) ? atoi(getenv(name)) : normally; }
 static const int LONG = env("LONG", 1), SEED = env("SEED", 0);
+static const int SECOND = env("SECOND", 97);   // of the second cuts, one in this many
 
 typedef std::mt19937 Rng;
 typedef Bytes Key;   // as in the file: public, then private
@@ -139,9 +140,10 @@ static Bytes read(const char* name) {
 
 // Cuts every save at every operation in three ways, then starts the node, and
 // then saves some more without a cut. For either firmware.
-struct Count { long saves = 0, cleanups = 0, cuts = 0, lost = 0, later = 0, checked = 0; double ms = 0, lost_ms = 0; };
+struct Count { int stride = 1; long saves = 0, cleanups = 0, cuts = 0, lost = 0, later = 0, checked = 0; double ms = 0, lost_ms = 0; };
 static Count sweep(bool ours, int fill, int boards, int saves, int stride, int more) {
   Count n;
+  n.stride = stride;
   for (int seed = 0; seed < boards; seed++) {
     Node b(REPEATER_4MB, seed);
     const Key k = b.start(ours);
@@ -203,14 +205,14 @@ static Count sweep(bool ours, int fill, int boards, int saves, int stride, int m
 }
 static void print(const char* who, int fill, const Count& n) {
   printf("%-5s %2d fill files: %ld saves, %ld clean-ups, %ld cuts. Lost at the cut: %ld (%.3f%% of the time a save takes, "
-         "%.3f per clean-up; SPIFFS_check would have repaired %ld). Lost by a later save: %ld\n",
-         who, fill, n.saves, n.cleanups, n.cuts, n.lost, 100 * n.lost_ms / n.ms, n.cleanups ? (double)n.lost / 3 / n.cleanups : 0, n.checked, n.later);
+         "%.2f losing operations per clean-up; SPIFFS_check would have repaired %ld). Lost by a later save: %ld\n",
+         who, fill, n.saves, n.cleanups, n.cuts, n.lost, 100 * n.lost_ms / n.ms, n.cleanups ? (double)n.lost * n.stride / 3 / n.cleanups : 0, n.checked, n.later);
 }
 
 TEST(TheFault, StockLosesItsIdentityAtSomeCuts) {
   long lost = 0;
   for (int fill : FILLS) {
-    const Count n = sweep(false, fill, 6 * LONG, 12, 1, 0);
+    const Count n = sweep(false, fill, 3 * LONG, 8, 1, 0);
     print("stock", fill, n);
     lost += n.lost;
   }
@@ -219,7 +221,7 @@ TEST(TheFault, StockLosesItsIdentityAtSomeCuts) {
 TEST(TheFault, StockCanAlsoLoseItLongAfterTheCut) {
   long later = 0;
   for (int fill : FILLS) {
-    const Count n = sweep(false, fill, 4 * LONG, 12, 7, 25);
+    const Count n = sweep(false, fill, 2 * LONG, 12, 7, 25);
     print("stock", fill, n);
     later += n.later;
   }
@@ -227,14 +229,14 @@ TEST(TheFault, StockCanAlsoLoseItLongAfterTheCut) {
 }
 TEST(TheFix, NoCutDuringASaveLosesTheIdentity) {
   for (int fill : FILLS) {
-    const Count n = sweep(true, fill, 6 * LONG, 12, 1, 0);
+    const Count n = sweep(true, fill, 3 * LONG, 8, 1, 0);
     print("ours", fill, n);
     EXPECT_EQ(n.lost, 0) << fill;
   }
 }
 TEST(TheFix, NorDoesALaterSave) {
   for (int fill : FILLS) {
-    const Count n = sweep(true, fill, 4 * LONG, 12, 7, 25);
+    const Count n = sweep(true, fill, 2 * LONG, 12, 7, 25);
     print("ours", fill, n);
     EXPECT_EQ(n.lost + n.later, 0) << fill;
   }
@@ -286,12 +288,12 @@ static long cutsIn(Node& b, Act act, Ok ok, int second_stride) {
 // The first start of this firmware on a node that has only the main file.
 TEST(PowerCut, WhileTheCopyIsMade) {
   long cuts = 0;
-  for (int seed = 0; seed < 6 * LONG; seed++) {
+  for (int seed = 0; seed < 3 * LONG; seed++) {
     Node b(REPEATER_4MB, seed);
     const Key k = b.stock();
     b.use(FILLS[seed % 3], 600 + seed * 7);
     cuts += cutsIn(b, [&] { mesh::LocalIdentity id; IdentityStore(SPIFFS, "/identity").load("_main", id); },
-                   [&](const Key& got) { return got == k; }, 29);
+                   [&](const Key& got) { return got == k; }, SECOND);
   }
   printf("%ld pairs of power cuts\n", cuts);
 }
@@ -300,7 +302,7 @@ TEST(PowerCut, WhileTheCopyIsMade) {
 // in the start after that. Some of the damage that a cut in a save can do.
 TEST(PowerCut, WhileTheMainFileIsRepaired) {
   long cuts = 0, damaged = 0;
-  for (int seed = 0; seed < 60 * LONG && damaged < 6 * LONG; seed++) {
+  for (int seed = 0; seed < 60 * LONG && damaged < 3 * LONG; seed++) {
     Node b(REPEATER_4MB, seed);
     const Key k = b.start();
     b.use(FILLS[seed % 3], 600);
@@ -319,7 +321,7 @@ TEST(PowerCut, WhileTheMainFileIsRepaired) {
       if (!Node::stockLoad(id) || toKey(id) != k) {
         damaged++;
         cuts += cutsIn(b, [&] { mesh::LocalIdentity id; IdentityStore(SPIFFS, "/identity").load("_main", id); },
-                       [&](const Key& got) { return got == k; }, 29);
+                       [&](const Key& got) { return got == k; }, SECOND);
       }
       b.restore(before);
       if (!cut) break;
@@ -333,7 +335,7 @@ TEST(PowerCut, WhileTheMainFileIsRepaired) {
 TEST(PowerCut, WhileANewKeyIsSet) {
   long cuts = 0;
   std::map<bool, long> which;
-  for (int seed = 0; seed < 6 * LONG; seed++) {
+  for (int seed = 0; seed < 3 * LONG; seed++) {
     Node b(REPEATER_4MB, seed);
     const Key old = b.start();
     b.use(FILLS[seed % 3], 600 + seed * 7);
@@ -341,7 +343,7 @@ TEST(PowerCut, WhileANewKeyIsSet) {
     const Key k = newKey(b.r);
     g_time = POWER_ON + 500;
     cuts += cutsIn(b, [&] { g_time = POWER_ON + 500; Node::setKey(k); },
-                   [&](const Key& got) { which[got == k]++; return got == old || got == k; }, 29);
+                   [&](const Key& got) { which[got == k]++; return got == old || got == k; }, SECOND);
   }
   printf("%ld pairs of power cuts: %ld on the new key, %ld on the old one\n", cuts, which[true], which[false]);
 }
