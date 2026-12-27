@@ -1,4 +1,5 @@
 #include "CommonRadioPrefs.h"
+#include "TxPower.h"
 #include "TxtDataHelpers.h"
 #include "Utils.h"
 #include "target.h"
@@ -155,9 +156,23 @@ bool CommonRadioPrefs::handleCommand(const char* command, uint32_t sender_timest
     return true;
   }
   if (memcmp(command, "set tx ", 7) == 0) {
-    setTxPower(atoi(&command[7]));
-    radio_driver.setTxPower(getTxPower());
-    strcpy(reply, "OK");
+    char* end;
+    const long dbm = strtol(&command[7], &end, 10);
+    const int8_t old = getTxPower();
+    bool ok = end != &command[7] && dbm >= TX_POWER_MIN_DBM && dbm <= TX_POWER_MAX_DBM;
+    if (ok) {
+      radio_driver.setTxPower((int8_t)dbm);
+      ok = radio_driver.lastTxPowerOk();
+    }
+    if (ok) {
+      setTxPower((int8_t)dbm);
+      strcpy(reply, "OK");
+    } else {
+      // Saved, a power the radio refuses would come back at every restart.
+      radio_driver.setTxPower(old);
+      if (radio_driver.txPowerBusy()) strcpy(reply, "Error: sending a packet, try again");
+      else sprintf(reply, "Error: not a power this node can use, still %d", (int)old);
+    }
     return true;
   }
 
