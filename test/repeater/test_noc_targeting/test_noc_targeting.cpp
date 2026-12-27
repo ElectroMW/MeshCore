@@ -18,6 +18,22 @@
 RepeaterFeature& relayProtection();
 RepeaterFeature& trafficFeature();
 #endif
+// Stands in for the bot: a feature after the filter that holds the key of a channel the owner's
+// filter doesn't have.
+struct Listener : public RepeaterFeature {
+  std::string name;
+  int heard = 0;
+  int addChannels(const uint8_t* hash, mesh::GroupChannel channels[], int max, int count) override {
+    if (name.empty() || count >= max) return count;
+    channels[count] = mesh::GroupChannel{};
+    deriveChannelKey(name.c_str(), channels[count].secret, channels[count].hash);
+    return count + (channels[count].hash[0] == *hash);
+  }
+  bool onGroupData(mesh::Packet*, uint8_t, const mesh::GroupChannel&, uint8_t*, size_t) override {
+    heard++;
+    return true;
+  }
+} listener;
 // Stands in for RepeaterFeatureList.cpp, in the same order.
 void addRepeaterFeatures(RepeaterFeatures& features) {
   features.add(nocFeature());
@@ -28,6 +44,7 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
 #ifdef FILTER_EXT_PEER
   features.add(trafficFeature());
 #endif
+  features.add(listener);
 }
 
 namespace {
@@ -139,15 +156,26 @@ struct Node : public NocRig {
     const std::string line = run("noc rules");
     return line[0] == 'N' ? 0 : atoi(line.c_str() + line.find('/') + 1);
   }
-  // Is the rule accepted? It is sent beside one that always is.
-  bool accepts(const Bytes& rule) {
+  // What becomes of a rule sent beside one that is always accepted? a: applied. l: it alone is
+  // left out. r: the whole part is refused, which is for rules with a let-through that is lost.
+  char outcome(const Bytes& rule) {
     EXPECT_EQ(run("noc untrust " + publisher.hex()), "OK");
     EXPECT_EQ(run("noc trust " + publisher.hex()).substr(0, 2), "OK");
-    EXPECT_EQ(feed(rule + Bytes{0x12}), "applied");
+    const std::string last = feed(rule + Bytes{0x12});
     const int n = held();
+    if (last == "rejected") {
+      EXPECT_EQ(n, 0);
+      return 'r';
+    }
+    EXPECT_EQ(last, "applied");
     EXPECT_TRUE(n == 1 || n == 2);
     EXPECT_EQ(caps("skipped"), n == 1 ? "1" : "(none)");
-    return n == 2;
+    return n == 2 ? 'a' : 'l';
+  }
+  bool accepts(const Bytes& rule) {
+    const char what = outcome(rule);
+    EXPECT_NE(what, 'r');
+    return what == 'a';
   }
   std::string rule(int n = 1) { return run("noc rules " + std::to_string(n)); }
   long count(int n = 1) {
@@ -277,8 +305,9 @@ TEST(NocTargeting, EveryPairOfFieldsIsAcceptedOrLeftOutAsTheTableSays) {
 #ifndef FILTER_EXT_SRCNAME
       if (t == 0x12) ok = false;   // this build has no look-alike names
 #endif
-      EXPECT_EQ(r.accepts(record(row.kind, 0x31, base + sample(t, T))), ok) << row.what << " with " << std::hex << t;
-      EXPECT_EQ(r.accepts(record(row.kind, 0x31, sample(t, T) + base)), ok) << row.what << " after " << std::hex << t;
+      const char want = ok ? 'a' : t == 0x0C ? 'r' : 'l';
+      EXPECT_EQ(r.outcome(record(row.kind, 0x31, base + sample(t, T))), want) << row.what << " with " << std::hex << t;
+      EXPECT_EQ(r.outcome(record(row.kind, 0x31, sample(t, T) + base)), want) << row.what << " after " << std::hex << t;
     }
     for (int gone = 0; gone < (int)row.base.size(); gone++) {   // and what each must have
       Bytes rest;
@@ -360,8 +389,8 @@ TEST(NocTargeting, TheAgreedExamplesComeOutAsAgreed) {
   for (const auto& v : Vectors) {
     Node r;
     const Bytes rule = record(v.kind, 0x31, fromHex(v.fields));
-    ASSERT_EQ(r.accepts(rule), v.applied) << v.name;
-    if (!v.applied) continue;
+    ASSERT_EQ(r.outcome(rule), v.expected) << v.name;
+    if (v.expected != 'a') continue;
     applied++;
     if (!v.packet) continue;
     r.run("noc untrust " + r.publisher.hex());   // the rule by itself
@@ -984,6 +1013,31 @@ TEST(NocTargeting, TheOwnersFiltersScorerAndCountersNeverNotice) {
 #ifdef FILTER_EXT_PEER   // Dale's filtering: the guard did act
   EXPECT_EQ(view[0].find("; holds 0 "), std::string::npos) << view[0];
 #endif
+}
+
+TEST(NocTargeting, AFeedRuleStopsTheRelayButNotTheBotOnAChannelTheOwnerDoesNotStore) {
+  const auto packet = Node::text("#bots", "Ann", "the same words again and again");
+  const uint8_t t = tagOf("#bots");
+  const Bytes block(packet.payload + 19, packet.payload + 23);
+  struct { Bytes rule; bool relayed; } cases[] = {
+    {record(0xE0, 1, tag(t) + field(0x19, Bytes{4} + block)), false},
+    {record(0xE3, 1, GroupKinds + tag(t) + field(0x19, Bytes{4} + block)), false},
+    {record(0xE0, 1, field(7, str("#bots")) + field(2, str("Ann"))), false},
+    {record(0xE0, 1, tag(t) + Slow + allow(0, 1, 1)), false},
+    {record(0xE0, 1, tag(t) + CountOnly), true},
+    {record(0xE0, 1, tag(t) + spare({})), true},                       // the bot's key reads it
+    {record(0xE3, 1, GroupKinds + field(0x0B, {0x10}) + spare({})), true},
+  };
+  for (const auto& c : cases) {
+    Node r;
+    listener.name = "#bots";
+    ASSERT_EQ(r.feed(c.rule), "applied");
+    if (c.rule[6] == 4) r.relays(packet);                              // the one the allowance lets through
+    listener.heard = 0;
+    EXPECT_EQ(r.relays(packet), c.relayed) << (&c - cases);
+    EXPECT_EQ(listener.heard, 1) << (&c - cases);
+    listener.name = "";
+  }
 }
 
 // ---------------------------------------------------------------- 13: sender or recipient
