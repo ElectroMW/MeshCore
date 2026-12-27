@@ -798,3 +798,39 @@ TEST(FilteringSlice, DeadPairSwitchCanBeSetAndIsSaved) {
   m.filter.setDeadPairEnabled(true);   // no change, no save
   EXPECT_FALSE(m.filter.forkDirty());
 }
+
+// The NOC keeps its own memory of names heard. It hears every sender on a stored channel while
+// the filter is on, whether or not a rule is active and whatever the spam scorer is doing.
+TEST(FilteringSlice, AnOverlayHearsEverySenderOnAStoredChannel) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& f = n.filter;
+  struct Listening : FarOverlay {
+    int count = 0;
+    std::vector<std::string> names;
+    int ruleCount(uint64_t) override { return count; }
+    void heardName(const mesh::Packet&, const char* sender, uint64_t) override { names.push_back(sender); }
+  } overlay;
+  f.setRuleOverlay(overlay);
+  auto packet = onAir(overlay.far, "Alice", "hello");
+  const auto body = makeGroupText("Alice", "hello");
+  const auto check = [&] { f.checkContent(&packet, PAYLOAD_TYPE_GRP_TXT, overlay.far, body.data, body.len, nullptr); };
+  check();
+  EXPECT_TRUE(overlay.names.empty());   // a channel the owner doesn't store
+  ASSERT_EQ(run(f, "chan add #far").substr(0, 2), "OK");
+  for (int mode = 0; mode < 3; mode++) {   // scorer off, shadow, drop
+    f.setSpamMode(mode);
+    for (int rules : {0, 1}) {
+      overlay.count = rules;
+      overlay.names.clear();
+      check();
+      ASSERT_EQ(overlay.names.size(), 1u) << mode << " rules " << rules;
+      EXPECT_EQ(overlay.names[0], "Alice");
+    }
+  }
+  overlay.names.clear();
+  f.checkContent(&packet, PAYLOAD_TYPE_GRP_DATA, overlay.far, body.data, body.len, nullptr);
+  run(f, "off");
+  check();
+  EXPECT_TRUE(overlay.names.empty());   // data, or the filter off
+}

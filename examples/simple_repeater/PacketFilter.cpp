@@ -722,7 +722,9 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   if (!num_rules && !rule_overlay && spam.getMode() == SpamScorer::MODE_OFF) return FILTER_ACT_ALLOW;
   const uint64_t now = uptimeMillis(millis());
   const int count = num_rules + (rule_overlay ? rule_overlay->ruleCount(now) : 0);
-  if (!count && spam.getMode() == SpamScorer::MODE_OFF) return FILTER_ACT_ALLOW;
+  // The overlay hears every sender on a stored channel, rules or not.
+  const bool tell = rule_overlay && type == PAYLOAD_TYPE_GRP_TXT && storesChannel(channel);
+  if (!count && !tell && spam.getMode() == SpamScorer::MODE_OFF) return FILTER_ACT_ALLOW;
 
   // single pass over the WHOLE rule list in listed order: packet-level
   // predicates and content predicates alike — every predicate is computable
@@ -732,6 +734,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   bool has_text = false, has_sender = false;
   bool parsed = (type == PAYLOAD_TYPE_GRP_TXT);
   if (parsed) parseGroupText(data, len, sender, sizeof(sender), text, sizeof(text), &has_text, &has_sender);
+  if (tell && has_sender) rule_overlay->heardName(*pkt, sender, now);
 
   uint8_t verdict = FILTER_ACT_ALLOW;
   bool rule_decided = false;

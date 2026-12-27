@@ -257,6 +257,9 @@ public:
   // Asked last, once everything the filter knows of the rule fits the packet. True: the rule
   // leaves this packet alone, because of a condition or an allowance only the overlay knows.
   virtual bool skips(int, PacketHashCache&, uint64_t /*now*/) { return false; }
+  // A message with a sender name, read on a channel the owner stores, while the filter is on.
+  // Told of every one, whether or not any rule is active.
+  virtual void heardName(const mesh::Packet&, const char* /*sender*/, uint64_t /*now*/) {}
   virtual bool matchesVerifiedOrigin(int index, const uint8_t* advertKey) const = 0;
   virtual bool admitsAdvert(int index, const uint8_t* advertKey, uint64_t now) = 0;
 
