@@ -30,7 +30,7 @@ A board coming from stock is different:
 2. Flash the **merged** image over USB, **without** erasing. An app-only image
    isn't enough.
 3. Leave it powered for three minutes. The first start takes longer than usual,
-   above all on 16 MB boards.
+   above all on 16 MB boards, and then the board restarts once by itself.
 4. Check that the repeater has its old identity before you put it back in
    service. If it hasn't, put the key back with `set prv.key <hex>`, restart,
    and enter your settings again.

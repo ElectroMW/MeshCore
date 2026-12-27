@@ -28,7 +28,7 @@ enum StockStep : uint8_t {   // in the order they happen
   STOCK_STEP_FORMATTED,      // our settings area is empty
   STOCK_STEP_FIRST_FILE,     // one file is in it
   STOCK_STEP_ALL_FILES,      // all files are in it, and read back the same
-  STOCK_STEP_STOCK_ERASED,   // only the copy in the spare slot is left to erase
+  STOCK_STEP_STOCK_ERASED,   // in a later start: only the copy is left to erase
 };
 
 // What the move needs from the board. Every call returns false if it failed.
@@ -39,6 +39,8 @@ public:
   virtual bool eraseSpare(uint32_t offset, uint32_t len) = 0;             // whole sectors
 
   virtual bool newFormat() = 0;                                           // and mount
+  virtual bool newMount() = 0;                                            // never formats
+  virtual bool newRead(const char* name, void* dest, uint32_t len) = 0;   // the start of a file
   virtual bool newWrite(const char* name, uint32_t src_addr, uint32_t len) = 0;
   virtual bool newMatches(const char* name, uint32_t src_addr, uint32_t len) = 0;
   virtual void newClose() = 0;                                            // unmount
@@ -46,8 +48,8 @@ public:
   // Do these 96 bytes hold a public key, and the private key it belongs to?
   virtual bool identityOk(const uint8_t id[96]) = 0;
 
-  // The move can't be finished now. These hand over the old files, one after
-  // the other, to run on from memory: a name, then its data in pieces.
+  // Our area can't be used in this start. These hand over the old files, one
+  // after the other, to run on from memory: a name, then its data in pieces.
   virtual bool runFile(const char* name) = 0;
   virtual bool runData(const uint8_t* data, uint32_t len) = 0;
   virtual void runDrop() = 0;                                             // the last one isn't whole
@@ -56,11 +58,11 @@ public:
 };
 
 enum StockResult : uint8_t {
-  STOCK_NONE,          // nothing to do: every normal start
-  STOCK_LEFT_ALONE,    // this board has settings of its own
-  STOCK_MOVED,         // identity and settings are in our area
-  STOCK_NO_IDENTITY,   // stock's identity was damaged, so nothing was copied
-  STOCK_POSTPONED,     // not finished. Don't mount our area. The next start tries again
+  STOCK_NONE,          // nothing to do: every normal start. Our area isn't mounted yet
+  STOCK_LEFT_ALONE,    // this board has settings of its own. They're mounted
+  STOCK_FINISHED,      // an earlier start moved everything. It's mounted and checked, and the old data is gone
+  STOCK_MOVED,         // written and read back. The next start checks it. Don't mount our area
+  STOCK_POSTPONED,     // not moved. Don't mount our area. The next start tries again
 };
 
 enum StockMode : uint8_t {
@@ -77,7 +79,8 @@ inline StockMode stockModeAfter(uint32_t crashes) {
 
 // Call before our settings area is mounted.
 //
-// Whatever fails, and whenever the power goes, a whole copy of the identity
-// stays on flash. Stock's files and the copy are erased only once our area has
-// been read back and has the same identity.
+// Whatever fails, whichever reading is wrong, and whenever the power goes, a
+// whole copy of the identity stays on flash. Stock's files and the copy are
+// erased only in a later start than the one that made the move, once that has
+// mounted our area without formatting it and loaded the same identity.
 StockResult moveStockSettings(StockFlash& flash, const StockLayout& layout, StockMode mode = STOCK_TRY);

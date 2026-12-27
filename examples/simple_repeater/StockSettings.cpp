@@ -22,18 +22,19 @@ struct Area {   // one file system
   uint32_t pageAddr(uint32_t page) const { return base + page * PAGE; }
 };
 
-// ---- the copy, in the spare app slot. There's room for two, so that a new one
-// never overwrites the last good one. On 4 MB boards they sit at the very end
+// ---- the copy, in the spare app slot. There's room for two. A move makes both,
+// in case one goes bad, unless the other place has a different identity. A new
+// one never overwrites the last good one. On 4 MB boards they sit at the very end
 // of what was stock's second app slot, where few of stock's updates reach.
 static const uint32_t SECTOR = 4096, BODY = SECTOR, BODY_MAX = 12 * SECTOR;
 static const uint32_t NUM_COPIES = 2;
 static const uint32_t COPY_AT[NUM_COPIES] = { 0x93000, 0x86000 };   // from the start of the slot
 static const uint32_t FILE_MAX = 16 * 1024;
-static const uint32_t STARTED_AT = 16, CLOSED_AT = 20, READY_AT = 64;
+static const uint32_t STARTED_AT = 16, CLOSED_AT = 20, DONE_AT = 24, READY_AT = 64;
 static const uint8_t TAG[16] = { 'M','C',' ','s','t','o','c','k',' ','m','o','v','e',' ','2', 0 };
 static const uint32_t READY = 0x59444552;
 static const uint32_t ERASE_STEP = 0x10000;
-static const uint32_t TRIES_PER_START = 2;
+static const uint32_t READ_TRIES = 4, MOUNT_TRIES = 3, INSTALL_TRIES = 2;
 
 struct Ready { uint32_t mark, seq, files, len, crc, touched, check; };   // touched: see oursWasTouched()
 struct FileRecord { char name[NAME_LEN]; uint32_t len; };
@@ -69,11 +70,16 @@ struct Copy {
   bool tagged = false;    // something of ours is there
   bool whole = false;     // and it's a finished copy
   bool started = false;   // our area may have been changed since it was made
-  bool closed = false;    // it has done its job, or was overtaken. Never installed
+  bool done = false;      // it was written to our area, read back, and the move ended there
+  bool closed = false;    // not needed any more, or only kept. Never installed
   Ready r;
 };
 
-enum Plan { NOTHING_TO_DO, LEAVE_ALONE, FROM_STOCK, FROM_COPY, CLEAN_UP, NEW_NODE };
+enum Plan {
+  NOTHING_TO_DO, LEAVE_ALONE, FROM_STOCK, FROM_COPY, NEW_NODE,
+  FINISH,   // an earlier start did the move. Check it, then erase the old data
+  WAIT,     // there's an old identity, but it can't be read. Touch nothing
+};
 
 class Mover {
   StockFlash& _f;
@@ -83,15 +89,31 @@ class Mover {
   uint32_t _to = 0, _body_len = 0, _body_crc = 0;   // the copy being written
   uint32_t _last_found = 0;   // page of the last file copied
   Copy _copies[NUM_COPIES];
-  Copy* _copy = nullptr;      // the newest whole one
+  Copy* _newest = nullptr;    // the newest whole one
+  Copy* _copy = nullptr;      // the newest that isn't closed
   bool _read_failed = false;
-  uint32_t _tries = 0;
 
-  // Flash that can't be read must not look like flash with nothing on it.
+  // Every decision here rests on this. One reading is never believed: two in a
+  // row must be the same. And flash that can't be read must not look like flash
+  // with nothing on it, so a failure stops the move.
   bool rd(uint32_t addr, void* dest, uint32_t len) {
-    if (_f.read(addr, dest, len)) return true;
-    _read_failed = true;
-    return false;
+    uint8_t again[64];
+    uint8_t* to = (uint8_t*)dest;
+    bool ok = true;
+    for (uint32_t n; ok && len > 0; addr += n, to += n, len -= n) {
+      n = len < sizeof(again) ? len : sizeof(again);
+      bool had = false;
+      ok = false;
+      for (uint32_t i = 0; !ok && i < READ_TRIES; i++) {
+        const bool got = _f.read(addr, again, n);
+        ok = got && had && memcmp(again, to, n) == 0;
+        had = got;
+        if (got) memcpy(to, again, n);
+      }
+    }
+    wipe(again, sizeof(again));
+    if (!ok) _read_failed = true;
+    return ok;
   }
 
   // ---- reading a file system
@@ -181,17 +203,23 @@ class Mover {
     return yes;
   }
 
+  // For when hasIdentity(_stock) says no. A damaged identity isn't the same as
+  // none, unless its file is empty: it lists no first page.
+  bool stockIdentityIsDamaged() {
+    uint8_t ix[PAGE];
+    for (uint32_t page = 0; findFile(_stock, FILES[0], page, ix); page++) {
+      if (u16(ix + HDR_REFS_AT) != FREE16) return true;
+    }
+    return false;
+  }
+
+  // Its place is fixed, so this works for a damaged copy too.
   bool identityIn(const Copy& c, uint8_t id[96]) {
-    return c.whole && c.r.files > 0 && rd(_l.spare_addr + c.at + BODY + sizeof(FileRecord), id, 96) && _f.identityOk(id);
+    return c.tagged && rd(_l.spare_addr + c.at + BODY + sizeof(FileRecord), id, 96) && _f.identityOk(id);
   }
 
   // ---- whose settings are they?
 
-  // True only if the board has just come from stock: stock's file system is
-  // whole, and nothing of ours has ever been written to our area.
-  bool justCameFromStock() {
-    return newAreaIsUntouched() && stockMarksWhole();
-  }
   bool newAreaIsUntouched() { return _l.overlaps() ? overlapIsAllStocks() : !newAreaUsed(); }
 
   bool stockMarksWhole() {
@@ -232,7 +260,7 @@ class Mover {
         if (u16(ix) == FREE16) continue;       // power cut before it was written
         if (u16(ix) != id) return false;
         if (!liveIndex(ix)) continue;
-        if (!wroteByStock(ix) || hasTwin(ix, page)) return false;
+        if (!wroteByStock(ix) || isTwin(ix, page)) return false;
       }
     }
     return true;
@@ -255,7 +283,7 @@ class Mover {
 
   // One file system never has two settings files of the same name, but a
   // leftover one beside ours does. This catches ours when it's damaged.
-  bool hasTwin(const uint8_t ix[PAGE], uint32_t page) {
+  bool isTwin(const uint8_t ix[PAGE], uint32_t page) {
     if (u16(ix + 2) != 0) return false;
     uint8_t other[PAGE];
     for (uint32_t i = 0; i < NUM_FILES; i++) {
@@ -274,6 +302,8 @@ class Mover {
     uint8_t w[4];
     return _f.writeSpare(offset, &zero, sizeof(zero)) && rd(_l.spare_addr + offset, w, 4) && u32(w) == 0;
   }
+  // A few bits that have changed don't set a mark, or clear it.
+  static bool marked(const uint8_t* w) { return __builtin_popcount(~u32(w)) >= 8; }
 
   static uint32_t checkOf(const Ready& r) { return ~(r.mark ^ r.seq ^ (r.files * 5) ^ (r.len * 3) ^ r.crc ^ (r.touched * 7)); }
 
@@ -291,25 +321,50 @@ class Mover {
   }
 
   void look(Copy& c) {
-    uint8_t h[24];
-    uint32_t crc;
-    c.tagged = rd(_l.spare_addr + c.at, h, sizeof(h)) && memcmp(h, TAG, sizeof(TAG)) == 0;
-    c.started = c.tagged && u32(h + STARTED_AT) != 0xFFFFFFFF;
-    c.closed = c.tagged && u32(h + CLOSED_AT) != 0xFFFFFFFF;
+    uint8_t h[28], id[96];
+    uint32_t crc, same = 0;
+    c.tagged = c.whole = false;
+    if (!rd(_l.spare_addr + c.at, h, sizeof(h))) return;
+    for (uint32_t i = 0; i < sizeof(TAG); i++) same += h[i] == TAG[i];
+    c.tagged = same >= 12;   // damage must not look like "no copy"
+    c.started = c.tagged && marked(h + STARTED_AT);
+    c.closed = c.tagged && marked(h + CLOSED_AT);
+    c.done = c.tagged && marked(h + DONE_AT);
     c.whole = c.tagged && rd(_l.spare_addr + c.at + READY_AT, &c.r, sizeof(c.r)) && c.r.mark == READY
-           && c.r.check == checkOf(c.r) && c.r.len <= BODY_MAX && bodyCrc(c, c.r.len, crc) && crc == c.r.crc;
-    uint8_t id[96];
-    c.whole = c.whole && identityIn(c, id);
+           && c.r.check == checkOf(c.r) && c.r.files > 0 && c.r.len <= BODY_MAX && bodyCrc(c, c.r.len, crc)
+           && crc == c.r.crc && identityIn(c, id);
     wipe(id, sizeof(id));
   }
 
   void lookAtCopies() {
-    _copy = nullptr;
+    _newest = _copy = nullptr;
     for (uint32_t i = 0; i < NUM_COPIES; i++) {
       _copies[i].at = COPY_AT[i];
       look(_copies[i]);
-      if (_copies[i].whole && (!_copy || _copies[i].r.seq > _copy->r.seq)) _copy = &_copies[i];
+      Copy& c = _copies[i];
+      if (c.whole && (!_newest || c.r.seq > _newest->r.seq)) _newest = &c;
+      if (c.whole && !c.closed && (!_copy || c.r.seq > _copy->r.seq)) _copy = &c;
     }
+  }
+
+  Copy& other(const Copy* c) { return _copies[c == &_copies[0]]; }
+
+  // Is it the newest copy's identity? In a damaged copy a few bytes may differ.
+  bool isSameAsCopy(const Copy& c) {
+    uint8_t id[96], id2[96];
+    uint32_t same = 0;
+    if (_copy && rd(_l.spare_addr + c.at + BODY + sizeof(FileRecord), id, 96) && identityIn(*_copy, id2)) {
+      for (uint32_t i = 0; i < sizeof(id); i++) same += id[i] == id2[i];
+    }
+    wipe(id, sizeof(id));
+    wipe(id2, sizeof(id2));
+    return same >= 90;
+  }
+  bool isDifferent(const Copy& c) {   // a good identity, and another one
+    uint8_t id[96];
+    const bool good = identityIn(c, id);
+    wipe(id, sizeof(id));
+    return good && !isSameAsCopy(c);
   }
 
   bool append(const void* src, uint32_t len) {
@@ -326,37 +381,37 @@ class Mover {
     return true;
   }
 
-  // Takes one file of stock's, if a whole one exists: into the copy, or into
-  // memory for this run. False only if flash failed.
+  // Takes one file, if a whole one exists: into the copy, or into memory for
+  // this run. False only if flash failed.
   //
   // A power cut can leave two versions. SPIFFS uses the first it comes to,
   // searching on from the last file it found and then from the start, so this
   // does the same, with the files in the order the repeater opens them.
-  bool takeFile(uint32_t which, bool for_this_run, bool& taken) {
+  bool takeFile(const Area& a, uint32_t which, bool for_this_run, bool& taken) {
     uint8_t ix[PAGE], id[96];
     const uint32_t from = _last_found;
     taken = false;
     for (int half = 0; half < 2; half++) {
-      const uint32_t end = half ? from : _stock.pages();
+      const uint32_t end = half ? from : a.pages();
       if (end == 0) break;
-      for (uint32_t page = half ? 0 : from; findFile(_stock, FILES[which], page, ix, end); page++) {
-        const uint32_t len = completeLength(_stock, ix);
+      for (uint32_t page = half ? 0 : from; findFile(a, FILES[which], page, ix, end); page++) {
+        const uint32_t len = completeLength(a, ix);
         if (len == 0) continue;
         if (which == 0) {
-          const bool good = len >= sizeof(id) && readPiece(_stock, ix, 0, id, sizeof(id)) && _f.identityOk(id);
+          const bool good = len >= sizeof(id) && readPiece(a, ix, 0, id, sizeof(id)) && _f.identityOk(id);
           wipe(id, sizeof(id));
           if (!good) continue;
         }
         if (!for_this_run && _body_len + sizeof(FileRecord) + len > BODY_MAX) return true;
         _last_found = page;
-        taken = takeData(FILES[which], ix, len, for_this_run);
+        taken = takeData(a, FILES[which], ix, len, for_this_run);
         return taken;
       }
     }
     return true;
   }
 
-  bool takeData(const char* name, const uint8_t ix[PAGE], uint32_t len, bool for_this_run) {
+  bool takeData(const Area& a, const char* name, const uint8_t ix[PAGE], uint32_t len, bool for_this_run) {
     uint8_t buf[DATA_LEN];
     FileRecord rec;
     memset(&rec, 0, sizeof(rec));
@@ -365,20 +420,20 @@ class Mover {
     bool ok = for_this_run ? _f.runFile(name) : append(&rec, sizeof(rec));
     for (uint32_t i = 0; ok && i * DATA_LEN < len; i++) {
       const uint32_t left = len - i * DATA_LEN, n = left < DATA_LEN ? left : DATA_LEN;
-      ok = readPiece(_stock, ix, i, buf, n) && (for_this_run ? _f.runData(buf, n) : append(buf, n));
+      ok = readPiece(a, ix, i, buf, n) && (for_this_run ? _f.runData(buf, n) : append(buf, n));
     }
     wipe(buf, sizeof(buf));
     return ok;
   }
 
-  // Copies stock's files to the spare slot, beside the newest copy if there is
-  // one. Changes nothing else. `closed` makes one that's only kept.
-  bool makeCopy(bool closed) {
-    // The second try uses the other place, in case the first one is bad.
-    Copy& c = _copies[_copy ? _copy == &_copies[0] : _tries % NUM_COPIES];
+  // Copies stock's files to the spare slot. Changes nothing else. `closed` makes
+  // one that's only kept.
+  bool makeCopy(Copy& c, bool closed) {
+    // If the power goes while it's erased, what's left mustn't look like damage.
+    if (c.tagged && !mark(c.at + CLOSED_AT)) return false;
     Ready r;
     memset(&r, 0, sizeof(r));
-    r.seq = _copy ? _copy->r.seq + 1 : 1;
+    r.seq = _newest ? _newest->r.seq + 1 : 1;
     r.touched = oursWasTouched();
     if (!_f.eraseSpare(c.at, SECTOR) || !_f.writeSpare(c.at, TAG, sizeof(TAG))) return false;
     if (closed && !mark(c.at + CLOSED_AT)) return false;
@@ -386,7 +441,7 @@ class Mover {
     _body_len = _body_crc = _last_found = 0;
     for (uint32_t i = 0; i < NUM_FILES; i++) {
       bool taken;
-      if (!takeFile(i, false, taken) || _read_failed) return false;
+      if (!takeFile(_stock, i, false, taken) || _read_failed) return false;
       if (taken) r.files++;
       else if (i == 0) return false;
     }
@@ -397,15 +452,26 @@ class Mover {
     if (!_f.writeSpare(c.at + READY_AT, &r, sizeof(r))) return false;
     look(c);   // reads all of it back
     if (!c.whole || c.r.seq != r.seq || c.r.crc != r.crc) return false;
-    _copy = &c;
+    _newest = _copy = &c;
     return true;
   }
 
+  // Two copies, or one if the other place has a different identity.
+  bool makeCopies(bool closed) {
+    Copy& first = other(_newest);
+    Copy& second = other(&first);
+    if (makeCopy(first, closed)) {
+      if (!isDifferent(second)) makeCopy(second, closed);
+      return true;
+    }
+    return !_newest && makeCopy(second, closed);   // the first place may be bad
+  }
+
   // Calls use(record, address of its data) for each file in the copy. The
-  // identity is first in the copy, and last here.
+  // identity is first in the copy, and first or last here.
   template <typename F>
-  bool eachFile(const Copy& c, F use) {
-    for (uint32_t k = 1; k <= c.r.files; k++) {
+  bool eachFile(const Copy& c, bool identity_last, F use) {
+    for (uint32_t k = identity_last; k < c.r.files + identity_last; k++) {
       FileRecord rec;
       uint32_t at = _l.spare_addr + c.at + BODY;
       for (uint32_t i = 0; ; i++) {
@@ -422,17 +488,14 @@ class Mover {
   // ---- into our area
 
   // Starts from an empty area each time, so it can be repeated from any point.
-  // Only ever called with a whole copy.
+  // Only ever called with a whole copy, which stays.
   bool install(Copy& c) {
     if (!c.started && !mark(c.at + STARTED_AT)) return false;
     c.started = true;
-    if (!_f.newFormat()) {
-      _f.newClose();
-      return false;
-    }
-    _f.onStep(STOCK_STEP_FORMATTED);
+    bool ok = _f.newFormat();
+    if (ok) _f.onStep(STOCK_STEP_FORMATTED);
     bool first = true;
-    const bool ok = eachFile(c, [&](const FileRecord& rec, uint32_t at) {
+    ok = ok && eachFile(c, true, [&](const FileRecord& rec, uint32_t at) {
       if (!_f.newWrite(rec.name, at, rec.len) || !_f.newMatches(rec.name, at, rec.len)) return false;
       if (first) _f.onStep(STOCK_STEP_FIRST_FILE);
       first = false;
@@ -440,11 +503,10 @@ class Mover {
     });
     _f.newClose();
     if (ok) _f.onStep(STOCK_STEP_ALL_FILES);
-    return ok && installed(c);
+    return ok && installed(c) && mark(c.at + DONE_AT);
   }
 
-  // Is the copy's identity in our area? It's written last, so then the rest is
-  // there too. Read straight from flash, not through SPIFFS and its cache.
+  // Is the copy's identity in our area? Read straight from flash.
   bool installed(const Copy& c) {
     uint8_t id[96];
     const bool yes = identityIn(c, id) && hasIdentity(_ours, id);
@@ -452,8 +514,26 @@ class Mover {
     return yes;
   }
 
+  // Mounts our area as every start will. With `id`, that must load from it too.
+  // SPIFFS keeps a page it read wrong in its cache, so each try mounts again.
+  bool mount(const uint8_t* id = nullptr) {
+    for (uint32_t i = 0; i < MOUNT_TRIES; i++) {
+      if (_f.newMount() && (!id || loads(id))) return true;
+      _f.newClose();
+    }
+    return false;
+  }
+
+  // Does the mounted file system give this identity?
+  bool loads(const uint8_t id[96]) {
+    uint8_t got[96];
+    const bool same = _f.newRead(FILES[0], got, sizeof(got)) && memcmp(got, id, sizeof(got)) == 0;
+    wipe(got, sizeof(got));
+    return same;
+  }
+
   // Everything below erases or retires old data. It runs only when our area
-  // has a whole identity.
+  // has a whole identity, and never in the start that wrote it.
 
   void eraseSectors(uint32_t from, uint32_t len) {
     for (uint32_t at = from; at < from + len; at += SECTOR) _f.eraseSpare(at, SECTOR);
@@ -462,12 +542,17 @@ class Mover {
   // `ours` is the identity in our area.
   void cleanUp(const uint8_t ours[96]) {
     uint8_t id[96];
-    for (Copy& c : _copies) {
+    for (uint32_t i = 0; i < NUM_COPIES; i++) {
+      Copy& c = _copies[i ^ (_copy == &_copies[0])];   // the one that was installed goes last
       if (!c.tagged) continue;
-      const bool other = c.whole && identityIn(c, id) && memcmp(id, ours, sizeof(id)) != 0;
-      if (!c.closed) c.closed = mark(c.at + CLOSED_AT);
-      if (other) continue;   // the only copy of another identity: keep it, closed
-      eraseSectors(c.at + BODY, BODY_MAX);
+      const bool different = identityIn(c, id) && memcmp(id, ours, sizeof(id)) != 0;
+      if (_read_failed) break;
+      // The key goes first, and only then the copy is marked. So after a power
+      // cut it's either whole, and our area is checked again, or it's nothing.
+      if (!different) eraseSectors(c.at + BODY, SECTOR);
+      if (!c.closed) mark(c.at + CLOSED_AT);
+      if (different) continue;   // the only copy of another identity: keep it
+      eraseSectors(c.at + BODY + SECTOR, BODY_MAX - SECTOR);
       _f.eraseSpare(c.at, SECTOR);
     }
     wipe(id, sizeof(id));
@@ -503,23 +588,33 @@ class Mover {
 
   Plan decide() {
     lookAtCopies();
-    bool tagged = false;
-    for (const Copy& c : _copies) tagged = tagged || c.tagged;
-    if (!tagged && !magicOk(_stock, 0)) return NOTHING_TO_DO;   // nearly every board ends here
+    bool tagged = false, damaged = false;
+    for (const Copy& c : _copies) {
+      tagged = tagged || c.tagged;
+      // Not finished and not started is a copy that was cut short. Stock's
+      // files are all still there then, so it doesn't matter.
+      damaged = damaged || (c.started && !c.whole && !c.closed && !isSameAsCopy(c));
+    }
+    // One of the two may be missing, after a power cut in stock.
+    const bool from_stock = magicOk(_stock, 0) || magicOk(_stock, 1);
+    if (!tagged && !from_stock) return NOTHING_TO_DO;   // nearly every board ends here
 
     if (_copy) {
-      if (installed(*_copy)) return CLEAN_UP;
-      if (hasIdentity(_ours)) return LEAVE_ALONE;   // a build without this code has run since
-      if (!_copy->closed) {
-        // A build without this code has saved settings since, but no identity.
-        if (!oursWasTouched() && !newAreaIsUntouched()) return LEAVE_ALONE;
-        return stockIsNewer() ? FROM_STOCK : FROM_COPY;
-      }
+      const bool is_there = installed(*_copy);
+      if (is_there && _copy->done) return FINISH;
+      if (!is_there && hasIdentity(_ours)) return LEAVE_ALONE;   // a build without this code has run since
+      if (damaged) return WAIT;
+      // A build without this code has saved settings since, but no identity.
+      if (!oursWasTouched() && !newAreaIsUntouched()) return LEAVE_ALONE;
+      return stockIsNewer() ? FROM_STOCK : FROM_COPY;
     }
-    if (tagged && hasIdentity(_ours)) return LEAVE_ALONE;   // only remains of a copy
-    if (!magicOk(_stock, 0)) return NOTHING_TO_DO;
-    if (!justCameFromStock()) return LEAVE_ALONE;
-    return hasIdentity(_stock) ? FROM_STOCK : NEW_NODE;
+    if (tagged && hasIdentity(_ours)) return LEAVE_ALONE;
+    if (damaged) return WAIT;
+    if (!from_stock) return NOTHING_TO_DO;
+    if (!newAreaIsUntouched() || !stockMarksWhole()) return tagged || _l.overlaps() ? LEAVE_ALONE : NOTHING_TO_DO;
+    if (hasIdentity(_stock)) return FROM_STOCK;
+    if (stockIdentityIsDamaged()) return WAIT;
+    return _l.overlaps() ? NEW_NODE : NOTHING_TO_DO;
   }
 
   // Has our own code started to format our area, now or before an older copy?
@@ -533,48 +628,63 @@ class Mover {
   // There's a copy that was never installed. Has stock been used since?
   bool stockIsNewer() {
     if (!stockMarksWhole() || !hasIdentity(_stock)) return false;
-    uint8_t id[96], id2[96];
-    bool newer = identityIn(*_copy, id) && !hasIdentity(_stock, id);
-    if (!newer && (!_l.overlaps() || !_copy->started)) {
-      // Stock's files are as stock left them, and may have newer settings than
-      // the copy. But a new copy mustn't replace one of another identity.
-      const Copy& other = _copies[_copy == &_copies[0]];
-      newer = !identityIn(other, id2) || memcmp(id, id2, sizeof(id)) == 0;
-      wipe(id2, sizeof(id2));
-    }
-    // Otherwise our formatting may have taken some of stock's files, and only a
-    // different identity shows that stock has run since.
+    uint8_t id[96];
+    const bool different = identityIn(*_copy, id) && !hasIdentity(_stock, id);
     wipe(id, sizeof(id));
-    return newer;
+    // If our formatting may have taken some of stock's files, only a different
+    // identity shows that stock has run since. If not, stock's files are as
+    // stock left them, and may have newer settings than the copy. But a new copy
+    // mustn't replace one of another identity.
+    return different || ((!_l.overlaps() || !oursWasTouched()) && !isDifferent(other(_copy)));
   }
 
-  // False if the repeater mustn't write to our area yet.
-  bool leaveAlone() {
-    if (!_l.overlaps() && !_copies[0].tagged && !_copies[1].tagged) return true;
+  // Mounts our area as it is, and clears up what's left of a move. With
+  // `finish` that's one of ours: our area must give its identity. False if the
+  // repeater mustn't write to our area yet.
+  bool keepOurs(bool finish) {
     uint8_t ours[96];
     uint32_t page = 0;
-    bool ok = true;
-    if (findIdentity(_ours, page, ours)) {
-      cleanUp(ours);
-      retireStock(false);
-    } else if (_l.overlaps() && stockMarksThere()) {
+    const bool have = findIdentity(_ours, page, ours);
+    bool may_format = !have;
+    if (!have && _l.overlaps() && stockMarksThere()) {
       // Settings of ours without an identity. The repeater will make a new one,
       // and writing it could destroy stock's. So keep a copy first, closed.
       if (hasIdentity(_stock)) {
-        ok = makeCopy(true);
-        if (!ok) { _tries++; ok = makeCopy(true); }
+        if (!makeCopies(true)) return false;
+      } else {
+        may_format = !stockIdentityIsDamaged();
       }
-      ok = ok && !_read_failed;
-      if (ok) retireStock(false);
+    }
+    // Stock's area may have another identity, if stock was used half-way.
+    const bool erase = finish && !hasIdentity(_stock, nullptr, ours);
+    const bool ok = !_read_failed && (mount(finish ? ours : nullptr) || (may_format && _f.newFormat()));
+    if (ok) {
+      retireStock(erase);
+      if (finish) _f.onStep(STOCK_STEP_STOCK_ERASED);
+      if (have && loads(ours)) cleanUp(ours);
     }
     wipe(ours, sizeof(ours));
     return ok;
   }
 
-  // The move isn't finished. Nothing is lost: hand over the old files to run on.
-  StockResult postpone(Plan plan) {
-    if (plan == FROM_COPY) {
-      eachFile(*_copy, [&](const FileRecord& rec, uint32_t at) {
+  // Hands over the files in `a` to run on, or nothing if it has no identity:
+  // the old name must not appear with a new key.
+  bool runFrom(const Area& a) {
+    bool taken = false;
+    _last_found = 0;
+    for (uint32_t i = 0; i < NUM_FILES; i++) {
+      if (!takeFile(a, i, true, taken)) _f.runDrop();
+      if (i == 0 && !taken) return false;
+    }
+    return true;
+  }
+
+  // The repeater can't use our area in this start. It gets the old files, to
+  // run on from memory.
+  void handOver(Plan plan) {
+    _f.newClose();
+    if (plan == FROM_COPY || plan == FINISH) {
+      eachFile(*_copy, false, [&](const FileRecord& rec, uint32_t at) {
         uint8_t buf[PAGE];
         bool ok = _f.runFile(rec.name);
         for (uint32_t i = 0; ok && i < rec.len; i += sizeof(buf)) {
@@ -583,16 +693,22 @@ class Mover {
         }
         wipe(buf, sizeof(buf));
         if (!ok) _f.runDrop();
-        return true;   // the other files may be all right
+        return ok || at != _l.spare_addr + _copy->at + BODY + sizeof(rec);   // nothing without the identity
       });
+      return;
     }
-    if (plan == FROM_STOCK) {
-      _last_found = 0;
-      bool taken;
-      for (uint32_t i = 0; i < NUM_FILES; i++) {
-        if (!takeFile(i, true, taken)) _f.runDrop();
-      }
+    if ((plan != FROM_STOCK && runFrom(_ours)) || runFrom(_stock)) return;
+    uint8_t id[96];   // a damaged copy may still have a good key
+    for (const Copy& c : _copies) {
+      if (!identityIn(c, id)) continue;
+      if (!_f.runFile(FILES[0]) || !_f.runData(id, sizeof(id))) _f.runDrop();
+      break;
     }
+    wipe(id, sizeof(id));
+  }
+
+  StockResult postpone(Plan plan) {
+    handOver(plan);
     return STOCK_POSTPONED;
   }
 
@@ -601,35 +717,31 @@ public:
 
   StockResult run(StockMode mode) {
     Plan plan = decide();
-    if (_read_failed) return postpone(plan);
+    if (_read_failed || plan == WAIT) return postpone(plan);
     if (plan == NOTHING_TO_DO) return STOCK_NONE;
-    if (mode == STOCK_READ_ONLY) return plan == CLEAN_UP || hasIdentity(_ours) ? STOCK_LEFT_ALONE : postpone(plan);
-    if (plan == LEAVE_ALONE) return leaveAlone() ? STOCK_LEFT_ALONE : postpone(plan);
+    if (mode == STOCK_READ_ONLY) {
+      return plan == LEAVE_ALONE && hasIdentity(_ours) && mount() ? STOCK_LEFT_ALONE : postpone(plan);
+    }
+    if (plan == LEAVE_ALONE || plan == FINISH) {
+      const bool finish = plan == FINISH;
+      return !keepOurs(finish) ? postpone(plan) : finish ? STOCK_FINISHED : STOCK_LEFT_ALONE;
+    }
 
-    if (plan != CLEAN_UP) _f.onStep(STOCK_STEP_BEGIN);
-    if (plan == NEW_NODE) {   // stock's identity is damaged, so there's none to lose
+    _f.onStep(STOCK_STEP_BEGIN);
+    if (plan == NEW_NODE) {   // stock never had an identity, so there's none to lose
       _f.newFormat();
       _f.newClose();
       retireStock(false);
-      return STOCK_NO_IDENTITY;
+      return STOCK_NONE;
     }
-    for (_tries = 0; plan != CLEAN_UP && _tries < TRIES_PER_START; _tries++) {
-      if (plan == FROM_STOCK && makeCopy(false)) {
-        plan = FROM_COPY;
-        _f.onStep(STOCK_STEP_COPIED);
-      }
-      if (plan == FROM_COPY && install(*_copy)) plan = CLEAN_UP;
+    bool moved = false;
+    if (plan == FROM_STOCK && makeCopies(false)) {
+      plan = FROM_COPY;
+      _f.onStep(STOCK_STEP_COPIED);
     }
-    uint8_t ours[96];
-    uint32_t page = 0;
-    if (plan != CLEAN_UP || !findIdentity(_ours, page, ours)) return postpone(plan);
-
-    // Stock's area may have another identity, if stock was used half-way.
-    retireStock(!hasIdentity(_stock, nullptr, ours));
-    _f.onStep(STOCK_STEP_STOCK_ERASED);
-    cleanUp(ours);
-    wipe(ours, sizeof(ours));
-    return STOCK_MOVED;
+    for (uint32_t i = 0; plan == FROM_COPY && !moved && i < INSTALL_TRIES; i++) moved = install(*_copy);
+    handOver(plan);
+    return moved ? STOCK_MOVED : STOCK_POSTPONED;
   }
 };
 

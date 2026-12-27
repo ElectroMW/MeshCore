@@ -3,6 +3,7 @@
 #if defined(ESP32) && defined(KEEP_STOCK_SETTINGS)
 
 #include <Arduino.h>
+#include <Mesh.h>
 #include <SPIFFS.h>
 #include <ed_25519.h>
 #include <esp_flash.h>
@@ -11,6 +12,7 @@
 #include <esp_spiffs.h>
 
 #include "RepeaterFeatures.h"
+#include "helpers/IdentityStore.h"
 #include "StockRunFs.h"
 #include "StockSettings.h"
 
@@ -19,7 +21,7 @@
 RTC_NOINIT_ATTR static uint32_t s_unfinished, s_unfinished_check;
 static const uint32_t CHECK = 0x5E771265;
 
-static std::shared_ptr<RunFs> s_run_fs;   // set if the move is postponed
+static std::shared_ptr<RunFs> s_run_fs;   // set if our area can't be used in this start
 
 namespace {
 
@@ -62,8 +64,8 @@ public:
 
   bool newFormat() override {
     if (_fail_writes) return false;
-    SPIFFS.end();
-    if (SPIFFS.begin(false)) return SPIFFS.format();   // stays mounted
+    newClose();
+    if (newMount()) return SPIFFS.format();   // stays mounted
     // SPIFFS.format() would format a blank area twice, which takes a minute on
     // a 16 MB board. This does it once.
     esp_vfs_spiffs_conf_t conf = { "/spiffs", NULL, 1, true };
@@ -71,10 +73,20 @@ public:
     const bool ok = esp_vfs_spiffs_register(&conf) == ESP_OK;
     enableCore0WDT();
     if (ok) esp_vfs_spiffs_unregister(NULL);
-    return ok && SPIFFS.begin(false);
+    return ok && newMount();
   }
-  void newClose() override { SPIFFS.end(); }
+  bool newMount() override { return SPIFFS.begin(false); }
+  void newClose() override {
+    SPIFFS.end();
+    // After a format that failed, SPIFFS.end() does nothing, and every later
+    // mount in this start would fail.
+    esp_vfs_spiffs_unregister(NULL);
+  }
 
+  bool newRead(const char* name, void* dest, uint32_t len) override {
+    File f = SPIFFS.open(name, "r");
+    return f && f.read((uint8_t*)dest, len) == len;
+  }
   bool newWrite(const char* name, uint32_t src_addr, uint32_t len) override {
     if (_fail_writes) return false;
     File f = SPIFFS.open(name, "w", true);
@@ -190,12 +202,15 @@ bool settingsReady() {
     result = moveStockSettings(flash, layout, mode);
     setUnfinished(0);
   }
-  switch (result) {
-    case STOCK_MOVED:       Serial.println("Moved from stock MeshCore: identity and settings kept."); break;
-    case STOCK_NO_IDENTITY: Serial.println("Moved from stock MeshCore: old identity unreadable, starting as a new node."); break;
-    default: break;
+  if (result == STOCK_MOVED && esp_reset_reason() != ESP_RST_SW) {
+    // The next start checks it and erases the old data. Starting again now does
+    // that without the owner. Only once, so that this can't go round for ever.
+    Serial.println("Moved from stock MeshCore. Restarting once to check it.");
+    Serial.flush();
+    ESP.restart();
   }
-  if (result == STOCK_POSTPONED) {
+  if (result == STOCK_FINISHED) Serial.println("Moved from stock MeshCore: identity and settings kept.");
+  if (result == STOCK_MOVED || result == STOCK_POSTPONED) {
     s_run_fs->started_with = s_run_fs->count();
     return false;
   }
@@ -242,11 +257,32 @@ public:
 // The file system the repeater should use.
 fs::FS* startSettings() {
   if (settingsReady()) {
-    SPIFFS.begin(true);
+    // Already mounted, unless there was nothing to do. One failed reading
+    // mustn't be a reason to format.
+    if (!SPIFFS.begin(false) && !SPIFFS.begin(false)) SPIFFS.begin(true);
     return &SPIFFS;
   }
   static fs::FS run(s_run_fs);
   return &run;
+}
+
+// False if there's no identity, and the repeater should make one. One failed or
+// wrong reading mustn't be a reason to. SPIFFS keeps a page it read wrong in its
+// cache, so each try mounts again.
+bool loadIdentity(IdentityStore& store, mesh::LocalIdentity& id) {
+  bool loaded = store.load("_main", id);
+  for (int i = 0; i < 3 && !s_run_fs; i++) {
+    uint8_t pub[PUB_KEY_SIZE], prv[PRV_KEY_SIZE];
+    id.writeTo(prv, sizeof(prv));
+    ed25519_derive_pub(pub, prv);
+    memset(prv, 0, sizeof(prv));
+    __asm__ __volatile__("" : : "r"(prv) : "memory");
+    if (loaded && memcmp(pub, id.pub_key, sizeof(pub)) == 0) break;
+    SPIFFS.end();
+    SPIFFS.begin(false);
+    loaded = store.load("_main", id);
+  }
+  return loaded;
 }
 
 void addUnfinishedMove(RepeaterFeatures& features) {

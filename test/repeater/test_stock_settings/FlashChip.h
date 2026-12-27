@@ -32,6 +32,9 @@ struct Chip {
   bool silent = false;    // these failures look like successes
   bool fail_reads = false;
   long reads = 0;
+  long bad_read = -1;     // this one goes wrong, counted from 1
+  bool bad_fails = false; // it fails. If not, one bit of it is wrong
+  uint32_t bad_bit = 0;
 
   // Going back to an earlier state, without a copy of the whole chip.
   struct Saved { size_t undo; long ops, cut_at, fail_from; bool dead; };
@@ -48,7 +51,9 @@ struct Chip {
   bool read(uint32_t addr, void* dest, uint32_t len) {
     reads++;
     if (dead || fail_reads || (size_t)addr + len > mem.size()) return false;
+    if (reads == bad_read && bad_fails) return false;
     memcpy(dest, &mem[addr], len);
+    if (reads == bad_read) ((uint8_t*)dest)[bad_bit / 8 % len] ^= 1 << bad_bit % 8;
     return true;
   }
   bool write(uint32_t addr, const void* src, uint32_t len) {   // can only clear bits
@@ -67,6 +72,7 @@ struct Chip {
     memset(&mem[addr], 0xFF, n);
     return !dead;
   }
+  void poke(uint32_t addr, uint8_t b) { remember(addr, 1); mem[addr] = b; }
   void powerOn() { dead = false; cut_at = -1; ops = 0; reads = 0; }
   void repair() { fail_from = -1; fail_lo = 0; fail_hi = UINT32_MAX; fail_what = FAIL_ALL; fail_reads = silent = false; }
 
@@ -123,6 +129,7 @@ public:
     return SPIFFS_format(_fs.get()) == SPIFFS_OK && mount();
   }
   bool begin() { return mount() || format(); }
+  bool mounted() const { return _fs && SPIFFS_mounted(_fs.get()); }
   void end() { if (_fs) SPIFFS_unmount(_fs.get()); _fs.reset(); }
 
   bool put(const std::string& name, const Bytes& data) {
@@ -165,6 +172,13 @@ struct Board : StockFlash {
   bool writeSpare(uint32_t o, const void* s, uint32_t n) override { return inSpare(o, n) && chip.write(layout.spare_addr + o, s, n); }
   bool eraseSpare(uint32_t o, uint32_t n) override { return inSpare(o, n) && chip.erase(layout.spare_addr + o, n); }
   bool newFormat() override { return ours.format(); }
+  bool newMount() override { return ours.mounted() || ours.mount(); }
+  bool newRead(const char* name, void* d, uint32_t n) override {
+    Bytes b;
+    if (!ours.get(name, b) || b.size() < n) return false;
+    memcpy(d, b.data(), n);
+    return true;
+  }
   void newClose() override { ours.end(); }
   bool newWrite(const char* name, uint32_t src, uint32_t len) override {
     Bytes b(len);
