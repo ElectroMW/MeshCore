@@ -35,8 +35,12 @@
 #define BATT_MV_MIN  1
 #define BATT_MV_MAX  10000
 
-// below this, the board isn't measuring a battery at all (it reports 0 when it can't)
-#define BATT_MV_READABLE  1000
+// below this, the board isn't measuring a battery at all (it reports 0 when it
+// can't, and an open sense pin can float to a volt or two). No supported board
+// runs below about 2.4 V: the ESP32's brown-out is 2.43 V, and every cell here is
+// single Li-ion/LiPo whose protection cuts at 2.5 V or more (the code's own
+// 0% point is 3.0 V, the nRF52 boot lock 3.3 V), so nothing real reads lower.
+#define BATT_MV_READABLE  2000
 
 class ForkWriter;
 class ForkReader;

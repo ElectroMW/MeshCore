@@ -52,10 +52,10 @@ struct BatteryFeatureTest : public ::testing::Test {
 
 TEST_F(BatteryFeatureTest, OffUntilTheOwnerSetsIt) {
   start();
-  board.mV = 1500;
+  board.mV = 2500;
   readings(10);
   EXPECT_TRUE(battery.allowForward(&packet));
-  EXPECT_STREQ(run("battery"), "batt 1500mV; gate off; drops 0");
+  EXPECT_STREQ(run("battery"), "batt 2500mV; gate off; drops 0");
   EXPECT_STREQ(run("batteryx"), "(not ours)");
 }
 
@@ -93,7 +93,7 @@ TEST_F(BatteryFeatureTest, ExemptRelaysStillGoAndAlertsAreSentOnce) {
 TEST_F(BatteryFeatureTest, ABoardWithNoBatterySenseKeepsRelaying) {
   start();
   run("battery 3400");
-  for (uint16_t mV : {0, 1, 999}) {
+  for (uint16_t mV : {0, 1, 999, 1999}) {
     board.mV = mV;
     readings(10);
     EXPECT_TRUE(battery.allowForward(&packet)) << mV;
@@ -118,11 +118,11 @@ TEST_F(BatteryFeatureTest, OneWrongReadingDoesNothing) {
   start();
   run("battery 3400");
   readings(1);
-  board.mV = 1200;
+  board.mV = 2500;
   readings(2);
   board.mV = 4000;
   readings(1);
-  board.mV = 1200;
+  board.mV = 2500;
   readings(2);
   EXPECT_TRUE(battery.allowForward(&packet));
 }
