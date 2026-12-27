@@ -43,6 +43,7 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
 
 
   // --- Everything that must not see a packet the filter dropped ---
+  RepeaterFeature& botFeature(); features.add(botFeature());
 
 
   // --- Dale's extras ---
