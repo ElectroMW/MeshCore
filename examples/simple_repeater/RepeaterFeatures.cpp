@@ -106,23 +106,8 @@ void RepeaterFeatures::onHeardRaw(float snr, float rssi, const uint8_t* raw, int
   for (int i = 0; i < _num; i++) _items[i]->onHeardRaw(snr, rssi, raw, len);
 }
 
-void RepeaterFeatures::onHeard(mesh::Packet* packet, float score) {
-  for (int i = 0; i < _num; i++) _items[i]->onHeard(packet, score);
-}
-
-bool RepeaterFeatures::beforeTransmit(mesh::Packet* packet) {
-  for (int i = 0; i < _num; i++) {
-    if (!_items[i]->beforeTransmit(packet)) return false;
-  }
-  return true;
-}
-
 void RepeaterFeatures::onTxPower(int8_t dbm) {
   for (int i = 0; i < _num; i++) _items[i]->onTxPower(dbm);
-}
-
-void RepeaterFeatures::onSent(mesh::Packet* packet) {
-  for (int i = 0; i < _num; i++) _items[i]->onSent(packet);
 }
 
 void RepeaterFeatures::onSelfAdvert() {
@@ -160,4 +145,35 @@ bool RepeaterFeatures::needsAwake() const {
     if (_items[i]->needsAwake()) return true;
   }
   return false;
+}
+
+bool RepeaterFeatures::relayProtected(const mesh::Packet* packet) {
+  for (int i = 0; i < _num; i++) {
+    if (_items[i]->protectsRelay(packet)) return true;
+  }
+  return false;
+}
+
+uint8_t RepeaterFeatures::relayDelayFactor(const mesh::Packet* packet) {
+  uint8_t factor = 1;
+  for (int i = 0; i < _num; i++) {
+    const uint8_t wanted = _items[i]->relayDelayFactor(packet);
+    if (wanted > factor) factor = wanted;
+  }
+  return factor;
+}
+
+bool RepeaterFeatures::beforeTransmit(mesh::Packet* packet) {
+  for (int i = 0; i < _num; i++) {
+    if (!_items[i]->beforeTransmit(packet)) return false;
+  }
+  return true;
+}
+
+void RepeaterFeatures::onHeard(const mesh::Packet* packet, int len) {
+  for (int i = 0; i < _num; i++) _items[i]->onHeard(packet, len);
+}
+
+void RepeaterFeatures::onSent(const mesh::Packet* packet, int len) {
+  for (int i = 0; i < _num; i++) _items[i]->onSent(packet, len);
 }

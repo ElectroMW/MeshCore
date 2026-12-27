@@ -20,9 +20,6 @@ struct Probe : public RepeaterFeature {
   int addChannels(const uint8_t*, mesh::GroupChannel[], int max, int count) override { note("chan"); return count + 1; }
   bool onGroupData(mesh::Packet*, uint8_t, const mesh::GroupChannel&, uint8_t*, size_t) override { note("group"); return answer; }
   void onHeardRaw(float, float, const uint8_t*, int) override { note("raw"); }
-  void onHeard(mesh::Packet*, float) override { note("heard"); }
-  void onSent(mesh::Packet*) override { note("sent"); }
-  bool beforeTransmit(mesh::Packet*) override { note("tx"); return answer; }
   void onTxPower(int8_t) override { note("power"); }
   void onSelfAdvert() override { note("advert"); }
   void beforeLoop(FILESYSTEM*) override { note("early"); }
@@ -32,6 +29,13 @@ struct Probe : public RepeaterFeature {
   void afterReceive(mesh::Packet*) override { note("after"); }
   bool allowForward(const mesh::Packet*) override { note("allow"); return answer; }
   bool confirmForward(const mesh::Packet*) override { note("confirm"); return answer; }
+  bool protects = false;
+  uint8_t delay = 1;
+  bool protectsRelay(const mesh::Packet*) override { return protects; }
+  uint8_t relayDelayFactor(const mesh::Packet*) override { return delay; }
+  bool beforeTransmit(mesh::Packet*) override { note("tx"); return answer; }
+  void onHeard(const mesh::Packet*, int) override { note("heard"); }
+  void onSent(const mesh::Packet*, int) override { note("sent"); }
 };
 
 RepeaterFeature& greetFeature();
@@ -97,6 +101,32 @@ TEST_F(RepeaterFeaturesTest, FirstRefusalStopsTheRest) {
   EXPECT_EQ(take(), "aallow aconfirm agroup acmd ");
 }
 
+TEST_F(RepeaterFeaturesTest, SendingHooks) {
+  RepeaterFeatures none;
+  none.begin(mesh, &fs);
+  EXPECT_FALSE(none.relayProtected(&packet));
+  EXPECT_EQ(none.relayDelayFactor(&packet), 1);
+  EXPECT_TRUE(none.beforeTransmit(&packet));
+
+  Probe a('a'), b('b');
+  installed[0] = &a; installed[1] = &b;
+  RepeaterFeatures f;
+  f.begin(mesh, &fs);
+  take();
+  f.onHeard(&packet, 10);
+  EXPECT_TRUE(f.beforeTransmit(&packet));
+  f.onSent(&packet, 10);
+  EXPECT_EQ(take(), "aheard bheard atx btx asent bsent ");
+  EXPECT_FALSE(f.relayProtected(&packet));
+  b.protects = true;
+  EXPECT_TRUE(f.relayProtected(&packet));
+  a.delay = 4; b.delay = 2;
+  EXPECT_EQ(f.relayDelayFactor(&packet), 4);   // the largest, not the product
+  a.answer = false;
+  EXPECT_FALSE(f.beforeTransmit(&packet));
+  EXPECT_EQ(take(), "atx ");
+}
+
 TEST_F(RepeaterFeaturesTest, ChannelsStopWhenFull) {
   Probe a('a'), b('b');
   installed[0] = &a; installed[1] = &b;
@@ -109,33 +139,16 @@ TEST_F(RepeaterFeaturesTest, ChannelsStopWhenFull) {
   EXPECT_EQ(take(), "achan ");
 }
 
-TEST_F(RepeaterFeaturesTest, EveryFeatureSeesPacketsHeardAndSent) {
+TEST_F(RepeaterFeaturesTest, EveryFeatureSeesRawPacketsAndTransmitPower) {
   Probe a('a'), b('b');
-  a.answer = false;   // these hooks can't stop the rest
   installed[0] = &a; installed[1] = &b;
   RepeaterFeatures f;
   f.begin(mesh, &fs);
   take();
   const uint8_t raw[1] = { 0 };
   f.onHeardRaw(1.0f, -90.0f, raw, 1);
-  f.onHeard(&packet, 0.5f);
-  f.onSent(&packet);
-  EXPECT_EQ(take(), "araw braw aheard bheard asent bsent ");
-}
-
-TEST_F(RepeaterFeaturesTest, OneFeatureCanHoldBackATransmit) {
-  Probe a('a'), b('b');
-  installed[0] = &a; installed[1] = &b;
-  RepeaterFeatures f;
-  EXPECT_TRUE(f.beforeTransmit(&packet));   // nothing added yet
-  f.begin(mesh, &fs);
-  take();
-  EXPECT_TRUE(f.beforeTransmit(&packet));
   f.onTxPower(10);
-  EXPECT_EQ(take(), "atx btx apower bpower ");
-  a.answer = false;
-  EXPECT_FALSE(f.beforeTransmit(&packet));
-  EXPECT_EQ(take(), "atx ");
+  EXPECT_EQ(take(), "araw braw apower bpower ");
 }
 
 TEST_F(RepeaterFeaturesTest, EveryFeatureSeesOwnAdverts) {

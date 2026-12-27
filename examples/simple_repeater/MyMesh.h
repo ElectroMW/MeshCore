@@ -275,6 +275,7 @@ public:
   CliReplyScope replyScopeForRecv();   // how to answer the packet being handled, for a reply sent later
   void sendFloodReplyOn(const CliReplyScope& reply_scope, mesh::Packet* packet,
                         unsigned long delay_millis, uint8_t path_hash_size);
+  bool relayProtected(const mesh::Packet* packet) { return features.relayProtected(packet); }
   uint32_t getEstAirtimeFor(const mesh::Packet* packet) { return _radio->getEstAirtimeFor(packet->getRawLength()); }
 
   bool setRxBoostedGain(bool enable) override;

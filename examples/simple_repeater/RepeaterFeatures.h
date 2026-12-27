@@ -32,10 +32,7 @@ public:
                    uint8_t* data, size_t len);
   void onAdvert(mesh::Packet* packet, const mesh::Identity& id, uint32_t timestamp);
   void onHeardRaw(float snr, float rssi, const uint8_t* raw, int len);
-  void onHeard(mesh::Packet* packet, float score);
-  bool beforeTransmit(mesh::Packet* packet);
   void onTxPower(int8_t dbm);
-  void onSent(mesh::Packet* packet);
   void onSelfAdvert();
   void beforeReceive(mesh::Packet* packet);
   void afterReceive(mesh::Packet* packet);
@@ -43,6 +40,11 @@ public:
   bool confirmForward(const mesh::Packet* packet);
   void onRadioParams(uint8_t sf, float bw);
   bool needsAwake() const;
+  bool relayProtected(const mesh::Packet* packet);
+  uint8_t relayDelayFactor(const mesh::Packet* packet);
+  bool beforeTransmit(mesh::Packet* packet);
+  void onHeard(const mesh::Packet* packet, int len);
+  void onSent(const mesh::Packet* packet, int len);
 };
 
 // Adds this build's features, in order. Defined in RepeaterFeatureList.cpp.
