@@ -177,8 +177,8 @@ Copying needs no new layout and is the same code as for 4 MB boards.
   even if stock made it by itself because the old one was gone. The old one stays
   in the second app slot, unused, until a Wi-Fi update. The same goes for a stock
   identity found beside settings of ours.
-- Packet logs, and files that only an older version of a feature used, aren't
-  copied.
+- Packet logs, and what the packet filter had learned (such as names and spam
+  models), aren't copied. It learns them again.
 - The second copy of the identity, `/identity/_main.bak` (see
   `src/helpers/MainIdentityEsp32.cpp`), isn't copied either. The first normal
   start makes a new one from the identity that was moved.
