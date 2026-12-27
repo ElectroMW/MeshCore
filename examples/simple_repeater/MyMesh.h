@@ -1,5 +1,8 @@
 #pragma once
 
+#include "AdminRecovery.h"
+#include "CliTrace.h"
+
 #include <Arduino.h>
 #include <Mesh.h>
 #include <RTClib.h>
@@ -89,6 +92,10 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   NodePrefs _prefs;
   ClientACL  acl;
   ReplyEchoGuard _reply_echo;
+  AdminRecovery _admin_recovery;
+  uint8_t _admin_recovery_seed[PUB_KEY_SIZE];
+  uint64_t _admin_recovery_counter = 0;
+  CliTrace _cli_trace;
   CommonCLI _cli;
   uint8_t reply_data[MAX_PACKET_PAYLOAD];
   uint8_t reply_path[MAX_PATH_SIZE];
@@ -220,6 +227,8 @@ public:
   void applyTempRadioParams(float freq, float bw, uint8_t sf, uint8_t cr, int timeout_mins) override;
   bool formatFileSystem() override;
   void sendSelfAdvertisement(int delay_millis, bool flood) override;
+  uint32_t advertDelay(uint32_t delay_ms);
+  bool periodicAdvertDue(unsigned long& deadline);
   void updateAdvertTimer() override;
   void updateFloodAdvertTimer() override;
 
@@ -245,6 +254,8 @@ public:
   void saveIdentity(const mesh::LocalIdentity& new_id) override;
   void clearStats() override;
 
+  void handleAdminRecovery(AdminRecovery::Action action, const ClientInfo* client,
+                           uint32_t sender_timestamp, const char* arg, char* reply);
   void handleCommand(uint32_t sender_timestamp, char* command, char* reply,
                      const ClientInfo* client = nullptr, Stream* usb = nullptr);
   void loop();

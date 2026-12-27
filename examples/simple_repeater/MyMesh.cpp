@@ -135,6 +135,7 @@ uint8_t MyMesh::handleLoginReq(const mesh::Identity& sender, const uint8_t* secr
 
     MESH_DEBUG_PRINTLN("Login success!");
     client->last_timestamp = sender_timestamp;
+    const bool save_admin = !shared_pw && !client->matchesSavedAdmin(secret);
     if (!shared_pw || client->permissions == 0 || client->shared_login) {  // shared passwords don't change saved entries
       client->permissions &= ~PERM_ACL_ROLE_MASK;
       client->permissions |= perms;
@@ -142,7 +143,7 @@ uint8_t MyMesh::handleLoginReq(const mesh::Identity& sender, const uint8_t* secr
     }
     memcpy(client->shared_secret, secret, PUB_KEY_SIZE);
 
-    if (!shared_pw) {   // keep number of FS writes to a minimum
+    if (save_admin) {
       dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);
     }
   }
@@ -468,7 +469,7 @@ int MyMesh::handleRequest(ClientInfo *from, uint32_t sender_timestamp, uint8_t r
     uint8_t  reserved = payload[6];
     uint8_t  min_deltas_len = payload[7];
     RegionEntry* r;
-    if (recv_pkt_region && !recv_pkt_region->isWildcard()) {   // use request scope
+    if (recv_pkt_region && !recv_pkt_region->isWildcard() && recv_pkt_region->id != ANY_REGION_ID) {
       r = recv_pkt_region;
     } else {   // use default scope
       r = region_map.getDefaultRegion();
@@ -654,6 +655,7 @@ void MyMesh::logRx(mesh::Packet *pkt, int len, float score) {
 
 void MyMesh::logTx(mesh::Packet *pkt, int len) {
   features.onSent(pkt, len);
+  _cli_trace.complete(pkt, true);
 #ifdef WITH_BRIDGE
   if (_prefs.bridge_pkt_src == 0) {
     bridge.sendPacket(pkt);
@@ -679,6 +681,7 @@ void MyMesh::logTx(mesh::Packet *pkt, int len) {
 }
 
 void MyMesh::logTxFail(mesh::Packet *pkt, int len) {
+  _cli_trace.complete(pkt, false);
   if (_logging) {
     File f = openAppend(PACKET_LOG_FILE);
     if (f) {
@@ -816,6 +819,44 @@ void MyMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32
   }
 }
 
+// Only a remote admin's text message gets here (onPeerDataRecv), never USB, a fleet job or a guest.
+void MyMesh::handleAdminRecovery(AdminRecovery::Action action, const ClientInfo* client,
+                                 uint32_t sender_timestamp, const char* arg, char* reply) {
+  if (region_load_active) {
+    strcpy(reply, "Error: finish region loading before admin recovery");
+    return;
+  }
+
+  uint8_t token[AdminRecovery::TOKEN_SIZE];
+  if (action == AdminRecovery::Action::Prepare) {
+    // A fresh boot seed and monotonically increasing counter make each code independent
+    // of both devices' wall clocks, including after reboot.
+    ++_admin_recovery_counter;
+    mesh::Utils::sha256(token, sizeof(token), _admin_recovery_seed, sizeof(_admin_recovery_seed),
+                       reinterpret_cast<const uint8_t*>(&_admin_recovery_counter), sizeof(_admin_recovery_counter));
+    const uint8_t* stored = _admin_recovery.prepare(client->id.pub_key, arg, uptime_millis, token);
+    if (stored) {
+      strcpy(reply, "Confirm with admin confirm ");
+      mesh::Utils::toHex(reply + strlen(reply), stored, sizeof(token));
+    } else {
+      strcpy(reply, "Error: invalid command or recovery queue full");
+    }
+    return;
+  }
+
+  char command[AdminRecovery::COMMAND_SIZE];
+  if (strlen(arg) != 2 * sizeof(token) ||
+      !std::all_of(arg, arg + 2 * sizeof(token), mesh::Utils::isHexChar) ||
+      !mesh::Utils::fromHex(token, sizeof(token), arg) ||
+      !_admin_recovery.consume(client->id.pub_key, token, uptime_millis, command)) {
+    strcpy(reply, "Error: invalid, expired or used recovery code");
+    return;
+  }
+
+  // Timestamp zero selects serial-only commands. Recovery always runs as remote CLI.
+  handleCommand(sender_timestamp ? sender_timestamp : 1, command, reply, client);
+}
+
 void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, const uint8_t *secret,
                             uint8_t *data, size_t len) {
   int i = matching_peer_indexes[sender_idx];
@@ -859,6 +900,9 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
     uint32_t sender_timestamp;
     memcpy(&sender_timestamp, data, 4); // timestamp (by sender's RTC clock - which could be wrong)
     uint8_t flags = (data[4] >> 2);        // message attempt number, and other flags
+    // len can be > original length, but 'text' will be padded with zeroes
+    data[len] = 0; // need to make a C string again, with null terminator
+    const auto recovery = AdminRecovery::classify((const char *)&data[5]);
 
     if (!(flags == TXT_TYPE_PLAIN || flags == TXT_TYPE_CLI_DATA || flags == TXT_TYPE_CLI_COMMAND)) {
       MESH_DEBUG_PRINTLN("onPeerDataRecv: unsupported text type received: flags=%02x", (uint32_t)flags);
@@ -867,13 +911,10 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
       _err_flags |= ERR_EVENT_DIAG1;   // report in next Get Stats
     } else if (_reply_echo.matches(data, 5 + strnlen((const char *)&data[5], len - 5))) {
       MESH_DEBUG_PRINTLN("onPeerDataRecv: text is our own CLI reply");
-    } else if (sender_timestamp >= client->last_timestamp) { // prevent replay attacks
+    } else if (recovery != AdminRecovery::Action::Normal || sender_timestamp >= client->last_timestamp) { // prevent replay attacks
       bool is_retry = (sender_timestamp == client->last_timestamp);
-      client->last_timestamp = sender_timestamp;
+      if (recovery == AdminRecovery::Action::Normal) client->last_timestamp = sender_timestamp;
       client->last_activity = getRTCClock()->getCurrentTime();
-
-      // len can be > original length, but 'text' will be padded with zeroes
-      data[len] = 0; // need to make a C string again, with null terminator
 
       if (flags == TXT_TYPE_PLAIN) { // for legacy CLI, send Acks
         uint32_t ack_hash; // calc truncated hash of the message timestamp + text + sender pub_key, to prove
@@ -895,8 +936,13 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
       uint8_t temp[169];
       char *command = (char *)&data[5];
       char *reply = (char *)&temp[5];
-      if (is_retry) {
+      CliTrace::Entry* trace = nullptr;
+      if (recovery != AdminRecovery::Action::Normal) {
+        handleAdminRecovery(recovery, client, sender_timestamp, command + 14, reply);
+      } else if (is_retry) {
         *reply = 0;
+      } else if (strncmp(command, "cli.probe.", 10) == 0) {
+        trace = _cli_trace.handle(command + 10, reply);
       } else {
         handleCommand(sender_timestamp, command, reply, client);
       }
@@ -917,6 +963,14 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
             sendFloodReply(reply, CLI_REPLY_DELAY_MILLIS, packet->getPathHashSize());
           } else {
             sendDirect(reply, client->out_path, client->out_path_len, CLI_REPLY_DELAY_MILLIS);
+          }
+          if (trace) {
+            for (int i = 0; i < _mgr->getOutboundTotal(); ++i) {
+              if (_mgr->getOutboundByIdx(i) == reply) {
+                _cli_trace.queued(*trace, reply);
+                break;
+              }
+            }
           }
         }
       }
@@ -1107,8 +1161,17 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
 }
 
 void MyMesh::begin(FILESYSTEM *fs) {
+  // Use the platform identity generator's entropy rather than the fast packet RNG. It takes the
+  // radio out of receive, so it can't wait until the first `admin prepare`.
+  const auto recovery_id = radio_new_identity();
+  memcpy(_admin_recovery_seed, recovery_id.pub_key, sizeof(_admin_recovery_seed));
   mesh::Mesh::begin();
   _fs = fs;
+#if defined(ESP32) && !defined(WITH_MQTT_OBSERVER)
+  // No background filesystem user is running during these boot loads: one directory
+  // listing replaces a lookup for every file that is not there (PersistUtil.h).
+  const ScopedBootFileIndex bootFiles(fs);
+#endif
   // load persisted prefs
   _cli.loadPrefs(_fs);
   acl.load(_fs, self_id);
@@ -1152,6 +1215,10 @@ void MyMesh::begin(FILESYSTEM *fs) {
                      radio_driver.getRxBoostedGainMode() ? "Enabled" : "Disabled");
 
   board.attachDynamicPrefs(_prefs.getCustom());
+
+  if (_prefs.out_of_hours.setFromPosition(_prefs.node_lat, _prefs.node_lon)) {
+    savePrefs();
+  }
 
   updateAdvertTimer();
   updateFloodAdvertTimer();
@@ -1211,9 +1278,23 @@ void MyMesh::sendSelfAdvertisement(int delay_millis, bool flood) {
   }
 }
 
+uint32_t MyMesh::advertDelay(uint32_t delay_ms) {
+  return _prefs.out_of_hours.delayMillis(getRTCClock()->getCurrentTime(), delay_ms, *getRNG());
+}
+
+bool MyMesh::periodicAdvertDue(unsigned long& deadline) {
+  if (!deadline || !millisHasNowPassed(deadline)) return false;
+
+  // The RTC may have been corrected since this advert was scheduled.
+  const uint32_t delay_ms = advertDelay(0);
+  if (delay_ms == 0) return true;
+  deadline = OutOfHours::deadline(futureMillis(0), delay_ms);
+  return false;
+}
+
 void MyMesh::updateAdvertTimer() {
   if (_prefs.advert_interval > 0) { // schedule local advert timer
-    next_local_advert = futureMillis(((uint32_t)_prefs.advert_interval) * 2 * 60 * 1000);
+    next_local_advert = OutOfHours::deadline(futureMillis(0), advertDelay(((uint32_t)_prefs.advert_interval) * 2 * 60 * 1000));
   } else {
     next_local_advert = 0; // stop the timer
   }
@@ -1221,7 +1302,7 @@ void MyMesh::updateAdvertTimer() {
 
 void MyMesh::updateFloodAdvertTimer() {
   if (_prefs.flood_advert_interval > 0) { // schedule flood advert timer
-    next_flood_advert = futureMillis(((uint32_t)_prefs.flood_advert_interval) * 60 * 60 * 1000);
+    next_flood_advert = OutOfHours::deadline(futureMillis(0), advertDelay(((uint32_t)_prefs.flood_advert_interval) * 60 * 60 * 1000));
   } else {
     next_flood_advert = 0; // stop the timer
   }
@@ -1383,7 +1464,10 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
 
       while (*ep && *ep != 'F') ep++;  // look for (optional) flags
 
-      if (indent > 0 && indent < 8 && strlen(np) > 0) {
+      auto fallback = temp_map.findById(ANY_REGION_ID);
+      if (indent == 0 && strcmp(np, fallback->name) == 0) {
+        fallback->flags = (*ep == 'F') ? 0 : REGION_DENY_FLOOD;
+      } else if (indent > 0 && indent < 8 && strlen(np) > 0) {
         auto parent = load_stack[indent - 1];
         if (parent) {
           auto old = region_map.findByName(np);
@@ -1468,12 +1552,12 @@ void MyMesh::loop() {
   features.beforeLoop(_fs);
   mesh::Mesh::loop();
 
-  if (next_flood_advert && millisHasNowPassed(next_flood_advert)) {
+  if (periodicAdvertDue(next_flood_advert)) {
     sendSelfAdvertisement(0, true);
 
     updateFloodAdvertTimer(); // schedule next flood advert
     updateAdvertTimer();      // also schedule local advert (so they don't overlap)
-  } else if (next_local_advert && millisHasNowPassed(next_local_advert)) {
+  } else if (periodicAdvertDue(next_local_advert)) {
     sendSelfAdvertisement(0, false);
 
     updateAdvertTimer(); // schedule next local advert

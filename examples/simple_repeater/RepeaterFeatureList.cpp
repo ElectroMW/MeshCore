@@ -65,4 +65,6 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
 #endif
   RepeaterFeature& hamFeature(); features.add(hamFeature());
 
+  RepeaterFeature& identitySignFeature(); features.add(identitySignFeature());
+
 }

@@ -57,6 +57,21 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 
 ---
 
+### Run a remote CLI command during timestamp lockout (repeater only)
+**Usage:**
+- `admin prepare <command>`
+- `admin confirm <code>`
+
+A repeater ignores commands dated earlier than your last one, so one command sent with a clock set too far ahead locks out your later ones. This gets a single command through.
+
+Send both commands from the same companion identity, which must already have admin access. For example, send `admin prepare set tx 10`, then send the `admin confirm` command returned by the repeater. To end the lockout, use it for `reboot`: the repeater keeps the time of your last command only until it restarts.
+
+The code authorizes the exact prepared command once and expires after two minutes of repeater uptime. Preparing a different command replaces your earlier code. Recovery works with an unset repeater clock and leaves the saved timestamps for ordinary commands intact. If a confirmation reply is lost, check the setting before preparing the command again.
+
+**Note:** Confirm a code only if you've just asked for it. The reply doesn't name the command, and someone who recorded one of your earlier `admin prepare` messages can send it again, which gets you a code for that old command. If you get a code you didn't expect, ignore it for two minutes, then prepare your command again.
+
+---
+
 ### Display current time in UTC
 **Usage:**
 - `clock`
@@ -218,6 +233,29 @@ Flags stay set until the node reboots or `clear stats` is run.
 **Usage:** `log`
 
 **Serial Only:** Yes
+
+---
+
+### Send a remote admin probe
+**Usage:** `cli.probe.send <id>`
+
+**Parameters:**
+- `id` is one or two hexadecimal digits (`0` to `ff`).
+
+---
+
+### View remote admin probe results
+**Usage:** `cli.probe.get [id]`
+
+**Parameters:**
+- Omit `id` to return totals for all retained probes in one reply.
+- Supply `id` to return the newest retained result for that ID, even if the
+  original reply was missed.
+
+---
+
+### Clear remote admin probe results
+**Usage:** `cli.probe.reset`
 
 ---
 
@@ -500,6 +538,29 @@ Refer to the node's manual for the correct settings to use.
 
 #### View this node's public key
 **Usage:** `get public.key`
+
+---
+
+#### Sign an owner-proof challenge with this node's identity
+**Usage:** `identity sign <data_hex>`
+
+**Parameters:**
+- `data_hex`: 1-64 bytes encoded as hex
+
+**Returns:** Ed25519 signature encoded as hex
+
+**Only from the USB serial console.** Over the radio, from a fleet job or from the Ethernet console it
+answers `Error: identity sign works only from the USB serial console`. Repeaters only.
+
+Verify against the node's public key and this exact 128-byte message.
+
+1. ASCII `MeshCore owner proof v1` followed by one NUL byte.
+2. One byte containing the challenge length.
+3. The decoded challenge bytes, followed by zero bytes to reach 128 bytes.
+
+This uses ordinary Ed25519 over the entire message. The message is always 128
+bytes, and the signed bytes of a MeshCore advert are at most 68, so a signature
+from this command is never one that a MeshCore packet accepts.
 
 ---
 
