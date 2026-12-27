@@ -505,6 +505,96 @@ bool sameRule(const FilterRule& a, const FilterRule& b) {
 }
 }  // namespace
 
+// ---------------------------------------------------------------- names heard
+
+void NocNameMemory::start(mesh::RNG* rng, uint32_t now) {
+  memset(this, 0, sizeof(*this));
+  _startedAt = now;
+  if (rng) rng->random(_key, sizeof(_key));
+}
+
+uint32_t NocNameMemory::hashOf(const char* name) const {
+  const size_t length = strlen(name);
+  if (length < sizeof(_lastName) && _lastName[0] && strcmp(name, _lastName) == 0) return _lastHash;
+  uint32_t hash;
+  SHA256 sha;
+  sha.update(_key, sizeof(_key));
+  sha.update(name, length);
+  sha.finalize(&hash, sizeof(hash));
+  if (length < sizeof(_lastName)) {
+    memcpy(_lastName, name, length + 1);
+    _lastHash = hash;
+  }
+  return hash;
+}
+
+int NocNameMemory::find(uint32_t hash) const {
+  for (int i = 0; i < Places; i++) {
+    if (_at[i] && _hash[i] == hash) return i;
+  }
+  return -1;
+}
+
+void NocNameMemory::heard(const char* name, const mesh::Packet& packet, uint32_t now) {
+  if (!name[0]) return;
+  const uint32_t hash = hashOf(name), at = (now + 1) & Time;
+  const int known = find(hash);
+  if (known >= 0) {
+    if (_at[known] & IsEstablished) _at[known] = IsEstablished | at;
+    else if (at - (_at[known] & Time) >= PromoteAfter) promote(known, now);
+    return;
+  }
+  const bool direct = !packet.isRouteFlood() || !packet.getPathHashCount();
+  const uint32_t from = direct ? CameDirect : 0;
+  const uint8_t repeater = direct ? 0 : packet.path[0];
+  int place = -1, oldest = -1, oldestHere = -1, here = 0;
+  for (int i = 0; i < Places && place < 0; i++) {
+    if (!_at[i]) place = i;
+    else if (!(_at[i] & IsEstablished)) {
+      if (oldest < 0 || (_at[i] & Time) < (_at[oldest] & Time)) oldest = i;
+      if ((_at[i] & CameDirect) == from && _repeater[i] == repeater) {
+        here++;
+        if (oldestHere < 0 || (_at[i] & Time) < (_at[oldestHere] & Time)) oldestHere = i;
+      }
+    }
+  }
+  // With no place free, a first repeater with its share filled replaces its own oldest, so one
+  // flooding repeater can't push out a name that came by another.
+  if (place < 0) place = here >= PerRepeater ? oldestHere : oldest;
+  _hash[place] = hash;
+  _at[place] = from | at;
+  _repeater[place] = repeater;
+}
+
+void NocNameMemory::promote(int place, uint32_t now) {
+  if (_established >= MostEstablished) {
+    if (!_evicted || now - _hourFrom >= 3600) {
+      _hourFrom = now;
+      _evicted = 0;
+    }
+    if (_evicted >= EvictionsAnHour) return;   // stays on probation
+    int longest = -1;
+    for (int i = 0; i < Places; i++) {
+      if ((_at[i] & IsEstablished) && (longest < 0 || (_at[i] & Time) < (_at[longest] & Time))) longest = i;
+    }
+    _at[longest] = 0;   // the one heard longest ago
+    _established--;
+    _evicted++;
+  }
+  _at[place] = IsEstablished | ((now + 1) & Time);
+  _established++;
+}
+
+bool NocNameMemory::known(const char* name, uint32_t now) const {
+  const int place = find(hashOf(name));
+  if (place < 0) return false;
+  return (_at[place] & IsEstablished) || ((now + 1) & Time) - (_at[place] & Time) >= HeardAfter;
+}
+
+void NocFilterSchema::heardName(const mesh::Packet& packet, const char* sender, uint64_t now) {
+  _names.heard(sender, packet, now / 1000);
+}
+
 void NocFilterSchema::begin() {
   _filter.setRuleOverlay(*this);
 }
@@ -682,7 +772,8 @@ uint16_t NocFilterSchema::publisherBit(int index) const {
   return _publisherBits[_ordered[index]];
 }
 
-// The scorer learns names only on channels the owner stores. Anywhere else every name is new.
+// Names are learned only on channels the owner stores (the scorer's for 15, the NOC's own
+// for 1B). Anywhere else every name would be new, so these rules match nothing there.
 bool NocFilterSchema::storedChannelsOnly(int index) const {
   const NocRuleMatch& match = _slots[_ordered[index]].match;
   return match.shadowFresh || match.onlyNewNames;
@@ -724,7 +815,11 @@ bool NocFilterSchema::matchesContent(int index, const char* sender, const char* 
     if (match.literalMode == 1 && !strstr(text, slot.rule.text)) return false;
     if (match.literalMode == 2 && strncmp(text, slot.rule.text, strlen(slot.rule.text)) != 0) return false;
   }
-  return !(match.shadowFresh || match.onlyNewNames) || (sender && _filter.isUnfamiliarName(sender, now / 1000));
+  if (match.onlyNewNames) {
+    const uint32_t seconds = now / 1000;
+    return sender && !_names.warming(seconds) && !_names.known(sender, seconds);
+  }
+  return !match.shadowFresh || (sender && _filter.isUnfamiliarName(sender, now / 1000));
 }
 
 bool NocFilterSchema::shadowMatch(int index) {

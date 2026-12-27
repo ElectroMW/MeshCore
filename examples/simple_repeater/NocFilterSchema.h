@@ -49,6 +49,50 @@ struct NocRuleMatch {
 };
 static_assert(offsetof(NocRuleMatch, order) == 64 + 2 * 2 + 24, "NocRuleMatch::sameAs() compares padding");
 
+// Names heard on channels the owner stores, for 1B's who = 1. RAM only: empty after a restart.
+// A name is established once heard twice at least PromoteAfter apart, and until then it is on
+// probation. A new name takes a free place or the oldest on probation, never an established
+// one, so a flood of invented names can't push out the regulars. Names are kept as hashes keyed
+// with a value chosen at each start.
+class NocNameMemory {
+public:
+  static constexpr int Places = 112;
+  static constexpr int MostEstablished = 96;       // so at least 16 places are always for probation
+  static constexpr int PerRepeater = 4;            // with no place free, a first repeater holding this
+                                                   // many on probation replaces its own oldest
+  static constexpr uint32_t PromoteAfter = 180;    // seconds between the two times
+  static constexpr uint32_t HeardAfter = 120;      // on probation this long, a name counts as heard
+  static constexpr uint8_t EvictionsAnHour = 8;    // promotions that push out an established name
+  static constexpr uint32_t WarmUp = 3600;         // no name counts as new for this long after a start
+
+  // `now` is uptime in seconds, from the filter's 64-bit clock.
+  void start(mesh::RNG* rng, uint32_t now);
+  bool warming(uint32_t now) const { return now - _startedAt < WarmUp; }
+  void heard(const char* name, const mesh::Packet& packet, uint32_t now);
+  bool known(const char* name, uint32_t now) const;
+  int established() const { return _established; }
+
+private:
+  static constexpr uint32_t IsEstablished = 0x80000000u;
+  static constexpr uint32_t CameDirect = 0x40000000u;
+  static constexpr uint32_t Time = 0x3FFFFFFFu;
+  uint32_t _hash[Places];
+  uint32_t _at[Places];         // the uptime plus 1, 0 for a free place: last heard if established,
+                                // first heard on probation. And the two flags above
+  uint8_t _repeater[Places];    // on probation: the first byte of the first repeater
+  uint8_t _key[16];
+  uint8_t _established;
+  uint8_t _evicted;
+  uint32_t _startedAt;
+  uint32_t _hourFrom;
+  mutable char _lastName[32];   // the hash of the name asked for last, as one message has many rules
+  mutable uint32_t _lastHash;
+
+  uint32_t hashOf(const char* name) const;
+  int find(uint32_t hash) const;
+  void promote(int place, uint32_t now);
+};
+
 class NocFilterSchema final : public NocFeedRules, public FilterRuleOverlay {
 public:
   static constexpr size_t MaxRules = 16;
@@ -76,6 +120,9 @@ public:
   void partIsCurrent() override { _partIsCurrent = _receiving; }
   void receiving(bool on) override { _receiving = on; _partIsCurrent = false; _read = nullptr; }
   void packetRead(const mesh::Packet* packet) override { _read = packet; }
+  void startNames(mesh::RNG* rng) override { _names.start(rng, _filter.uptimeMillis(millis()) / 1000); }
+  void heardName(const mesh::Packet& packet, const char* sender, uint64_t now) override;
+  const NocNameMemory& names() const { return _names; }
   int ruleCount(uint64_t now) override;
   FilterRule* ruleAt(int index) override;
   uint16_t publisherBit(int index) const override;
@@ -135,6 +182,7 @@ private:
   RepeaterAllowance _repeaters[16];
   Passed _passed[16];
   uint8_t _nextPassed = 0;
+  NocNameMemory _names;
   const mesh::Packet* _read = nullptr;   // the packet being received, once a stored key has read it
   bool _receiving = false;
   bool _partIsCurrent = false;   // the packet being received is a current part of a trusted feed

@@ -23,7 +23,10 @@ public:
   // before it replies and says if that failed, so nothing waits for beforeReboot().
   void begin(FILESYSTEM* fs) override {
     _rules = nocFilterAttach();
-    if (_rules) _noc.addHandler(*_rules);
+    if (_rules) {
+      _noc.addHandler(*_rules);
+      _rules->startNames(_mesh->getRNG());
+    }
     _noc.setClock(readClock, _mesh);
     _noc.begin(fs, _mesh->self_id.pub_key);
     nocFilterSetChannelHash(_noc.channelHashEnabled());

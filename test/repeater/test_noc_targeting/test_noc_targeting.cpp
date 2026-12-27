@@ -732,35 +732,263 @@ TEST(NocTargeting, RenewingKeepsCountsAndAllowancesAndChangingStartsAgain) {
   }
 }
 
+// ---------------------------------------------------------------- 1B who = 1: names heard
+
+NocFilterSchema& nameRules() { return *static_cast<NocFilterSchema*>(nocFilterAttach()); }
+Bytes newNamesRule(uint8_t perRepeater, uint8_t messages, const char* channel = "#far", uint8_t id = 1) {
+  return record(0xE0, id, field(7, str(channel)) + Slow + allow(1, perRepeater, messages) + field(0x14, {0x60}));
+}
+// One message from `who` through the first repeater `first`. True if it is relayed.
+bool speaks(Node& r, const std::string& who, uint8_t first = 1, const char* channel = "#far") {
+  static int said = 0;
+  const std::string words = "hello " + std::to_string(++said);
+  return r.relays(from(Node::text(channel, who.c_str(), words.c_str()), first));
+}
+void pauseFor(uint32_t seconds) { g_mock_millis += seconds * 1000; }
+std::string regular(int i) { return "reg" + std::to_string(i); }
+
 TEST(NocTargeting, OnlyNewNamesAreSlowedAndOnlyOnceNamesAreKnown) {
   Node r;
   r.add("#far");
-  const auto from = [&](const char* who) { return r.relays(Node::text("#far", who, "good morning")); };
-  ASSERT_EQ(r.feed(record(0xE0, 1, field(7, str("#far")) + Slow + allow(1, 0, 2) + field(0x14, {0x60}))), "applied");
-  for (int i = 0; i < 5; i++) EXPECT_TRUE(from(("off" + std::to_string(i)).c_str()));          // the scorer is off
-  r.filter.setSpamMode(1);
-  EXPECT_TRUE(from("Ann"));
-  for (int i = 0; i < 5; i++) EXPECT_TRUE(from(("warming" + std::to_string(i)).c_str()));      // it is learning
-  for (int i = 0; i < 100; i++) { g_mock_millis += 1000; from(("n" + std::to_string(i)).c_str()); }
-  EXPECT_EQ(r.count(), 0);
-  g_mock_millis += (SPAM_WARMUP_S + 1) * 1000;
-  EXPECT_TRUE(from("Ann"));
-  EXPECT_TRUE(from("new1"));
-  EXPECT_TRUE(from("new2"));
-  EXPECT_FALSE(from("new3"));
-  for (int i = 0; i < 5; i++) EXPECT_TRUE(from("Ann"));       // known: never slowed, and nothing spent
-  EXPECT_FALSE(from("new4"));
-  EXPECT_EQ(r.count(), 2);
+  ASSERT_EQ(r.feed(newNamesRule(0, 2)), "applied");
+  EXPECT_TRUE(speaks(r, "Ann"));       // new: one of the two
+  EXPECT_TRUE(speaks(r, "Bob"));       // new: the other
+  EXPECT_FALSE(speaks(r, "Cy"));
+  EXPECT_FALSE(speaks(r, "Ann"));      // on probation, not 2 minutes yet
+  pauseFor(125);                       // the allowance is full again
+  EXPECT_TRUE(speaks(r, "Dee"));
+  EXPECT_TRUE(speaks(r, "Eve"));
+  EXPECT_TRUE(speaks(r, "Ann"));       // 2 minutes on probation: heard before
+  EXPECT_TRUE(speaks(r, "Bob"));
+  EXPECT_FALSE(speaks(r, "Fay"));
+  EXPECT_EQ(nameRules().names().established(), 0);
+  pauseFor(60);
+  EXPECT_TRUE(speaks(r, "Ann"));       // 3 minutes after the first time: established
+  EXPECT_EQ(nameRules().names().established(), 1);
+  for (int i = 0; i < 5; i++) EXPECT_TRUE(speaks(r, "Ann"));
+  EXPECT_EQ(r.count(), 3);             // Cy, Ann on probation, Fay
 
   // On a channel the owner hasn't stored, no name is ever learned: the rule leaves everyone alone.
-  ASSERT_EQ(r.feed(record(0xE0, 2, field(7, str("#unstored")) + Slow + allow(1, 0, 1))), "applied");
-  for (int i = 0; i < 20; i++) EXPECT_TRUE(r.relays(Node::text("#unstored", "Regular", "good morning"))) << i;
-  for (int i = 0; i < 20; i++) EXPECT_TRUE(r.relays(Node::text("#unstored", ("x" + std::to_string(i)).c_str(), "good morning"))) << i;
+  ASSERT_EQ(r.feed(newNamesRule(0, 1, "#unstored", 2)), "applied");
+  for (int i = 0; i < 20; i++) EXPECT_TRUE(speaks(r, "Regular", 1, "#unstored")) << i;
+  for (int i = 0; i < 20; i++) EXPECT_TRUE(speaks(r, "x" + std::to_string(i), 1, "#unstored")) << i;
   EXPECT_EQ(r.count(2), 0);
-  r.add("#unstored");                                          // from now on names are learned
-  EXPECT_TRUE(r.relays(Node::text("#unstored", "Regular", "good morning")));    // new: the one allowed
-  EXPECT_TRUE(r.relays(Node::text("#unstored", "Regular", "good morning")));    // and now known
-  EXPECT_FALSE(r.relays(Node::text("#unstored", "Stranger", "good morning")));
+  r.add("#unstored");                                     // from now on names are learned
+  EXPECT_TRUE(speaks(r, "Regular", 1, "#unstored"));      // new: the one allowed
+  EXPECT_FALSE(speaks(r, "Stranger", 1, "#unstored"));
+  pauseFor(125);
+  EXPECT_TRUE(speaks(r, "Stranger2", 1, "#unstored"));
+  EXPECT_TRUE(speaks(r, "Regular", 1, "#unstored"));      // heard before
+  EXPECT_FALSE(speaks(r, "Stranger3", 1, "#unstored"));
+}
+
+// The memory is the NOC's own: the spam scorer, on or off, changes nothing.
+TEST(NocTargeting, TheSpamScorerMakesNoDifferenceToWhoIsNew) {
+  std::string first;
+  for (int mode = 0; mode < 3; mode++) {   // off, shadow, drop
+    Node r;
+    r.add("#far");
+    r.filter.setSpamMode(mode);
+    ASSERT_EQ(r.feed(newNamesRule(0, 2)), "applied");
+    std::string got;
+    const auto say = [&](const char* who) { got += speaks(r, who) ? '+' : '-'; };
+    for (const char* who : {"Ann", "Bob", "Cy", "Ann"}) say(who);
+    pauseFor(125);
+    for (const char* who : {"Dee", "Ann", "Cy", "Eve"}) say(who);
+    pauseFor(60);
+    for (const char* who : {"Ann", "Gil", "Hal", "Bob"}) say(who);
+    got += std::to_string(r.count());
+    if (!mode) first = got;
+    EXPECT_EQ(got, first) << "spam mode " << mode;
+  }
+  EXPECT_EQ(first, "++--++++++-+3");   // Cy is heard before at 125 s, Hal is the one too many
+}
+
+// For an hour after a start no name is new, as everyone is. Names are learned all the same.
+TEST(NocTargeting, NothingIsNewInTheFirstHourAfterAStart) {
+  Node r;
+  r.add("#far");
+  ASSERT_EQ(r.feed(newNamesRule(0, 1)), "applied");
+  nameRules().startNames(&r.mesh.rng);   // a restart, as far as names go
+  const uint64_t started = g_mock_millis;
+  EXPECT_TRUE(speaks(r, "Ann"));
+  pauseFor(200);
+  EXPECT_TRUE(speaks(r, "Ann"));         // established
+  for (int i = 0; i < 28; i++) {
+    EXPECT_TRUE(speaks(r, "n" + std::to_string(i))) << i;
+    pauseFor(120);
+  }
+  EXPECT_EQ(r.count(), 0);
+  g_mock_millis = started + (NocNameMemory::WarmUp + 1) * 1000;
+  EXPECT_TRUE(speaks(r, "Ann"));
+  EXPECT_TRUE(speaks(r, "n3"));          // heard once, in the first hour
+  EXPECT_TRUE(speaks(r, "new1"));        // the one allowed
+  EXPECT_FALSE(speaks(r, "new2"));
+  EXPECT_EQ(r.count(), 1);
+}
+
+TEST(NocTargeting, ARestartForgetsEveryName) {
+  Node r;
+  r.add("#far");
+  ASSERT_EQ(r.feed(newNamesRule(0, 1)), "applied");
+  speaks(r, "Ann");
+  pauseFor(200);
+  speaks(r, "Ann");
+  speaks(r, "Bob");
+  pauseFor(130);
+  ASSERT_EQ(nameRules().names().established(), 1);
+  nameRules().startNames(&r.mesh.rng);
+  EXPECT_EQ(nameRules().names().established(), 0);
+  pauseFor(NocNameMemory::WarmUp + 1);
+  EXPECT_TRUE(speaks(r, "Ann"));         // new again: the one allowed
+  EXPECT_FALSE(speaks(r, "Bob"));
+  EXPECT_EQ(r.count(), 1);
+}
+
+TEST(NocTargeting, NoNameIsLearnedWhileTheFilterIsOff) {
+  Node r;
+  r.add("#far");
+  ASSERT_EQ(r.feed(newNamesRule(0, 1)), "applied");
+  ASSERT_EQ(r.run("filter off").substr(0, 2), "OK");
+  EXPECT_TRUE(speaks(r, "Ann"));
+  EXPECT_TRUE(speaks(r, "Bob"));         // nothing acts while it is off
+  pauseFor(200);
+  EXPECT_TRUE(speaks(r, "Ann"));
+  ASSERT_EQ(r.run("filter on").substr(0, 2), "OK");
+  EXPECT_EQ(nameRules().names().established(), 0);
+  pauseFor(130);
+  EXPECT_TRUE(speaks(r, "Zed"));
+  EXPECT_FALSE(speaks(r, "Ann"));        // never learned
+}
+
+// Time comes from the filter's 64-bit uptime, so the 49.7-day wrap of millis() changes nothing.
+TEST(NocTargeting, NamesKeepTheirAgeAcrossTheMillisWrap) {
+  Node r;
+  r.add("#far");
+  while (0xFFFFFFFFu - g_mock_millis > 0x20000000u) { g_mock_millis += 0x20000000u; r.filter.loop(&r.fs); }
+  g_mock_millis = 0xFFFFFFFFu - 400000;
+  r.filter.loop(&r.fs);
+  ASSERT_EQ(r.feed(newNamesRule(0, 1)), "applied");
+  speaks(r, "Ann");
+  pauseFor(200);
+  speaks(r, "Ann");
+  ASSERT_EQ(nameRules().names().established(), 1);
+  pauseFor(100);
+  EXPECT_TRUE(speaks(r, "Cy"));          // 100 s before the wrap: new, the one allowed
+  pauseFor(110);                         // past the wrap
+  ASSERT_LT(g_mock_millis, 100000u);
+  EXPECT_TRUE(speaks(r, "X"));           // the allowance again
+  EXPECT_FALSE(speaks(r, "Cy"));         // 110 s on probation: still new
+  EXPECT_TRUE(speaks(r, "Ann"));         // established before the wrap
+  pauseFor(15);
+  EXPECT_TRUE(speaks(r, "Cy"));          // 125 s: heard before
+  pauseFor(60);
+  speaks(r, "Cy");
+  EXPECT_EQ(nameRules().names().established(), 2);
+}
+
+// The flood: invented names through one first repeater, about 1,000 a minute. Each step is 30
+// seconds; `turn` says who else speaks in it.
+struct Flood {
+  Node& r;
+  long made = 0;
+  void step(int count, uint8_t first, bool forged = false) {
+    for (int k = 0; k < count; k++) {
+      g_mock_millis += 30000 / count;
+      const uint8_t through = forged ? uint8_t(made * 2654435761u >> 24) : first;
+      r.relays(from(Node::text("#far", ("z" + std::to_string(made++)).c_str(), "buy now"), through));
+    }
+  }
+};
+// 40 regulars through three first repeaters, each heard twice 4 minutes apart.
+void regularsArrive(Node& r) {
+  for (int round = 0; round < 2; round++) {
+    for (int i = 0; i < 40; i++) {
+      speaks(r, regular(i), 1 + i % 3);
+      pauseFor(6);
+    }
+  }
+}
+
+TEST(NocTargeting, RegularsLoseNothingInAFloodOfInventedNames) {
+  Node r;
+  r.add("#far");
+  ASSERT_EQ(r.feed(newNamesRule(1, 2)), "applied");
+  regularsArrive(r);
+  for (int i = 0; i < 12; i++) {         // (a): every 10 minutes for 2 hours before the flood
+    EXPECT_TRUE(speaks(r, "Steady", 1));
+    pauseFor(600);
+  }
+  Flood flood{r};
+  int regularsLost = 0, steadyLost = 0;
+  std::string newcomer, stranger;
+  for (int turn = 0; turn < 4 * 120; turn++) {   // 4 hours
+    flood.step(500, 1);
+    regularsLost += !speaks(r, regular(turn % 40), 1 + turn % 40 % 3);   // each every 20 minutes
+    if (turn % 20 == 0) {
+      steadyLost += !speaks(r, "Steady", 1);
+      newcomer += speaks(r, "Newcomer", 2) ? '+' : '-';     // first heard in the flood, another repeater
+      stranger += speaks(r, "Stranger", 1) ? '+' : '-';     // (b): first heard in the flood, through it
+    }
+  }
+  printf("flood of %ld names: regulars lost %d, steady lost %d\n  newcomer by another repeater %s\n"
+         "  newcomer through the flooding repeater %s\n", flood.made, regularsLost, steadyLost,
+         newcomer.c_str(), stranger.c_str());
+  EXPECT_EQ(regularsLost, 0);
+  EXPECT_EQ(steadyLost, 0);
+  EXPECT_LE(std::count(newcomer.begin(), newcomer.end(), '-'), 2);
+}
+
+// The path's first entry can be forged, so a flood with invented first repeaters can fill every
+// place on probation. It still can't touch an established name.
+TEST(NocTargeting, AFloodWithForgedFirstRepeatersIsNoWorseThanWithoutTheCap) {
+  Node r;
+  r.add("#far");
+  ASSERT_EQ(r.feed(newNamesRule(1, 2)), "applied");
+  regularsArrive(r);
+  Flood flood{r};
+  int regularsLost = 0;
+  std::string newcomer;
+  for (int turn = 0; turn < 2 * 120; turn++) {
+    flood.step(500, 0, true);
+    regularsLost += !speaks(r, regular(turn % 40), 1 + turn % 40 % 3);
+    if (turn % 20 == 0) newcomer += speaks(r, "Newcomer", 2) ? '+' : '-';
+  }
+  printf("forged first repeaters: regulars lost %d, newcomer %s\n", regularsLost, newcomer.c_str());
+  EXPECT_EQ(regularsLost, 0);
+  EXPECT_EQ(nameRules().names().established(), 40);
+}
+
+// An attacker can establish names of its own, one new name every 30 seconds, each heard twice.
+// It fills the free room, then can push out at most 8 an hour, and only the names heard longest ago.
+TEST(NocTargeting, ASlowAttackerFillsOnlyTheFreeRoom) {
+  Node r;
+  r.add("#far");
+  ASSERT_EQ(r.feed(newNamesRule(1, 2)), "applied");
+  regularsArrive(r);
+  ASSERT_EQ(nameRules().names().established(), 40);
+  int regularsLost = 0, made = 0;
+  const auto attacker = [](int i) { return "atk" + std::to_string(i); };
+  for (int turn = 0; turn < 6 * 120; turn++) {   // 6 hours
+    pauseFor(30);
+    speaks(r, attacker(made++), 7);
+    if (made > 6) speaks(r, attacker(made - 7), 7);   // its second time, 3.5 minutes on
+    regularsLost += !speaks(r, regular(turn % 40), 1 + turn % 40 % 3);
+    if (turn % 120 == 0) ASSERT_EQ(r.feed(newNamesRule(1, 2)), "applied");
+  }
+  int held = 0;
+  const uint32_t now = r.filter.uptimeMillis(millis()) / 1000;
+  for (int i = 0; i < made; i++) held += nameRules().names().known(attacker(i).c_str(), now);
+  Flood flood{r};
+  for (int turn = 0; turn < 60; turn++) {        // then half an hour of flood
+    flood.step(500, 7);
+    regularsLost += !speaks(r, regular(turn % 40), 1 + turn % 40 % 3);
+  }
+  printf("slow attacker: %d names, %d still known, %d established places of %d taken; regulars lost %d\n", made,
+         held, nameRules().names().established() - 40, NocNameMemory::MostEstablished, regularsLost);
+  EXPECT_EQ(regularsLost, 0);
+  for (int i = 0; i < 40; i++) EXPECT_TRUE(nameRules().names().known(regular(i).c_str(), now)) << i;
+  EXPECT_LE(nameRules().names().established(), NocNameMemory::MostEstablished);
 }
 
 // ---------------------------------------------------------------- 1C: routed packets
