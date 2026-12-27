@@ -142,11 +142,20 @@ TEST(NocFeatureWiring, NetworkControlIsFirstInTheFeatureList) {
   path = path.substr(0, path.rfind("test/repeater/")) + "examples/simple_repeater/RepeaterFeatureList.cpp";
   std::ifstream list(path);
   ASSERT_TRUE(list.good()) << path;
-  std::string line, first;
-  while (first.empty() && std::getline(list, line)) {
-    if (line.compare(0, 2, "//") != 0 && line.find("features.add(") != std::string::npos) first = line;
+  std::string line, first, all;
+  while (std::getline(list, line)) {
+    if (line.compare(0, 2, "//") == 0 || line.find("features.add(") == std::string::npos) continue;
+    if (first.empty()) first = line;
+    all += line + "\n";
   }
   EXPECT_NE(first.find("features.add(nocFeature());"), std::string::npos) << first;
+  // When the packet filter is in the build, a merge that dropped its line would leave
+  // "noc caps" saying rules are applied while none act. Nothing else would notice.
+  std::string dir = path.substr(0, path.rfind('/') + 1);
+  if (std::ifstream(dir + "FilterFeature.h").good()) {
+    EXPECT_NE(all.find("features.add(filterFeature());"), std::string::npos)
+        << "FilterFeature.h is in the build but RepeaterFeatureList.cpp does not add it";
+  }
 }
 
 // The clock check and publisher removal, with a stand-in for the filter's rules.
