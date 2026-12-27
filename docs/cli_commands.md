@@ -459,7 +459,7 @@ Refer to the node's manual for the correct settings to use.
 - `password <new_password>`
 
 **Parameters:**
-- `new_password`: New admin password
+- `new_password`: New admin password. It can't be blank or only spaces
 
 **Set by build flag:** `ADMIN_PASSWORD`
 

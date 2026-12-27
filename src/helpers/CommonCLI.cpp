@@ -324,7 +324,9 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
       // change admin password
       char pw[sizeof(_prefs->password)];
       StrHelper::strncpy(pw, &command[9], sizeof(pw));
-      if (strcmp(pw, _prefs->guest_password) == 0 || (_prefs->ro_password[0] && strcmp(pw, _prefs->ro_password) == 0)) {
+      if (StrHelper::isBlank(pw)) {   // anyone could log in as admin
+        strcpy(reply, "Error, admin password can't be blank");
+      } else if (strcmp(pw, _prefs->guest_password) == 0 || (_prefs->ro_password[0] && strcmp(pw, _prefs->ro_password) == 0)) {
         strcpy(reply, "Error, must differ from guest and ro passwords");
       } else {
         strcpy(_prefs->password, pw);
