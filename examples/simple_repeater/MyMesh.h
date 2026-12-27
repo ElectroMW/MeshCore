@@ -88,6 +88,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   uint32_t last_millis;
   uint64_t uptime_millis;
   unsigned long next_local_advert, next_flood_advert;
+  bool local_advert_sent, flood_advert_sent;   // a periodic one, since the start
   bool _logging;
   NodePrefs _prefs;
   ClientACL  acl;
@@ -225,8 +226,8 @@ public:
   void applyTempRadioParams(float freq, float bw, uint8_t sf, uint8_t cr, int timeout_mins) override;
   bool formatFileSystem() override;
   void sendSelfAdvertisement(int delay_millis, bool flood) override;
-  uint32_t advertDelay(uint32_t delay_ms);
-  bool periodicAdvertDue(unsigned long& deadline);
+  uint32_t advertDelay(uint32_t delay_ms, bool sent_since_start);
+  bool periodicAdvertDue(unsigned long& deadline, bool sent_since_start);
   void updateAdvertTimer() override;
   void updateFloodAdvertTimer() override;
 
