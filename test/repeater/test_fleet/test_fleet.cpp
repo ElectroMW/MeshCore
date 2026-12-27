@@ -2882,6 +2882,37 @@ TEST_F(FleetReplayTest, SettingTheSameChannelKeyKeepsTheFloor) {
   EXPECT_EQ(fleet.getJobFloor(), (uint32_t)0);
 }
 
+// A job dated a year ahead, accepted while the clock was unset, was saved as
+// the floor. With the clock right again, jobs dated now must still run.
+TEST_F(FleetReplayTest, ASavedFloorAheadOfASetClockIsJustTheAheadDate) {
+  flushSave();
+  const uint32_t ahead = env.clock_now + YEAR;
+  env.clock_now = 0;   // the clock is not set
+  deliverTs("!id wrong\nset a", ahead);
+  EXPECT_EQ(fleet.getJobFloor(), ahead);
+  flushSave();
+  ASSERT_TRUE(fs.exists("/fleet_seen"));
+
+  env.clock_now = ahead - YEAR + 60;   // set to the right time
+  FleetManager next;
+  rebootInto(next);
+  deliverTo(next, "!id right\nset a", env.clock_now);
+  EXPECT_EQ(next.getScripts().getPendingCount(), 1);
+  deliverTo(next, "!id wrong\nset a", ahead);          // the recorded one stays refused
+  EXPECT_EQ(next.getScripts().getPendingCount(), 1);
+  deliverTo(next, "!id wrong2\nset a", ahead - 10);    // and older ones dated ahead
+  EXPECT_EQ(next.getScripts().getPendingCount(), 1);
+  // The right-dated job now holds the floor, so it survives the next restart.
+  next.flushFloor(&fs);
+  FleetManager after;
+  rebootInto(after);
+  EXPECT_EQ(after.getJobFloor(), env.clock_now);
+  deliverTo(after, "!id right\nset a", env.clock_now);
+  EXPECT_EQ(after.getScripts().getPendingCount(), 0);
+  deliverTo(after, "!id wrong\nset a", ahead);
+  EXPECT_EQ(after.getScripts().getPendingCount(), 0);
+}
+
 // ---------------------------------------------------------------- denylist
 
 TEST(FleetDenyTest, DeniedCommands) {

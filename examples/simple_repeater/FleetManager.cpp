@@ -231,12 +231,19 @@ bool FleetManager::jobFresh(uint32_t job_ts) const {
   // Strictly newer than the newest job accepted before this boot. Jobs of
   // this boot are not compared with each other: the seen ring deduplicates
   // them, and flood paths may deliver them out of order.
-  if (boot_floor != 0 && job_ts <= boot_floor) return false;
+  uint32_t floor = boot_floor, ahead = boot_ahead;
+  // A saved floor that is ahead of a clock that is set was written while the
+  // clock was wrong: it is an ahead date, not a floor every job must beat.
+  if (floor != 0 && datedAhead(floor)) {
+    if (floor > ahead) ahead = floor;
+    floor = 0;
+  }
+  if (floor != 0 && job_ts <= floor) return false;
   // Nor again for one that was dated ahead. While its date is still to come,
   // that also covers older jobs dated ahead, and once it has passed, its date
   // is a floor like the other.
-  if (boot_ahead != 0 && job_ts <= boot_ahead &&
-      (job_ts == boot_ahead || datedAhead(job_ts) || (clockSet() && !datedAhead(boot_ahead)))) {
+  if (ahead != 0 && job_ts <= ahead &&
+      (job_ts == ahead || datedAhead(job_ts) || (clockSet() && !datedAhead(ahead)))) {
     return false;
   }
   // Against a set node clock, also refuse a job that is simply old. A clock
@@ -264,6 +271,14 @@ void FleetManager::raiseBootFloor(uint32_t ts) {
 }
 
 void FleetManager::noteJobAccepted(uint32_t job_ts) {
+  // A floor ahead of a clock that is set (see jobFresh) becomes the ahead date,
+  // so a job dated now can take the floor and keep it across the next restart.
+  if (floor_valid && datedAhead(floor_ts)) {
+    if (floor_ts > ahead_ts) ahead_ts = floor_ts;
+    floor_ts = 0;
+    floor_valid = false;
+    if (!floor_flag.isDirty()) floor_flag.markDirty();
+  }
   if (datedAhead(job_ts)) {
     if (job_ts <= ahead_ts) return;
     ahead_ts = job_ts;
