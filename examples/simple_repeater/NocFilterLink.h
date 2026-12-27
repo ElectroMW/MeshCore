@@ -19,6 +19,8 @@
 
 // Attaches feed rules to the repeater's filter. Null if there's no filter.
 NocFeedRules* nocFilterAttach();
+// Does the owner let the feed set the spam scorer (`filter spam feed on`)?
+bool nocFilterSpamFeed();
 // Passes on the owner's `noc chanhash` setting.
 void nocFilterSetChannelHash(bool on);
 // This packet holds a fresh, signed part from a trusted publisher. Feed rules and the

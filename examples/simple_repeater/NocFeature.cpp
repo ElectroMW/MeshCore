@@ -7,6 +7,7 @@
 #include NOC_FEATURE_HOST_HEADER
 #include "NocFilterLink.h"
 #include "NocRepeater.h"
+#include "RelayProtection.h"
 
 #if WITH_NOC_RECEIVER
 class NocFeature : public RepeaterFeature {
@@ -30,7 +31,7 @@ public:
   }
 
   bool handleCommand(uint32_t, char* command, char* reply, const ClientInfo* client, Stream* usb) override {
-    if (!_noc.handleCommand(command, reply, client, usb, false, _rules)) return false;
+    if (!_noc.handleCommand(command, reply, client, usb, nocFilterSpamFeed(), _rules)) return false;
     nocFilterSetChannelHash(_noc.channelHashEnabled());
     return true;
   }
@@ -44,6 +45,8 @@ public:
                    uint8_t* data, size_t len) override {
     if (type == PAYLOAD_TYPE_GRP_DATA && packet->isRouteFlood() && _noc.onGroupData(channel, data, len)) {
       nocFilterAllowPart(packet);
+      // Checked: application id (2), length (1), then the signed bytes and their signature.
+      protectRelay(packet, RELAY_NOC, data, 3 + data[2] - mesh::noc::SignatureSize);
     }
     return true;
   }

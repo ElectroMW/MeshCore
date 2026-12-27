@@ -9,6 +9,8 @@ namespace {
 constexpr uint8_t FloodRequests = 0x12;
 constexpr uint8_t FloodAdverts = 0x13;
 constexpr uint8_t ExtendedDrop = 0xE0;
+constexpr uint8_t SpamControl = 0xE1;   // schema 02 only
+constexpr uint8_t Keep = 0xFF;          // in a spam setting: leave this half as it is
 constexpr uint8_t ClearRule = 0xE2;
 constexpr uint8_t PacketDrop = 0xE3;
 constexpr uint8_t EntryRelay = 0x0B;
@@ -332,7 +334,7 @@ void NocFilterSchema::begin() {
 
 bool NocFilterSchema::supports(uint8_t schema, uint8_t version) const {
   // A schema ID fixes record semantics. Later nonzero versions only add records or TLVs.
-  return schema == 1 && version != 0;
+  return (schema == 1 || schema == 2) && version != 0;
 }
 
 bool NocFilterSchema::apply(const mesh::noc::Part& part) {
@@ -340,6 +342,8 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
   Update updates[MaxUpdates];
   size_t count = 0, offset = 0;
   unsigned skipped = 0;
+  const uint8_t* spam = nullptr;
+  SpamLease* spamSlot = nullptr;
   FilterRule decoded;
   NocRuleMatch match;
   mesh::noc::TargetBlock block;
@@ -353,6 +357,14 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
         const uint8_t length = *bytes++;
         if (length > end - bytes) return false;
         bytes += length;
+        continue;
+      }
+      if (encoding == SpamControl) {
+        if (part.schema != 2 || spam || end - bytes < 3 || bytes[0] != 2 ||
+            (bytes[1] > 2 && bytes[1] != Keep) ||
+            (bytes[2] > 100 && bytes[2] != Keep)) return false;
+        spam = bytes + 1;
+        bytes += 3;
         continue;
       }
       if (count == MaxUpdates) return false;
@@ -381,6 +393,23 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
       updates[count++] = {bytes, id, operation, fieldCount, -1};
       bytes += fieldCount;
     }
+  }
+
+  // With the spam feed off, only this record is left out, not the rest of the part.
+  if (spam && !_filter.spamFeedEnabled()) {
+    spam = nullptr;
+    ++skipped;
+  }
+  if (spam) {
+    for (SpamLease& lease : _spam) {
+      if (!lease.active(now)) {
+        if (!spamSlot) spamSlot = &lease;
+      } else if (memcmp(lease.publisher, part.publisher, sizeof(lease.publisher)) == 0) {
+        spamSlot = &lease;
+        break;
+      }
+    }
+    if (!spamSlot) return false;
   }
 
   bool available[MaxRules];
@@ -451,6 +480,19 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
     slot.expires = now + uint64_t(match.leaseUnits) * LeaseUnitMillis;
     slot.renewalDeadline = match.renewUnits ? now + uint64_t(match.maxUnits) * LeaseUnitMillis : 0;
     if (keptExpiry > slot.expires) slot.expires = keptExpiry < slot.renewalDeadline ? keptExpiry : slot.renewalDeadline;
+  }
+  if (spamSlot) {
+    const uint64_t expires = now + mesh::noc::LeaseMillis;
+    if (!spamSlot->active(now)) *spamSlot = SpamLease{};
+    memcpy(spamSlot->publisher, part.publisher, sizeof(spamSlot->publisher));
+    if (spam[0] != Keep) {
+      spamSlot->mode.value = spam[0];
+      spamSlot->mode.expires = spam[0] ? expires : 0;
+    }
+    if (spam[1] != Keep) {
+      spamSlot->threshold.value = spam[1];
+      spamSlot->threshold.expires = spam[1] ? expires : 0;
+    }
   }
   updateExpiry(now);
   return true;
@@ -631,7 +673,33 @@ bool NocFilterSchema::matchesChannel(int index, const mesh::GroupChannel& channe
   return false;
 }
 
+// Of several publishers' policies the strictest one applies.
+void NocFilterSchema::applySpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const {
+  const uint8_t localMode = mode, localThreshold = threshold;
+  for (const SpamLease& lease : _spam) {
+    const uint8_t requestedMode = lease.mode.active(now);
+    const uint8_t requestedThreshold = lease.threshold.active(now);
+    if (!requestedMode && !requestedThreshold) continue;
+    const uint8_t candidateMode = requestedMode ? requestedMode : localMode;
+    const uint8_t candidateThreshold = requestedThreshold ? requestedThreshold : localThreshold;
+    if (candidateMode > mode) {
+      mode = candidateMode;
+      threshold = candidateThreshold;
+    } else if (candidateMode == mode && candidateThreshold < threshold) {
+      threshold = candidateThreshold;
+    }
+  }
+}
+
+void NocFilterSchema::clearSpamPolicy() {
+  for (SpamLease& lease : _spam) lease = SpamLease{};
+}
+
 void NocFilterSchema::publisherRemoved(const uint8_t* publisher) {
+  for (SpamLease& lease : _spam) {
+    if ((lease.mode.expires || lease.threshold.expires) &&
+        memcmp(lease.publisher, publisher, sizeof(lease.publisher)) == 0) lease = SpamLease{};
+  }
   if (!memcmp(_skipPublisher, publisher, sizeof(_skipPublisher))) _skipped = 0;
   for (size_t i = 0; i < MaxRules; ++i) {
     Slot& slot = _slots[i];

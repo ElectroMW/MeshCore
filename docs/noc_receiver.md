@@ -52,7 +52,7 @@ use `clkreboot`, then set the time again.
 | `noc reset` | Clear all publisher and group enrollment, restore `#noc`, and turn on channel-tag rules and the clock check |
 
 `noc caps` returns one line, for example
-`NOC schemas=01 chanhash=on spamfeed=unsupported fields=18 fw=schema-01-v1.1.0 last=applied rev=1798333323 ago=34s clock=ok`.
+`NOC schemas=01,02 chanhash=on spamfeed=off fields=18 fw=schema-01-v1.1.0 last=applied rev=1798333323 ago=34s clock=ok`.
 `fields` is the highest rule field the build understands, as two hex digits. A rule that carries a
 higher field is skipped whole, so a publisher can use it to decide whether to send a fallback rule.
 `fw` is the NOC firmware version (v1.0.0 has no `noc caps` command). `last` is the result of the most recent
@@ -64,7 +64,8 @@ A part refused as `replay`, `tooold` or `toonew` and an untrusted or invalid fra
 `ago` is seconds since it arrived. The result is
 kept in RAM only. `skipped` appears only when the latest applied update held rules this repeater
 left out, and counts them over all parts of that update. A rule is left out if it uses a field this
-build lacks, or a channel tag while `chanhash` is `off`. Anyone can send junk on the public channel,
+build lacks, or a channel tag while `chanhash` is `off`. A spam setting (`E1`) is left out, and
+counted here, while `filter spam feed` is `off`. Anyone can send junk on the public channel,
 which changes `last` to `invalid` or `untrusted` and does nothing else. Check `noc rules` too. With
 `filter off`, feed rules don't act, although `last` can still say `applied`. `clock` is `ok`, `unset`, or `off` if the clock check is off. Fields are appended, so parse by `key=value`.
 Schema IDs are two-digit hexadecimal values separated by commas, or `none`
@@ -158,7 +159,7 @@ check and ignores that setting.
 
 Schema 01 version 01 supports flooded request and advert profiles (`12` and
 `13`), extended group text filters (`E0`) and publisher-scoped clears
-(`E2 01 <id>`). It shares the local filter evaluator and keeps up to eight feed
+(`E2 01 <id>`). It shares the local filter evaluator and keeps up to 16 feed
 rules in a separate RAM table. Manual rules run first. Extended rules require a
 locally configured alias channel and support sender and text patterns, throttle,
 and hop bounds. A malformed or over-capacity part applies no rules. The
@@ -179,8 +180,8 @@ region and path width. Rules can set an order and a lease of 15 minutes to
 24 hours. E0 still needs a channel selector and E3 still needs a payload-type
 mask. Unsupported fields skip the rule and clear its previous version from
 the same publisher and schema. Malformed fields reject the matching part.
-This build skips exact sender name (`12`) and node prefix (`13`) rules because its local
-filter engine lacks those predicates, even though `noc caps` reports `fields=18`.
+Exact sender name (`12`) and node prefix (`13`) rules apply here. Builds without
+`srcname=` and `src=` in their filter skip them, although their `noc caps` also reports `fields=18`.
 
 A matching admin rule is final. A feed forward exempts the packet from later
 rules by the same publisher and leaves the owner's controls in force. Feed
@@ -202,6 +203,35 @@ Local filter rules remain in force.
 
 Disable the firmware receiver with `-DWITH_NOC_RECEIVER=0`.
 
+
+## Schema 02: the spam setting
+
+Schema 02 has every schema 01 record, and `E1 02 <mode> <threshold>` for the repeater's own spam
+scorer. Mode `01` asks for shadow and `02` for drop; the threshold is 1 to 100. `00` withdraws that
+half and `FF` leaves it as it is. Each half lasts one hour. It's kept in RAM only, so it's gone after a restart.
+
+**What you set always wins.**
+
+- Nothing happens until you turn it on: `filter spam feed on`.
+- If you have set the mode with `filter spam off`, `shadow` or `drop`, the feed changes nothing.
+- If you have only set `filter spam threshold`, the feed can turn the scorer on, at your threshold.
+- `filter spam default` takes your settings back, and the feed can then set both.
+- `filter spam feed` shows what applies now, and says so when a setting of yours is in the way.
+
+Settings saved by an older build count as set by you, "off" included, because those builds didn't note the
+difference. So after an upgrade the feed changes nothing until you type `filter spam default`.
+
+The feed can't change `filter flow`, `qos` or `req`.
+
+## Relays of NOC parts
+
+Airtime control (`qos`), the flow guard (`filter flow`) and request limits (`req`) never delay, drop
+or cancel the relay of a fresh part signed by a publisher you trust, whether or not the part is for this
+repeater. Your own filter rules, the hop limits and the duty cycle still apply to it.
+
+This isn't a way round those limits. Each signed part gets it once, and there's an allowance: 16 parts
+at once, then one more every 2 minutes. A part beyond that is treated like any other packet.
+`relay protection` shows how many were protected, how many were over the limit and how many are left.
 
 ### Additive filter rules
 
