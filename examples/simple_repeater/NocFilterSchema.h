@@ -51,7 +51,7 @@ static_assert(offsetof(NocRuleMatch, order) == 64 + 2 * 2 + 24, "NocRuleMatch::s
 
 class NocFilterSchema final : public NocFeedRules, public FilterRuleOverlay {
 public:
-  static constexpr size_t MaxRules = 8;
+  static constexpr size_t MaxRules = 16;
   explicit NocFilterSchema(FilterRules& filter) : _filter(filter) {}
   void begin();
   // Highest rule field this build understands; a rule with a higher one is skipped whole.
