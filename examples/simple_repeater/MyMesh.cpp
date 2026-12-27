@@ -1266,6 +1266,11 @@ bool MyMesh::formatFileSystem() {
 }
 
 void MyMesh::sendSelfAdvertisement(int delay_millis, bool flood) {
+  sendAdvert(delay_millis, flood);
+}
+
+// False when no packet was free, so nothing was sent.
+bool MyMesh::sendAdvert(int delay_millis, bool flood) {
   mesh::Packet *pkt = createSelfAdvert();
   if (pkt) {
     if (flood) {
@@ -1277,6 +1282,7 @@ void MyMesh::sendSelfAdvertisement(int delay_millis, bool flood) {
   } else {
     MESH_DEBUG_PRINTLN("ERROR: unable to create advertisement packet!");
   }
+  return pkt != NULL;
 }
 
 uint32_t MyMesh::advertDelay(uint32_t delay_ms, bool sent_since_start) {
@@ -1554,14 +1560,12 @@ void MyMesh::loop() {
   mesh::Mesh::loop();
 
   if (periodicAdvertDue(next_flood_advert, flood_advert_sent)) {
-    flood_advert_sent = true;
-    sendSelfAdvertisement(0, true);
+    if (sendAdvert(0, true)) flood_advert_sent = true;   // if not, the next one still counts as the first
 
     updateFloodAdvertTimer(); // schedule next flood advert
     updateAdvertTimer();      // also schedule local advert (so they don't overlap)
   } else if (periodicAdvertDue(next_local_advert, local_advert_sent)) {
-    local_advert_sent = true;
-    sendSelfAdvertisement(0, false);
+    if (sendAdvert(0, false)) local_advert_sent = true;
 
     updateAdvertTimer(); // schedule next local advert
   }

@@ -1071,17 +1071,21 @@ void MyMesh::loop() {
   }
 
   if (periodicAdvertDue(next_flood_advert, flood_advert_sent)) {
-    flood_advert_sent = true;
     mesh::Packet *pkt = createSelfAdvert();
     uint32_t delay_millis = 0;
-    if (pkt) sendFloodScoped(default_scope, pkt, delay_millis, _prefs.path_hash_mode + 1);
+    if (pkt) {   // NULL when no packet is free: then the next one still counts as the first
+      sendFloodScoped(default_scope, pkt, delay_millis, _prefs.path_hash_mode + 1);
+      flood_advert_sent = true;
+    }
 
     updateFloodAdvertTimer(); // schedule next flood advert
     updateAdvertTimer();      // also schedule local advert (so they don't overlap)
   } else if (periodicAdvertDue(next_local_advert, local_advert_sent)) {
-    local_advert_sent = true;
     mesh::Packet *pkt = createSelfAdvert();
-    if (pkt) sendZeroHop(pkt);
+    if (pkt) {
+      sendZeroHop(pkt);
+      local_advert_sent = true;
+    }
 
     updateAdvertTimer(); // schedule next local advert
   }
