@@ -172,7 +172,7 @@ predicates (`hops=`, `len=`) are unsigned and top out at 32767; the endpoints yo
 can usefully write are much lower than that.
 
 `rssi=` works the same way on the signal strength at your repeater, in whole dBm: `rssi=[*,-110]` is -110 dBm
-or weaker. NOC schema 01 and 02 don't have it. A repeater moved to one of those keeps such a rule,
+or weaker. NOC schema 01 and 02 have not had it since version 1.1.0. A repeater moved to one of those keeps such a rule,
 but the rule never matches there.
 
 ## Channels, senders, and message text
