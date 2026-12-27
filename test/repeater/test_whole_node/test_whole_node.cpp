@@ -267,20 +267,19 @@ TEST_F(WholeNode, AFleetJobAScriptOrUsbCannotReachAdminRecovery) {
     return admin.reply();
   };
   give(admin.login(node.id, NOW, "adminpw"));
-  const std::string prepared = give(admin.text(node.id, NOW + 1, "admin prepare set tx 13"));
-  const size_t at = prepared.find("admin confirm ");
-  ASSERT_NE(at, std::string::npos) << prepared;   // it works for a remote admin
-  const std::string confirm = prepared.substr(at);
+  const std::string prepared = give(admin.text(node.id, NOW + 1, "admin prepare"));
+  ASSERT_EQ(prepared.compare(0, 24, "Now send: admin confirm "), 0) << prepared;   // it works for a remote admin
+  const std::string confirm = prepared.substr(10, 46) + " set tx 13";
 
   // The same code from anywhere else does nothing.
   EXPECT_STARTS(cmd(confirm), "Unknown");
-  EXPECT_STARTS(cmd("admin prepare set tx 13"), "Unknown");
+  EXPECT_STARTS(cmd("admin prepare"), "Unknown");
   uint32_t ts = rtc_clock.getCurrentTime();
   give(fleetPacket("!id r1\n" + confirm, ts));
-  give(fleetPacket("!id r2\nadmin prepare set tx 13", ts + 1));
+  give(fleetPacket("!id r2\nadmin prepare", ts + 1));
   EXPECT_EQ(cmd("get tx"), "> 10");
   EXPECT_NE(cmd("fleet").find("scripts ran:2"), std::string::npos) << cmd("fleet");
-  for (const std::string& w : {confirm, std::string("Confirm with")}) EXPECT_EQ(Serial.out.find("-> " + w), std::string::npos);
+  for (const std::string& w : {confirm, std::string("Now send")}) EXPECT_EQ(Serial.out.find("-> " + w), std::string::npos);
 
   // Lines a job may never run, and one it may.
   const std::string before = Serial.out;
@@ -293,9 +292,54 @@ TEST_F(WholeNode, AFleetJobAScriptOrUsbCannotReachAdminRecovery) {
   EXPECT_EQ(cmd("get tx"), "> 11");
 
   // The remote admin's own code still works afterwards.
-  give(admin.text(node.id, NOW + 2, "admin prepare set tx 13"));
   give(admin.text(node.id, NOW + 3, confirm));
   EXPECT_EQ(cmd("get tx"), "> 13");
+}
+
+TEST_F(WholeNode, TheAdminPasswordCannotBeMadeBlank) {
+  start();
+  NodePrefs* prefs = node.mesh->getNodePrefs();
+  strcpy(prefs->password, "adminpw");
+  strcpy(prefs->guest_password, "guestpw");   // without one, `password ` was already refused
+  for (const char* blank : {"password ", "password  ", "password                     "}) {
+    EXPECT_EQ(cmd(blank), "Error, admin password can't be blank");
+    EXPECT_STREQ(prefs->password, "adminpw");
+  }
+  EXPECT_EQ(cmd("password newpw"), "password now: newpw");
+  EXPECT_STREQ(prefs->password, "newpw");
+}
+
+// Over the mesh, `identity sign` is for an admin whose password isn't the default or empty.
+TEST_F(WholeNode, IdentitySignOverTheMeshNeedsARealAdminPassword) {
+  start();
+  char* password = node.mesh->getNodePrefs()->password;
+  strcpy(password, "adminpw");
+  Admin admin(node.id);
+  uint32_t ts = NOW;
+  auto give = [&](const Bytes& w) {
+    radio_driver.out.clear();
+    radio_driver.in.push_back(w);
+    node.run(6000);
+    return admin.reply();
+  };
+  auto direct = [&](const std::string& text) { return give(admin.text(node.id, ++ts, text)); };
+  auto confirmed = [&](const std::string& text) {
+    const std::string prepared = direct("admin prepare");
+    return prepared.size() < 56 ? prepared : direct(prepared.substr(10, 46) + " " + text);
+  };
+  const std::string sign = "identity sign " + std::string(64, '5');
+  give(admin.login(node.id, ts, "adminpw"));
+  EXPECT_EQ(direct(sign).size(), 147u);
+  EXPECT_EQ(confirmed(sign).size(), 147u);
+  for (const char* weak : {"", "password"}) {   // an older version could save an empty one
+    strcpy(password, weak);
+    EXPECT_STARTS(direct(sign), "Error: the admin password is still the default or empty");
+    EXPECT_STARTS(confirmed(sign), "Error: the admin password is still the default or empty");
+    char in[200], usb[200] = "";   // USB isn't affected
+    strcpy(in, sign.c_str());
+    node.mesh->handleCommand(0, in, usb, nullptr, &Serial);
+    EXPECT_EQ(strlen(usb), 130u) << usb;
+  }
 }
 
 // ---------------------------------------------------------------- saving

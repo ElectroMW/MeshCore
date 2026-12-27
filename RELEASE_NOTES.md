@@ -46,6 +46,7 @@ Updates over LoRa and over the internet are gone.
   amplifier. Meshnology W12: 13 dBm, standard MeshCore's limit for it, which gives about 28 dBm. A higher saved power
   becomes the limit. These are the settings of the radio chip; the amplifier adds to them. They aren't legal limits. Those vary by country, so check your local rules.
 - **An SX1276 radio saved at 18 or 19 dBm sends at 17.** The chip can't do 18 or 19. Set 20 if you want more, and check your local rules.
+- **The admin password can't be blank.** Standard MeshCore allows it when a guest password is set.
 - **Listening in bursts:** a power-saving level you saved as a plain number (`radio.rxps`) now listens longer each time, so that it
   hears every standard sender. It uses more power than before.
 - **Amplifier power saving is off** unless you turn it on.

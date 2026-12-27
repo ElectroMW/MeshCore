@@ -24,7 +24,7 @@ typedef std::vector<uint8_t> Bytes;
 
 const char REFUSED[] = "Error: identity sign is only for the USB serial console or an admin over the mesh";
 const char DEFAULT_PASSWORD[] =
-    "Error: the admin password is still the default. Change it first: password <new password>";
+    "Error: the admin password is still the default or empty. Change it first: password <new password>";
 
 struct TestId {
   uint8_t pub[32], prv[64];
@@ -161,16 +161,26 @@ TEST(IdentitySign, TheDefaultPasswordStopsItOverTheMeshOnly) {
   EXPECT_EQ(run(id, "identity sign 00", false, &admin, false).size(), 147u);
 }
 
+TEST(IdentitySign, TheDefaultAndAnEmptyPasswordAreWeak) {
+  EXPECT_TRUE(identitySignWeakPassword("password", "password", 16));
+  EXPECT_TRUE(identitySignWeakPassword("", "password", 16));
+  EXPECT_TRUE(identitySignWeakPassword("", "", 16));
+  EXPECT_TRUE(identitySignWeakPassword("a default that ", "a default that is too long", 16));   // kept cut short
+  for (const char* good : {"passwor", "password1", "Password", " ", "s3cret"})
+    EXPECT_FALSE(identitySignWeakPassword(good, "password", 16)) << good;
+}
+
 TEST(IdentitySign, FitsARadioCommandAndReply) {
   TestId id;
   const size_t most = 160;   // the longest text an app sends, or a reply holds
   EXPECT_LE(3 + std::string("identity sign ").size() + 2 * 64, most);
   EXPECT_LE(3 + overMesh(id, "identity sign " + std::string(128, 'a')).size(), most);
-  // Through `admin confirm <code> `, an app's prefix included: 32 bytes fit, and 46 are the most.
-  const size_t confirm = 3 + 14 + 32 + 1 + std::string("identity sign ").size();
-  EXPECT_LE(confirm + 2 * 32, most);
-  EXPECT_LE(confirm + 2 * 46, most);
-  EXPECT_GT(confirm + 2 * 49, most);
+  // Through `admin confirm <code> `: 49 bytes are the most, or 48 with an app's prefix.
+  const size_t confirm = 14 + 32 + 1 + std::string("identity sign ").size();
+  EXPECT_LE(confirm + 2 * 49, most);
+  EXPECT_GT(confirm + 2 * 50, most);
+  EXPECT_LE(3 + confirm + 2 * 48, most);
+  EXPECT_GT(3 + confirm + 2 * 49, most);
 }
 
 TEST(IdentitySign, OnlyTheCommandItselfIsHandled) {

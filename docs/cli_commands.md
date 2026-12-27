@@ -67,14 +67,15 @@ A repeater ignores commands dated earlier than your last one, so one command sen
 1. Send `admin prepare`. The repeater answers `Now send: admin confirm <code> <command> (120 s left)`.
 2. Send `admin confirm`, that code and your command, for example `admin confirm 0123456789ABCDEF0123456789ABCDEF set tx 10`.
 
-To end the lockout, use it for `reboot`: the repeater keeps the time of your last command only until it restarts.
+To end the lockout, use it for `reboot`: the repeater keeps the time of your last command only until it restarts. After the restart, correct your clock and send any ordinary command straight away. Until you do, the repeater could accept an old command that someone recorded.
 
 **Notes:**
 - Both commands must come from the same companion identity, which must already have admin access. They don't work from USB, where there's no lockout.
 - A code runs one command, once, and lasts two minutes. Asking again shows the same code and the time it has left.
-- No reply to a confirm? Send it again. If the command already ran, you get `Error: code already used. Its command ran once, not again: check the setting`. After a `reboot`, the code is forgotten and you get the wrong-code error.
+- Put exactly one space between `admin confirm` and the code.
+- No reply to a confirm? Send it again. If the command already ran, you get `Error: code already used. Its command ran once, not again: check the setting`. After a restart or a newer `admin prepare`, the old code is forgotten and you get `Error: wrong or expired code`, even if its command ran: check the setting.
 - The command can be up to 113 characters (110 if your app adds a prefix such as `ab|`).
-- `identity sign` works this way too, with a challenge of up to 49 bytes.
+- `identity sign` works this way too, with a challenge of up to 49 bytes, or 48 if your app adds a prefix such as `ab|`.
 - `region load` can't be used this way, and nothing can while a region load is open.
 - Answers are limited: a code is shown at most four times, and there are at most four error answers in two minutes. A correct code with a command always works. If the repeater goes quiet, wait two minutes.
 - The time of your last ordinary command isn't changed, so ordinary commands stay locked out until you end the lockout.
@@ -475,7 +476,7 @@ Refer to the node's manual for the correct settings to use.
 - `password <new_password>`
 
 **Parameters:**
-- `new_password`: New admin password
+- `new_password`: New admin password. It can't be blank or only spaces
 
 **Set by build flag:** `ADMIN_PASSWORD`
 
@@ -561,7 +562,7 @@ Refer to the node's manual for the correct settings to use.
 
 **Who can use it:**
 - **The USB serial console.** Returns `> <signature>`: 128 hex digits, lower case.
-- **A logged-in admin over the mesh.** Returns `> <signature> <admin key>`, where the last part is the first 8 bytes of that admin's public key as 16 hex digits. While the admin password is still the default, it answers `Error: the admin password is still the default. Change it first: password <new password>`.
+- **A logged-in admin over the mesh.** Returns `> <signature> <admin key>`, where the last part is the first 8 bytes of that admin's public key as 16 hex digits. While the admin password is still the default, or empty, it answers `Error: the admin password is still the default or empty. Change it first: password <new password>`.
 
 Anyone else, including a guest, a read-only or a read-write login, the Ethernet console, fleet jobs and scripts, can't use it.
 
