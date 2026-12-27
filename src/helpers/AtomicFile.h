@@ -81,6 +81,7 @@ public:
   int available() override { return 0; }
   int read() override { return -1; }
   int peek() override { return -1; }
+  void flush() {}   // pure in the nRF52's Stream
   bool same() {
     if (!_same) return false;
     for (int c; (c = next()) >= 0;) {
