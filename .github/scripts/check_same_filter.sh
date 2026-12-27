@@ -9,11 +9,8 @@ BRANCH=origin/repeater-filter-noc-schema-02
 DIR=examples/simple_repeater
 
 # Shared code that other BBN features change too. Everything else that schema-02
-# has in $DIR must be the same here.
+# has in $DIR, main.cpp included, must be the same here.
 SHARED="$DIR/MyMesh.cpp $DIR/MyMesh.h $DIR/RepeaterFeatureList.cpp $DIR/PersistUtil.h $DIR/ForkConfig.cpp"
-# main.cpp must be jhubert_core's, which schema-02 gets it from: core is ahead,
-# with the start-up code that moves a stock board's settings.
-CORE=origin/jhubert_core
 # The only added files that may use the filter.
 ADDED="$DIR/DeadPairFeature.cpp $DIR/DeadPairFilter.cpp $DIR/DeadPairFilter.h"
 # Tests of the filter, which must be the same too.
@@ -27,11 +24,6 @@ fail() { echo "::error::$1"; bad=1; }
 count=0
 for f in $(git ls-tree -r --name-only "$base" -- $DIR $TESTS); do
   case " $SHARED " in *" $f "*) continue;; esac
-  if [ "$f" = "$DIR/main.cpp" ]; then
-    core=$(git merge-base "$CORE" HEAD)
-    [ "$(git hash-object "$f")" = "$(git rev-parse "$core:$f")" ] || fail "$f differs from jhubert_core"
-    continue
-  fi
   count=$((count + 1))
   [ -f "$f" ] || { fail "$f is in schema-02 and missing here"; continue; }
   [ "$(git hash-object "$f")" = "$(git rev-parse "$base:$f")" ] || fail "$f differs from schema-02"

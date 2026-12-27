@@ -13,15 +13,6 @@ f=$(git ls-files -- src examples variants lib test arch boards | grep -iE '(rese
 # reset-reason switch (ESP_RST_TASK_WDT) are not a start.
 START='ResetGuard|resetGuard|NrfWatchdog|NRF_WDT|nrf_wdt_|nrfx_wdt_|esp_task_wdt_(init|add|reconfigure)|esp_int_wdt_init|rtc_wdt_|wdt_hal_|enableLoopWDT|enableCore[01]WDT|watchdog_enable|rp2040\.wdt_begin|wdt_begin|IWatchdog|HAL_IWDG|HAL_WWDG|TIMERG[01]\.wdt|0x40010000'
 f=$(git grep -nIE "$START" -- src examples variants lib arch boards platformio.ini '*.py' '*.ini' || true)
-# One exception, by its exact place: the code that moves a stock board's settings
-# formats the settings area once, and does what the ESP32 framework's own
-# SPIFFS.format() does. It pauses the framework's check of the idle task, which is
-# on in every ESP32 build, stock's too, and puts it back as it was.
-M=examples/simple_repeater/StockSettingsEsp32.cpp
-if [ -f $M ] && [ "$(grep -c 'enableCore0WDT();' $M)" = 1 ] &&
-   grep -A2 'disableCore0WDT();' $M | tr -s ' \n' ' ' | grep -qF 'disableCore0WDT(); const bool ok = esp_vfs_spiffs_register(&conf) == ESP_OK; enableCore0WDT();'; then
-  f=$(grep -vE "^$M:[0-9]+: +enableCore0WDT\(\);\$" <<< "$f" || true)
-fi
 [ -z "$f" ] || fail "code that starts a watchdog:
 $f"
 

@@ -8,10 +8,6 @@
   #include <helpers/nrf52/EthernetCLI.h>
 #endif
 
-#ifdef KEEP_STOCK_SETTINGS
-  fs::FS* startSettings();   // see docs/keep_stock_settings.md
-#endif
-
 StdRNG fast_rng;
 SimpleMeshTables tables;
 
@@ -72,13 +68,9 @@ void setup() {
   fs = &InternalFS;
   IdentityStore store(InternalFS, "");
 #elif defined(ESP32)
-  #ifdef KEEP_STOCK_SETTINGS
-  fs = startSettings();
-  #else
   SPIFFS.begin(true);
   fs = &SPIFFS;
-  #endif
-  IdentityStore store(*fs, "/identity");
+  IdentityStore store(SPIFFS, "/identity");
 #elif defined(RP2040_PLATFORM)
   LittleFS.begin();
   fs = &LittleFS;

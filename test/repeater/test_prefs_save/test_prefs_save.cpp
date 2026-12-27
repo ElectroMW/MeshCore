@@ -417,7 +417,7 @@ TEST(PrefsSave, TheRecoveryCopyIsComparedWithTheSettingsItCameFrom) {
 }
 
 // A board that ran this firmware, then stock, which doesn't know /prefs.tmp, then
-// this again (docs/keep_stock_settings.md): the copy is whole, and years old.
+// this again: the copy is whole, and years old.
 TEST(PrefsSave, AnOldSecondCopyNeverReplacesNewerSettings) {
   Chip chip = make(0);
   fs::FS fs(chip, SZ);
