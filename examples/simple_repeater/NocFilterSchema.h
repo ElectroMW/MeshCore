@@ -10,6 +10,7 @@ struct NocRuleMatch {
   // One rule never has two of these, so they share the space:
   uint8_t data[64] = {};               // 07: the channel's name (hasName), up to 31 bytes and a zero
                                        // 09: the advert's public key (hasOrigin)
+                                       // 19: the starts of encrypted blocks, raw (blockWidth)
   uint16_t originThrottleSeconds = 0;  // 0A
   uint16_t slowSeconds = 0;            // 04, when the allowance below is used in place of FilterRule::throttle
   uint8_t allowance = 0;               // 1B: messages let through before slowing starts
@@ -22,6 +23,8 @@ struct NocRuleMatch {
   uint8_t shadowFresh = 0;             // 15
   uint8_t renewUnits = 0;              // 18
   uint8_t maxUnits = 0;
+  uint8_t blockWidth = 0;              // 19: bytes of each
+  uint8_t blockBytes = 0;              //     and of all of them
   uint8_t route = 0;                   // 1C: 1 flooded, 2 routed, 3 both. The same bits as FILTER_ROUTE_*
   uint8_t countOnly = 0;               // 1D
   uint8_t order = 0x80;                // 0D. From here on a change doesn't start the rule afresh
@@ -34,7 +37,7 @@ struct NocRuleMatch {
     return memcmp(this, &other, offsetof(NocRuleMatch, order)) == 0;
   }
 };
-static_assert(offsetof(NocRuleMatch, order) == 64 + 2 * 2 + 12, "NocRuleMatch::sameAs() compares padding");
+static_assert(offsetof(NocRuleMatch, order) == 64 + 2 * 2 + 14, "NocRuleMatch::sameAs() compares padding");
 
 class NocFilterSchema final : public NocFeedRules, public FilterRuleOverlay {
 public:

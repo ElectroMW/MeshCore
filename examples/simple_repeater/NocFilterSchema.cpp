@@ -22,6 +22,7 @@ constexpr uint8_t ShadowFresh = 0x15;
 constexpr uint8_t LiteralText = 0x16;
 constexpr uint8_t ExactNames = 0x17;
 constexpr uint8_t RenewOnDrop = 0x18;
+constexpr uint8_t RepeatedBlock = 0x19;
 constexpr uint8_t Allowance = 0x1B;
 constexpr uint8_t Route = 0x1C;
 constexpr uint8_t CountOnly = 0x1D;
@@ -285,6 +286,12 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
         match.renewUnits = fields[0];
         match.maxUnits = fields[1];
         break;
+      case RepeatedBlock:
+        if (length < 5 || length > 61 || fields[0] < 4 || fields[0] > 8 || (length - 1) % fields[0]) return Decode::Skip;
+        match.blockWidth = fields[0];
+        match.blockBytes = length - 1;
+        memcpy(match.data, fields + 1, length - 1);
+        break;
       case Allowance:
         if (length != 3 || fields[0] > 1 || fields[1] > 1 || !fields[2] || fields[2] > 15) return Decode::Skip;
         match.onlyNewNames = fields[0];
@@ -311,6 +318,9 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
   const auto any = [tags](uint32_t fields) { return (tags & fields) != 0; };
   const bool stops = rule.action == FILTER_ACT_DROP;
   if (has(CountOnly) && (!stops || has(ShadowFresh) || has(RenewOnDrop))) return Decode::Skip;
+  // What rules on encrypted messages can't be combined with: anything that needs them read.
+  constexpr uint32_t NeedsReading = these(1, 2, 3, 7, 9, 10, 0x12, 0x13, ShadowFresh, LiteralText, ExactNames);
+  if (has(RepeatedBlock) && (!stops || !has(6) || match.onlyNewNames || any(NeedsReading))) return Decode::Skip;
   if (has(Allowance)) {
     if (!stops || !has(4) || any(these(10, ShadowFresh, RenewOnDrop))) return Decode::Skip;
     if (match.onlyNewNames && (packetRule || any(these(2, 6, 0x12, LiteralText, ExactNames)))) return Decode::Skip;
@@ -351,7 +361,7 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
     // Routed text and traces only, slowed or counted but never blocked. A routed packet's path
     // is the road ahead, so nothing here may look at who relayed it.
     if (routed && ((types & ~(FILTER_TYPE_TXT_MSG | FILTER_TYPE_TRACE)) || !(has(4) || has(CountOnly)) ||
-                   any(these(5, 6, 9, 10, EntryRelay, 0x0E, 0x10, 0x11, RenewOnDrop)) || !stops ||
+                   any(these(5, 6, 9, 10, EntryRelay, 0x0E, 0x10, 0x11, RenewOnDrop, RepeatedBlock)) || !stops ||
                    match.perRepeater || (has(0x13) && types != FILTER_TYPE_TXT_MSG))) return Decode::Skip;
     if (hash && (types & ~(FILTER_TYPE_GRP_TXT | FILTER_TYPE_GRP_DATA))) return Decode::Skip;
   } else {
@@ -362,6 +372,25 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
         !has(0x12) && !match.shadowFresh && !match.countOnly) return Decode::Skip;
   }
   return Decode::Apply;
+}
+
+// A group message is a channel tag (1 byte), a check (2) and encrypted blocks of 16. Returns
+// where the blocks start, or 0 if they aren't whole or there are none: no key can read that.
+size_t encryptedBlocks(const mesh::Packet& packet) {
+  constexpr size_t First = 1 + CIPHER_MAC_SIZE;
+  return packet.payload_len > First && (packet.payload_len - First) % CIPHER_BLOCK_SIZE == 0 ? First : 0;
+}
+
+// The first block holds the time, so what a sender repeats shows in the ones after it.
+bool holdsBlock(const NocRuleMatch& match, const mesh::Packet& packet) {
+  const size_t first = encryptedBlocks(packet);
+  if (!first) return false;
+  for (size_t at = first + CIPHER_BLOCK_SIZE; at < packet.payload_len; at += CIPHER_BLOCK_SIZE) {
+    for (size_t i = 0; i < match.blockBytes; i += match.blockWidth) {
+      if (memcmp(packet.payload + at, match.data + i, match.blockWidth) == 0) return true;
+    }
+  }
+  return false;
 }
 
 struct Update {
@@ -672,6 +701,7 @@ bool NocFilterSchema::skips(int index, PacketHashCache& hash, uint64_t now) {
   const NocRuleMatch& match = slot.match;
   if (_partIsCurrent) return true;   // the feed itself always gets through
   const mesh::Packet& packet = hash.packet();
+  if (match.blockWidth && !holdsBlock(match, packet)) return true;
   const bool routed = match.route & FILTER_ROUTE_DIRECT;
   if (routed && passedBefore(number, hash, now)) return true;
   if (match.allowance) {
