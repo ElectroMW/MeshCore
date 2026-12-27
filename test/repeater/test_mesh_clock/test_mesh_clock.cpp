@@ -1204,6 +1204,80 @@ TEST(ClockV1File, ChangedSettingKeepsTheRestOfTheGroup) {
   EXPECT_EQ(again.getTrustedCount(), 1);
 }
 
+// ------------------------------- rows M1-M8 of table 2b and the 2b-R replies
+// Turned straight from the inventory (schema-01 at f13841ed): a fresh node,
+// and where each setting sits in the settings file.
+
+TEST_F(ClockTest, InventoryFreshNodeRowsM1ToM8) {
+  EXPECT_FALSE(clock.isEnabled());                                  // M1 off
+  EXPECT_EQ(clock.getMode(), MeshClockSync::MODE_MESH);             // M2 mesh
+  EXPECT_EQ(clock.getTimeoutHours(), 72);                           // M3
+  EXPECT_EQ(clock.getSlots(), 33);                                  // M4
+  EXPECT_EQ(clock.getMinAgree(), 22);                               // M5
+  EXPECT_EQ(clock.getToleranceSecs(), 60);                          // M6
+  EXPECT_EQ(clock.getMinDiffSecs(), 60);                            // M7
+  EXPECT_EQ(clock.getTrustedCount(), 0);                            // M8
+  char reply[CLI_REPLY_MAX];
+  meshClockCLI(clock, NOW_TEXT, "", reply);
+  EXPECT_STREQ(reply, "off mode=mesh src=none slots=22/33 tol=60/60 timeout=72h now=2026-11-01T14:05:00Z");
+  meshClockCLI(clock, NOW_TEXT, "stats", reply);
+  EXPECT_STREQ(reply, "none");
+  meshClockCLI(clock, NOW_TEXT, "trusted list", reply);
+  EXPECT_STREQ(reply, "no trusted keys");
+}
+
+TEST_F(ClockTest, InventoryRangesOfRowsM3ToM8) {
+  char reply[CLI_REPLY_MAX];
+  EXPECT_TRUE(clock.setTimeoutHours(1));    EXPECT_TRUE(clock.setTimeoutHours(168));
+  EXPECT_FALSE(clock.setTimeoutHours(0));   EXPECT_FALSE(clock.setTimeoutHours(169));
+  EXPECT_TRUE(clock.setSlots(3, 2));        EXPECT_TRUE(clock.setSlots(33, 33));
+  EXPECT_FALSE(clock.setSlots(2, 2));       EXPECT_FALSE(clock.setSlots(34, 22));
+  EXPECT_FALSE(clock.setSlots(10, 1));      EXPECT_FALSE(clock.setSlots(10, 11));
+  EXPECT_TRUE(clock.setTolerance(1, 0));    EXPECT_TRUE(clock.setTolerance(65535, 65535));
+  EXPECT_FALSE(clock.setTolerance(0, 60));
+  for (int i = 0; i < 3; i++) addTrusted(clock, i + 1);
+  EXPECT_EQ(clock.getTrustedCount(), 3);
+  uint8_t key[PUB_KEY_SIZE];
+  makeKey(key, 9);
+  EXPECT_FALSE(clock.addTrustedKey(key));   // a fourth key is refused
+  makeKey(key, 1);
+  EXPECT_FALSE(clock.addTrustedKey(key));   // so is a duplicate
+  meshClockCLI(clock, NOW_TEXT, "trusted add zz", reply);
+  EXPECT_STREQ(reply, "Err - value");
+}
+
+TEST_F(ClockTest, InventoryFieldIdsAndSizesInTheSettingsFile) {
+  clock.setEnabled(true);
+  ASSERT_TRUE(clock.setSlots(15, 10));
+  ASSERT_TRUE(clock.setTolerance(300, 200));
+  ASSERT_TRUE(clock.setMode(MeshClockSync::MODE_AUTO));
+  ASSERT_TRUE(clock.setTimeoutHours(36));
+  addTrusted(clock, 1);
+  File wf = fs.open("/clockfork", "w", true);
+  ASSERT_TRUE(wf);
+  ForkFileWriter out(wf);
+  ASSERT_TRUE(clock.forkWrite(out));
+  wf.close();
+  const std::vector<uint8_t>& b = fs.files["/clockfork"];
+  std::vector<uint8_t> want;
+  auto field = [&](uint16_t id, std::vector<uint8_t> v) {
+    want.push_back(id & 0xFF); want.push_back(id >> 8);
+    want.push_back(v.size() & 0xFF); want.push_back(v.size() >> 8);
+    want.insert(want.end(), v.begin(), v.end());
+  };
+  field(1, { 1 });                    // M1 enabled, bool
+  field(2, { 15 });                   // M4 slots, u8
+  field(3, { 10 });                   // M5 quorum, u8
+  field(4, { 0x2C, 0x01 });           // M6 tolerance, u16le
+  field(5, { 200, 0 });               // M7 deadband, u16le
+  field(6, { 2 });                    // M2 mode: 0 mesh, 1 trusted, 2 auto
+  field(7, { 36, 0 });                // M3 timeout hours, u16le
+  uint8_t key[PUB_KEY_SIZE];
+  makeKey(key, 1);
+  field(8, std::vector<uint8_t>(key, key + PUB_KEY_SIZE));   // M8 one field per key
+  EXPECT_EQ(b, want);
+}
+
 int main(int argc, char **argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
