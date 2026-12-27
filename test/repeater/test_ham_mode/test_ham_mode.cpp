@@ -177,6 +177,21 @@ TEST_F(HamTest, PublicAndListedTagsAreSavedKeys) {
   EXPECT_EQ(ham.savedKeys(tag, dest, 1, 1), 0);   // full
 }
 
+// Public is ham mode's key only once the owner has turned it on or set it up.
+TEST_F(HamTest, PublicIsASavedKeyOnlyOnceHamModeIsSetUp) {
+  uint8_t publicKey[16], publicTag;
+  mesh::Utils::fromHex(publicKey, 16, MESHCORE_PUBLIC_PSK_HEX);
+  mesh::Utils::sha256(&publicTag, 1, publicKey, 16);
+  mesh::GroupChannel dest[4];
+  EXPECT_EQ(ham.savedKeys(publicTag, dest, 4, 0), 0);   // never set up
+  ham.setEnabled(true);
+  EXPECT_EQ(ham.savedKeys(publicTag, dest, 4, 0), 1);
+  ham.setEnabled(false);
+  EXPECT_EQ(ham.savedKeys(publicTag, dest, 4, 0), 0);
+  ham.setCallsign("N0CALL");
+  EXPECT_EQ(ham.savedKeys(publicTag, dest, 4, 0), 1);   // set up, turned off
+}
+
 TEST_F(HamTest, GroupOnUnlistedTagIsPrivate) {
   ham.addTag("#test");
   mesh::Packet pkt;

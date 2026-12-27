@@ -259,7 +259,10 @@ int HamMode::savedKeys(uint8_t tag, mesh::GroupChannel dest[], int max_matches, 
     memcpy(secret, key.secret, sizeof(key.secret));
     added += appendKeyedChannel(&tag, secret, key.hash, dest, max_matches, filled + added);
   };
-  offer(public_key);
+  // Public is the owner's key for ham mode only once ham mode is on or set up.
+  bool setUp = cfg.enabled || cfg.callsign[0];
+  for (const KnownKey& key : tag_keys) setUp = setUp || key.used;
+  if (setUp) offer(public_key);
   for (const KnownKey& key : tag_keys) offer(key);
   return added;
 }
