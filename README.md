@@ -104,6 +104,20 @@ These boards use the STM32WL chip, which has 256 KB of program space. The repeat
 - **ST NUCLEO-WL55JC dev board** (`nucleo_wl55jc_repeater`): no repeater firmware (about 56 KB too big). Still in the release as companion radio and room server firmware.
 - **Tiny Relay** (`Tiny_Relay_repeater`): no repeater firmware (about 59 KB too big). Still in the release as companion radio firmware.
 
+### Companions that are too big for the board
+
+The Bluetooth companion firmware is bigger than the 1.25 MB slot these boards have for it. Standard MeshCore's own version is too big as well, and isn't in its releases either.
+
+- **B&Q Station G2** (`Station_G2_companion_radio_ble`): no Bluetooth companion radio firmware (about 17 KB too big). Still in the release as repeater, USB companion radio and room server firmware.
+- **B&Q Station G3** (`Station_G3_ESP32_companion_radio_ble`): no Bluetooth companion radio firmware (about 19 KB too big). Still in the release as repeater, USB companion radio and room server firmware.
+
+### Companions that don't compile
+
+The companion firmware clashes with the library that runs this board's solar charger, so it doesn't compile. Standard MeshCore has the same fault, and has no companion for this board in its releases either.
+
+- **Heltec MeshSolar** (`Heltec_mesh_solar_companion_radio_ble`): no Bluetooth companion radio firmware. Still in the release as repeater and room server firmware.
+- **Heltec MeshSolar** (`Heltec_mesh_solar_companion_radio_usb`): no USB companion radio firmware. Still in the release as repeater and room server firmware.
+
 This build only makes repeater, room server and companion radio (USB and Bluetooth) firmware. Other kinds of firmware that standard MeshCore offers for some boards, such as KISS modem, sensor, terminal chat and Wi-Fi, Ethernet or serial companions, aren't built here.
 
 <!-- unsupported-boards:end -->
