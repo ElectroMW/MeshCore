@@ -1,6 +1,9 @@
 #include "IdentityStore.h"
 
 bool IdentityStore::load(const char *name, mesh::LocalIdentity& id) {
+#if defined(ESP32)
+  if (isMain(name)) return loadMain(id);
+#endif
   bool loaded = false;
   char filename[40];
   sprintf(filename, "%s/%s.id", _dir, name);
@@ -43,6 +46,9 @@ bool IdentityStore::load(const char *name, mesh::LocalIdentity& id, char display
 }
 
 bool IdentityStore::save(const char *name, const mesh::LocalIdentity& id) {
+#if defined(ESP32)
+  if (isMain(name)) return saveMain(id);
+#endif
   char filename[40];
   sprintf(filename, "%s/%s.id", _dir, name);
 

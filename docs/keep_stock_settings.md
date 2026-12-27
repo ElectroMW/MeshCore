@@ -176,6 +176,9 @@ Copying needs no new layout and is the same code as for 4 MB boards.
   identity found beside settings of ours.
 - Packet logs, and files that only an older version of a feature used, aren't
   copied.
+- The second copy of the identity, `/identity/_main.bak` (see
+  `src/helpers/MainIdentityEsp32.cpp`), isn't copied either. The first normal
+  start makes a new one from the identity that was moved.
 
 ## How an identity can still be lost
 
@@ -190,7 +193,9 @@ Copying needs no new layout and is the same code as for 4 MB boards.
   says not to.
 - **Flash that goes bad after it was read back,** or that loses what was written.
 - **Our area is damaged later,** after the move. This code doesn't protect
-  against that: the old data is gone by then on a 4 MB board.
+  against that: the old data is gone by then on a 4 MB board. If only the
+  identity's file is damaged, as by a power cut during a save, every ESP32 build
+  has a second copy of it. See `src/helpers/MainIdentityEsp32.cpp`.
 - **Going back to stock halfway, twice, with a new key each time.** There's room
   for two copies, so the oldest key goes.
 - **An identity that's already damaged** when the board comes from stock. Nothing

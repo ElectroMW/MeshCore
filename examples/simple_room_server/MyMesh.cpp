@@ -797,6 +797,7 @@ bool MyMesh::formatFileSystem() {
 #elif defined(RP2040_PLATFORM)
   return LittleFS.format();
 #elif defined(ESP32)
+  IdentityStore::eraseStash();
   return SPIFFS.format();
 #else
 #error "need to implement file system erase"
