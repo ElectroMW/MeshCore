@@ -53,13 +53,25 @@ static bool isValidName(const char *n) {
 
 void CommonCLI::loadPrefs(FILESYSTEM* fs) {
 #ifdef PREFS_ATOMIC_SAVE
-  atomicJsonRecover(fs, PREFS_FILE, PREFS_TMP_FILE, PrefsOpenRead{fs});   // a save cut short
-#endif
-  if (fs->exists("/prefs.json")) {
-#if defined(RP2040_PLATFORM)
-    File file = fs->open("/prefs.json", "r");
+#if defined(ESP32)
+  atomicJsonRecoverCopy(fs, PREFS_FILE, PREFS_TMP_FILE, PrefsOpenRead{fs}, PrefsOpenWrite{fs});   // a save cut short
+  // if the copy over a damaged prefs.json failed, the temporary is the only whole one
+  const char* src = PREFS_FILE;
+  if (!atomicJsonFileComplete(fs, PREFS_FILE, PrefsOpenRead{fs}) && atomicJsonFileComplete(fs, PREFS_TMP_FILE, PrefsOpenRead{fs})) {
+    src = PREFS_TMP_FILE;
+  }
 #else
-    File file = fs->open("/prefs.json");
+  atomicJsonRecover(fs, PREFS_FILE, PREFS_TMP_FILE, PrefsOpenRead{fs});   // a save cut short
+  const char* src = PREFS_FILE;
+#endif
+#else
+  const char* src = "/prefs.json";
+#endif
+  if (fs->exists(src)) {
+#if defined(RP2040_PLATFORM)
+    File file = fs->open(src, "r");
+#else
+    File file = fs->open(src);
 #endif
     if (file) {
       _prefs->loadSerial(file);   // new Serial prefs
@@ -175,7 +187,9 @@ bool CommonCLI::savePrefs(FILESYSTEM* fs) {
 
 bool CommonCLI::writePrefs(FILESYSTEM* fs) {
 #ifdef PREFS_ATOMIC_SAVE
-  auto write = [this](File& file) { return _prefs->saveSerial(file); };
+  auto write = [this](Stream& out) { return _prefs->saveSerial(out); };
+  // nothing changed since the last save: nothing is written
+  if (atomicJsonSame(fs, PREFS_FILE, PrefsOpenRead{fs}, write)) return true;
 #if defined(NRF52_PLATFORM)
   // LittleFS keeps the old blocks until the file is closed, so the file can be
   // written over itself. That's one write to the flash page holding the root
@@ -183,7 +197,12 @@ bool CommonCLI::writePrefs(FILESYSTEM* fs) {
   // and going through the temporary file takes several.
   if (atomicJsonRewrite(fs, PREFS_FILE, PrefsOpenRead{fs}, PrefsOpenWrite{fs}, write)) return true;
 #endif
+#if defined(ESP32)
+  // SPIFFS can't rename safely (see AtomicFile.h)
+  return atomicJsonSaveCopy(fs, PREFS_FILE, PREFS_TMP_FILE, PrefsOpenRead{fs}, PrefsOpenWrite{fs}, write);
+#else
   return atomicJsonSave(fs, PREFS_FILE, PREFS_TMP_FILE, PrefsOpenRead{fs}, PrefsOpenWrite{fs}, write);
+#endif
 #else
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   fs->remove("/prefs.json");
@@ -228,7 +247,7 @@ uint8_t CommonCLI::buildAdvertData(uint8_t node_type, uint8_t* app_data) {
 void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* reply) {
   _save_failed = false;
   runCommand(sender_timestamp, command, reply);
-  if (_save_failed) strcpy(reply, "Err - NOT SAVED: storage is full or failing. A restart brings the old settings back");
+  if (_save_failed) strcpy(reply, "Err - NOT SAVED: storage is full or failing. A restart may bring the old settings back");
 }
 
 void CommonCLI::runCommand(uint32_t sender_timestamp, char* command, char* reply) {

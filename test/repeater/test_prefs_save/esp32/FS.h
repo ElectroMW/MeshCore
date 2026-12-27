@@ -1,7 +1,7 @@
 // The ESP32's SPIFFS file system for a PC: the real SPIFFS library on a simulated
 // flash chip that can lose power at any write or erase, fail them, or run full.
 // Opening to write empties the file at once (SPIFFS_TRUNC, as the Arduino SPIFFS
-// class does); writes go to SPIFFS as they come.
+// class does); writes are buffered as stdio does.
 #pragma once
 #include "FileBase.h"
 #ifdef __cplusplus
@@ -14,7 +14,13 @@ class File : public FileBase {
   struct Handle {
     spiffs* f = nullptr;
     spiffs_file h = -1;
-    ~Handle() { if (h >= 0) SPIFFS_close(f, h); }
+    std::string out;   // stdio's buffer: what is written goes to SPIFFS in 4 KB pieces, and at close
+    bool flush() {
+      const bool ok = out.empty() || SPIFFS_write(f, h, (void*)out.data(), out.size()) == (s32_t)out.size();
+      out.clear();
+      return ok;
+    }
+    ~Handle() { if (h >= 0) { flush(); SPIFFS_close(f, h); } }
   };
   std::shared_ptr<Handle> _h;
 public:
@@ -25,8 +31,9 @@ public:
   size_t write(uint8_t c) override { return write(&c, 1); }
   size_t write(const uint8_t* b, size_t n) override {
     if (!*this || n == 0) return 0;
-    const s32_t r = SPIFFS_write(_h->f, _h->h, (void*)b, n);
-    return r < 0 ? 0 : (size_t)r;
+    _h->out.append((const char*)b, n);
+    if (_h->out.size() >= 4096 && !_h->flush()) return 0;
+    return n;
   }
   int read() override { uint8_t c; return read(&c, 1) == 1 ? c : -1; }
   size_t read(uint8_t* b, size_t n) {
@@ -43,7 +50,7 @@ public:
   }
   int peek() override { return -1; }
   size_t size() const { spiffs_stat st; return *this && SPIFFS_fstat(_h->f, _h->h, &st) == SPIFFS_OK ? st.size : 0; }
-  void close() { if (_h && _h->h >= 0) { SPIFFS_close(_h->f, _h->h); _h->h = -1; } }
+  void close() { if (_h && _h->h >= 0) { _h->flush(); SPIFFS_close(_h->f, _h->h); _h->h = -1; } }
 };
 
 class FS {

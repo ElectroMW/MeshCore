@@ -6,8 +6,9 @@
 // or a full filesystem in between leaves an empty or half-written file: the
 // node boots with default prefs and the admin password is gone. Here the new
 // content goes to a temporary file first, is read back and checked, and only
-// then replaces the old file. No permanent second copy is kept: the temporary
-// file exists only for the duration of a save.
+// then replaces the old file. On the nRF52 no permanent second copy is kept: the
+// temporary file exists only for the duration of a save. "Verify" compares the
+// file, byte for byte, with what the save writes.
 //
 //   save:    write <tmp>, verify <tmp>, remove <path>, rename <tmp> -> <path>
 //   recover: (at boot, before loading) if <path> is missing or incomplete and
@@ -17,12 +18,77 @@
 // that recover promotes. A filesystem too full for the temporary fails the
 // save and keeps the old file.
 //
+// ESP32 does not rename, and does not delete <tmp>. SPIFFS renames a file by
+// writing a new index page for the new name and then deleting the old one, so a
+// power cut between the two leaves <path> and <tmp> as two names for the same
+// data, and a start-up that then deletes <tmp> deletes the data of <path> with
+// it. Deleting a file is a cut-prone step as well: SPIFFS can leave a stale
+// index page behind, which a later start-up may read in place of the new one, so
+// that a file that was whole before the cut is found empty after it. There <tmp>
+// is a permanent second copy, written first and never while it is the only one:
+//
+//   save:    write <tmp>, verify it, write <path> from it, verify it
+//   recover: (at boot, before loading) if <path> is damaged and <tmp> is whole,
+//            copy <tmp> over <path>. <tmp> is not touched. If the copy fails,
+//            loading reads <tmp>.
+//
+// A cut during the write of <tmp> leaves <path> whole. A cut during the write of
+// <path> leaves <tmp> whole, which recovery copies, and another cut while it does
+// that leaves <tmp> still whole. Only two cuts in two different saves can
+// damage both.
+//
 // Templates over the filesystem and its open calls, so the same code runs on
 // each platform's FS class and in the native tests. `openRead(path)` and
 // `openWrite(path)` return a File (bool-testable, read(buf, len), close()).
+// `writeFn(stream)` writes the content to any Stream and returns true on success.
 
+#include <Arduino.h>   // Stream
 #include <stddef.h>
 #include <stdint.h>
+
+#ifndef ATOMIC_STREAM_BASE
+#define ATOMIC_STREAM_BASE Stream
+#endif
+
+// Takes the bytes of a save and compares them with a file, one by one, so that
+// the check needs no copy in memory. same() is true when every byte equalled the
+// file's and nothing but spaces follows (the in-place save pads with them).
+template <typename F>
+class AtomicCompare : public ATOMIC_STREAM_BASE {
+  F& _f;
+  uint8_t _buf[32];
+  int _have = 0, _pos = 0;
+  bool _same = true;
+  int next() {
+    if (_pos >= _have) {
+      _have = (int)_f.read(_buf, sizeof(_buf));
+      _pos = 0;
+      if (_have <= 0) { _have = 0; return -1; }
+    }
+    return _buf[_pos++];
+  }
+public:
+  using ATOMIC_STREAM_BASE::write;
+  explicit AtomicCompare(F& f) : _f(f) {}
+  size_t write(uint8_t c) override {
+    if (_same && next() != (int)c) _same = false;
+    return 1;
+  }
+  size_t write(const uint8_t* b, size_t n) {
+    for (size_t i = 0; i < n; i++) write(b[i]);
+    return n;
+  }
+  int available() override { return 0; }
+  int read() override { return -1; }
+  int peek() override { return -1; }
+  bool same() {
+    if (!_same) return false;
+    for (int c; (c = next()) >= 0;) {
+      if (c != ' ' && c != '\t' && c != '\r' && c != '\n') return false;
+    }
+    return true;
+  }
+};
 
 // True when the stream holds one complete JSON object: it opens with '{', the
 // braces outside strings balance, and nothing but whitespace follows the final
@@ -70,6 +136,18 @@ bool atomicJsonFileComplete(FS* fs, const char* path, OpenRead openRead) {
   return ok;
 }
 
+// True when <path> holds exactly what writeFn writes. Reads only.
+template <typename FS, typename OpenRead, typename WriteFn>
+bool atomicJsonSame(FS* fs, const char* path, OpenRead openRead, WriteFn writeFn) {
+  if (!fs->exists(path)) return false;
+  auto f = openRead(path);
+  if (!f) return false;
+  AtomicCompare<decltype(f)> cmp(f);
+  const bool ok = writeFn(cmp) && cmp.same();
+  f.close();
+  return ok;
+}
+
 // Finish or drop an interrupted save. Call at boot, before loading <path>.
 template <typename FS, typename OpenRead>
 void atomicJsonRecover(FS* fs, const char* path, const char* tmp, OpenRead openRead) {
@@ -96,7 +174,7 @@ bool atomicJsonSave(FS* fs, const char* path, const char* tmp, OpenRead openRead
   bool ok = writeFn(f);
   f.close();
   // read back: a full filesystem can accept the writes and lose them at close
-  if (!ok || !atomicJsonFileComplete(fs, tmp, openRead)) {
+  if (!ok || !atomicJsonSame(fs, tmp, openRead, writeFn)) {
     fs->remove(tmp);
     return false;   // the old file is untouched
   }
@@ -106,6 +184,54 @@ bool atomicJsonSave(FS* fs, const char* path, const char* tmp, OpenRead openRead
   }
   // a reset here leaves only <tmp>: atomicJsonRecover() promotes it at boot
   return fs->rename(tmp, path);
+}
+
+// Put the content of <from> in <to>, over what <to> holds.
+template <typename FS, typename OpenRead, typename OpenWrite>
+bool atomicJsonCopy(FS* fs, const char* from, const char* to, OpenRead openRead, OpenWrite openWrite) {
+  auto in = openRead(from);
+  if (!in) return false;
+  auto out = openWrite(to);
+  bool ok = (bool)out;
+  uint8_t buf[64];
+  while (ok) {
+    const int n = (int)in.read(buf, sizeof(buf));
+    if (n <= 0) break;
+    ok = out.write(buf, n) == (size_t)n;
+  }
+  in.close();
+  if (out) out.close();
+  return ok;
+}
+
+// ESP32: put right a save that a power cut stopped. Call at boot, before loading
+// <path>. <tmp> stays: it is the second copy, and is only ever written while
+// <path> is whole.
+template <typename FS, typename OpenRead, typename OpenWrite>
+bool atomicJsonRecoverCopy(FS* fs, const char* path, const char* tmp, OpenRead openRead, OpenWrite openWrite) {
+  if (atomicJsonFileComplete(fs, path, openRead)) return true;
+  if (!atomicJsonFileComplete(fs, tmp, openRead)) return false;   // nothing to put right with
+  // <path> is damaged and <tmp> is whole: <tmp> is not touched, so a cut here, or
+  // another one while this runs again at the next start, loses nothing
+  return atomicJsonCopy(fs, tmp, path, openRead, openWrite) && atomicJsonFileComplete(fs, path, openRead);
+}
+
+// ESP32: the save described at the top. The old content stands until <tmp> is
+// whole and checked, and <tmp> stands while <path> is written.
+template <typename FS, typename OpenRead, typename OpenWrite, typename WriteFn>
+bool atomicJsonSaveCopy(FS* fs, const char* path, const char* tmp, OpenRead openRead,
+                        OpenWrite openWrite, WriteFn writeFn) {
+  // <tmp> holds the only whole copy until this has put it in place
+  if (!atomicJsonRecoverCopy(fs, path, tmp, openRead, openWrite) && atomicJsonFileComplete(fs, tmp, openRead)) return false;
+  auto f = openWrite(tmp);
+  if (!f) return false;
+  bool ok = writeFn(f);
+  f.close();
+  // read back: a full filesystem can accept the writes and lose them at close
+  if (!ok || !atomicJsonSame(fs, tmp, openRead, writeFn)) return false;   // <path> is untouched
+  // a cut from here on leaves a whole <tmp>, which recovery copies over <path>
+  if (!atomicJsonCopy(fs, tmp, path, openRead, openWrite)) return false;
+  return atomicJsonSame(fs, path, openRead, writeFn);
 }
 
 // In-place save for a copy-on-write filesystem (LittleFS on nRF52). The file is
@@ -124,5 +250,5 @@ bool atomicJsonRewrite(FS* fs, const char* path, OpenRead openRead, OpenWrite op
   bool ok = f.seek(0) && writeFn(f);
   while (ok && f.position() < f.size()) ok = f.write((uint8_t)' ') == 1;
   f.close();
-  return ok && atomicJsonFileComplete(fs, path, openRead);
+  return ok && atomicJsonSame(fs, path, openRead, writeFn);
 }
