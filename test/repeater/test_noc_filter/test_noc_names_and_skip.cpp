@@ -419,6 +419,7 @@ TEST(NocNames, NewNamesAreCountedOnlyOnChannelsTheOwnerStores) {
       r.filter.setSpamMode(1);
       EXPECT_TRUE(r.relays("Public", "Zed", "hello"));   // starts the scorer
       g_mock_millis += (SPAM_WARMUP_S + 1) * 1000;
+      EXPECT_TRUE(r.relays("Public", "Zed", "hello"));   // schema 01's scorer ends its warm-up on a message
       ASSERT_EQ(r.feed(rule), "applied");
       for (int i = 0; i < 5; i++) EXPECT_TRUE(r.relays("#far", "Regular", "hello"));
       EXPECT_TRUE(r.counts("shadow=0")) << r.rule();
