@@ -101,13 +101,15 @@ Copying needs no new layout and is the same code as for 4 MB boards.
 
 - **Only repeaters.** Companion, room server and other firmware for these boards
   has the same change of layout, and still starts empty.
-- A build from before this code, moved to without an erase, has already made a
-  new identity. That one is kept, not stock's.
+- A board moved without an erase to a build from before this code has already
+  made a new identity. That one is kept, not stock's. If that build couldn't
+  save anything, because stock's packet log had filled the space, there's
+  nothing to keep, and stock's settings are copied if they can still be read.
 - On a 4 MB board like that, one case can't be told apart: the owner used
   `erase` and then flashed this build over USB without a restart in between.
   Stock's old settings come back.
 - If a power cut left stock with two versions of a file, the one SPIFFS itself
   would read is copied. If it left a doubtful page in our area, the repeater
   starts as a new node.
-- `log`s and settings files that only a feature's own older versions used aren't
+- Packet logs, and files that only an older version of a feature used, aren't
   copied.

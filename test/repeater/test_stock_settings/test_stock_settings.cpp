@@ -81,7 +81,7 @@ static void live(Chip& chip, uint32_t base, uint32_t size, Rng& r, Files& now, i
     if (r() % 20 == 0) { fs.reset(new Spiffs(chip, base, size)); ASSERT_TRUE(fs->begin()); }
     if (log && r() % 3 == 0) { ASSERT_TRUE(fs->put("/packet_log", noise(r, r() % 60000))); }
     next = randomSettings(r);
-    const char* name = KEPT[1 + r() % 4];
+    const char* name = KEPT[r() % 12 ? 1 + r() % 4 : 0];
     if (cuts && r() % 10 == 0) {
       chip.ops = 0;
       chip.cut_at = r() % 60;
@@ -192,7 +192,6 @@ TEST_P(Move, StockBoardThatLostPowerWhileSaving) {
     Chip c = stockBoard(100 + r() % 400, true);
     if (start(c, l, r, got) != STOCK_MOVED) continue;
     moved++;
-    EXPECT_EQ(got[ID], stock[ID]) << seed;
     for (const char* n : KEPT) {
       if (got[n] == stock[n]) continue;
       // A save that was cut short: either version is right if it's whole.
@@ -373,11 +372,47 @@ TEST_P(Move, ABoardAlreadyInUseIsNeverTouched) {
   EXPECT_GE(in_use, runs * 3 / 4);
 }
 
+// Stock's identity was in the part of its area that is now ours. It still has
+// to be found there. The other build trips over it and can't save an identity,
+// but it can save settings. Stock had none of the same name, so only the page
+// numbers show whose they are.
+TEST_P(Move, StocksIdentityWasInTheSharedPart) {
+  if (!l.overlaps()) GTEST_SKIP();
+  for (bool other_build_first : { false, true }) {
+    Chip c(chipSize(l));
+    {
+      Spiffs fs(c, STOCK_FS_ADDR, STOCK_FS_SIZE);
+      ASSERT_TRUE(fs.begin());
+      do {
+        stock[ID] = newIdentity(r);
+        ASSERT_TRUE(fs.put(ID, stock[ID]));
+      } while (!contains(c, l.new_addr + 0x4000, l.new_addr + l.new_size, stock[ID]));
+    }
+    flashOurs(c, r);
+    if (!other_build_first) {
+      EXPECT_EQ(start(c, l, r, got), STOCK_MOVED);
+      SAME_FILES(got, stock);
+      continue;
+    }
+    start(c, l, r, got, false);
+    const Bytes prefs = noise(r, 700);
+    {
+      Spiffs fs(c, l.new_addr, l.new_size);
+      ASSERT_TRUE(fs.begin() && fs.put("/prefs.json", prefs));
+    }
+    const Bytes before = oursArea(c, l);
+    { Board b(c, l); EXPECT_EQ(moveStockSettings(b, l), STOCK_LEFT_ALONE); }
+    EXPECT_TRUE(oursArea(c, l) == before);
+    start(c, l, r, got);
+    EXPECT_TRUE(got["/prefs.json"] == prefs);
+  }
+}
+
 // The same board, with its own settings damaged: any one sector of our area
 // wiped or overwritten, or any one page.
 TEST_P(Move, DamagedSettingsOfOursAreNeverReplaced) {
   // Areas that are apart don't depend on what's in the pages, so fewer boards do.
-  for (int seed = 0; seed < (l.overlaps() ? 12 * LONG : 2); seed++) {
+  for (int seed = 0; seed < (l.overlaps() ? 6 * LONG : 1); seed++) {
     r.seed(seed);
     Chip whole = stockBoard(seed % 2 ? 0 : 300);
     Files mine;

@@ -1,3 +1,5 @@
+#ifdef KEEP_STOCK_SETTINGS
+
 #include "StockSettings.h"
 
 #include <string.h>
@@ -459,3 +461,5 @@ public:
 StockResult moveStockSettings(StockFlash& flash, const StockLayout& layout) {
   return Mover(flash, layout).run();
 }
+
+#endif
