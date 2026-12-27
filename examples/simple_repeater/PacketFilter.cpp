@@ -147,6 +147,7 @@ bool FilterRules::overlayCanMatch(int index, const mesh::Packet* packet, uint16_
 
 bool FilterRules::decideOrderedMatch(FilterRule* rule, PacketHashCache& hash, uint64_t now, uint32_t air_ms,
                                      int overlayIndex, uint16_t& exempt, uint8_t& action) {
+  if (overlayIndex >= 0 && rule_overlay->skips(overlayIndex, hash, now)) return false;
   if (!decideMatch(rule, hash, now, air_ms, action)) return false;
   if (overlayIndex >= 0 && action == FILTER_ACT_DROP) rule_overlay->recordDrop(overlayIndex, now);
   if (overlayIndex < 0 || action != FILTER_ACT_FORWARD) return true;
@@ -325,11 +326,12 @@ void FilterRules::delChannel(int idx) {
 
 int FilterRules::searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel dest[], int max_matches) {
   if (!enabled) return 0;   // filter off -> behave like stock (no channel DB)
-  int n = 0;
-  for (int i = 0; i < num_channels && n < max_matches; i++) {
+  int n = 0, i = 0;
+  for (; i < num_channels && n < max_matches; i++) {
     if (channels[i].name[0] == 0) continue;   // null-key guard (same as BaseChatMesh)
     n += appendKeyedChannel(hash, channels[i].secret, channels[i].hash, dest, max_matches, n);
   }
+  first_untried_channel = i;
   return n;
 }
 

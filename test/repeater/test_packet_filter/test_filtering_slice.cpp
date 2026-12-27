@@ -655,6 +655,68 @@ TEST(FilteringSlice, AnOwnersPacketRuleComesBeforeAnOverlayRuleOnAnUnstoredChann
   EXPECT_EQ(f.checkPacket(&packet, 1000, nullptr), FILTER_ACT_DROP);
 }
 
+// ------------------------------------------- conditions only an overlay knows
+
+TEST(FilteringSlice, AnOverlayCanLeaveAPacketAloneAfterEverythingElseFits) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& f = n.filter;
+  struct Picky : TestOverlay {
+    bool leave = true;
+    int asked = 0;
+    const mesh::Packet* packet = nullptr;
+    bool skips(int, PacketHashCache& hash, uint64_t) override { asked++; packet = &hash.packet(); return leave; }
+  } overlay;
+  overlay.rule.type_mask = FILTER_TYPE_REQ;
+  f.setRuleOverlay(overlay);
+  auto request = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ), text = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG);
+  EXPECT_EQ(f.checkPacket(&text, 1000, nullptr, 50), FILTER_ACT_ALLOW);
+  EXPECT_EQ(overlay.asked, 0);                      // another condition had already failed
+  EXPECT_EQ(f.checkPacket(&request, 1000, nullptr, 50), FILTER_ACT_ALLOW);
+  EXPECT_EQ(overlay.asked, 1);
+  EXPECT_EQ(overlay.packet, &request);
+  EXPECT_EQ(overlay.rule.hits, 0u);                 // nothing counted or billed
+  EXPECT_EQ(overlay.drops, 0);
+  EXPECT_EQ(f.getAirSavedMs(), 0u);
+  overlay.leave = false;
+  EXPECT_EQ(f.checkPacket(&request, 1000, nullptr, 50), FILTER_ACT_DROP);
+  EXPECT_EQ(overlay.rule.hits, 1u);
+  // The owner's own rules are never put to the overlay.
+  ASSERT_EQ(run(f, "add action=drop type=req").substr(0, 2), "OK");
+  overlay.leave = true;
+  overlay.asked = 0;
+  EXPECT_EQ(f.checkPacket(&request, 1000, nullptr), FILTER_ACT_DROP);
+  EXPECT_EQ(overlay.asked, 0);
+}
+
+TEST(FilteringSlice, SaysWhichStoredChannelsCoreWasNotOffered) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& f = n.filter;
+  while (f.getNumChannels()) f.delChannel(0);
+  mesh::GroupChannel first{}, found[4];
+  deriveChannelKey("#y", first.secret, first.hash);
+  f.addChannel("#y", nullptr);
+  for (int i = 0; f.getNumChannels() < 6; i++) {      // six channels with one tag
+    mesh::GroupChannel other{};
+    const std::string name = "#y" + std::to_string(i);
+    deriveChannelKey(name.c_str(), other.secret, other.hash);
+    if (other.hash[0] == first.hash[0]) ASSERT_NE(f.addChannel(name.c_str(), nullptr), nullptr);
+  }
+  EXPECT_EQ(f.firstUntriedChannel(), 0);
+  EXPECT_EQ(f.searchChannelsByHash(first.hash, found, 4), 4);
+  EXPECT_EQ(f.firstUntriedChannel(), 4);
+  EXPECT_EQ(f.searchChannelsByHash(first.hash, found, 3), 3);   // another feature took a place
+  EXPECT_EQ(f.firstUntriedChannel(), 3);
+  EXPECT_EQ(f.searchChannelsByHash(first.hash, found, 0), 0);
+  EXPECT_EQ(f.firstUntriedChannel(), 0);
+  const uint8_t other = first.hash[0] + 1;
+  EXPECT_EQ(f.searchChannelsByHash(&other, found, 4), 0);
+  EXPECT_EQ(f.firstUntriedChannel(), 6);                         // all of them were looked at
+  f.clearAuthenticatedForwardingSource();                        // the next packet
+  EXPECT_EQ(f.firstUntriedChannel(), 0);
+}
+
 // ------------------------------- what dead-pair backoff and rssi= attach to
 
 static bool g_rssi_known;
