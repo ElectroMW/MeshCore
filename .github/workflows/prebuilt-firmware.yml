@@ -53,6 +53,12 @@ jobs:
           SOURCE=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
           git merge-base --is-ancestor "$SOURCE" "refs/remotes/origin/$branch"
           git switch --detach "$SOURCE"
+          # A release must not start a watchdog (Sam, 26-27 Dec). Checked before anything is
+          # tested or built, on the tagged source, with the script from this workflow's commit.
+          # A tag passes only if release/watchdog-approved-tags.txt on main records its
+          # hardware proof and the owner's OK (that file does not exist yet).
+          python3 "$TOOLS/scripts/check_release_no_watchdog.py" . --tag "$TAG" --source-sha "$SOURCE" \
+            --approvals "$TOOLS/release/watchdog-approved-tags.txt"
           case "$TAG" in
             noc-schema-01-*) test ! -f examples/simple_repeater/SpamModel.h ;;
             noc-schema-02-*) test -f examples/simple_repeater/SpamModel.h ;;
