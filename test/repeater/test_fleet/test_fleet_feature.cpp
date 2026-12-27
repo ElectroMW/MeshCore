@@ -86,6 +86,27 @@ TEST_F(FleetFeatureTest, RunsAJobOnceItsDateIsSaved) {
   EXPECT_EQ(mesh.sent, (std::vector<std::string>{"hill: j1\nran 2 ok"}));
 }
 
+TEST_F(FleetFeatureTest, TheBoardStaysAwakeWhileAJobOrReplyIsWaiting) {
+  settle();
+  turnOn();
+  EXPECT_FALSE(fleet.needsAwake());
+  deliver("!id w1\n!ack\nset a", mesh.rtc.now);
+  EXPECT_TRUE(fleet.needsAwake());          // a job is queued
+  g_mock_millis += 3000;
+  passes(2);
+  ASSERT_EQ(mesh.sent.size(), 1u);
+  if (FLEET_ACK_RETRY) EXPECT_TRUE(fleet.needsAwake());   // sent, waiting to be heard repeated
+  for (int i = 0; i < 12 && fleet.needsAwake(); i++) {
+    g_mock_millis += 30000;
+    passes(1);
+  }
+  EXPECT_FALSE(fleet.needsAwake());         // nothing left to wait for
+  deliver("!id w2\nset a", mesh.rtc.now + 1);
+  g_mock_millis += 3000;
+  passes(2);
+  EXPECT_FALSE(fleet.needsAwake());         // a job without a reply is done once it has run
+}
+
 // The clock can't be used to judge a job's date until it's later than this
 // firmware's build.
 TEST_F(FleetFeatureTest, AClockBeforeTheBuildJudgesNothing) {

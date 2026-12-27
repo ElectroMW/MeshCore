@@ -258,6 +258,8 @@ public:
   int getReplyCount() const { return reply_count - getAwaitingCount(); }
   int getAwaitingCount() const;                        // sent, awaiting a repeat
   uint32_t getReplyRetries() const { return reply_retries; }
+  // a job is queued or sleeping, or a reply is still to be sent or heard repeated
+  bool hasWork() const { return runner.getPendingCount() > 0 || reply_count > 0; }
 
   // device service wiring (MyMesh::begin); see the typedefs above
   void setClock(FleetTimeFn fn, void* ctx) { time_fn = fn; time_ctx = ctx; }

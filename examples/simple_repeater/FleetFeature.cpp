@@ -79,6 +79,9 @@ public:
 
   void beforeReboot(FILESYSTEM* fs) override { _fleet.flushFloor(fs); }
 
+  // A job or a reply in hand is not for a sleeping board.
+  bool needsAwake() const override { return _fleet.hasWork(); }
+
   int addChannels(const uint8_t* hash, mesh::GroupChannel channels[], int max_matches, int count) override {
     return count + _fleet.appendChannelByHash(hash, channels, max_matches, count);
   }
