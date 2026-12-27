@@ -860,8 +860,9 @@ uint64_t& NocFilterSchema::allowanceFor(size_t slot, const mesh::Packet& packet,
   return unused->full;
 }
 
-// Can a channel this repeater stores, or one the rule spares, read the message? The stored
-// ones core has tried are answered by packetRead(). What's left is any it had no room for.
+// Can a channel this repeater stores, one the rule spares, or one another feature has saved,
+// read the message? The keys core has tried are answered by packetRead(). What's left is any
+// it had no room for, and those of features turned off.
 // Not inlined: a hash and a key would otherwise be on the stack for every rule.
 __attribute__((noinline)) bool NocFilterSchema::readable(const NocRuleMatch& match, const mesh::Packet& packet) const {
   if (_read == &packet) return true;
@@ -875,6 +876,13 @@ __attribute__((noinline)) bool NocFilterSchema::readable(const NocRuleMatch& mat
     mesh::GroupChannel channel{};
     memcpy(channel.secret, match.data + i * CIPHER_KEY_SIZE, CIPHER_KEY_SIZE);
     if (!_filter.storesChannel(channel) && keyFits(channel.secret, packet)) return true;   // a stored key has had its turn
+  }
+  // Keys other features have saved: the bot and the fleet keep theirs while turned off, and
+  // core may not have had room for them while on.
+  mesh::GroupChannel saved[4];
+  const int count = _savedKeys ? _savedKeys(_savedContext, tag, saved, 4) : 0;
+  for (int i = 0; i < count; ++i) {
+    if (saved[i].hash[0] == tag && keyFits(saved[i].secret, packet)) return true;
   }
   return false;
 }

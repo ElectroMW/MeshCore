@@ -120,6 +120,10 @@ public:
   void partIsCurrent() override { _partIsCurrent = _receiving; }
   void receiving(bool on) override { _receiving = on; _partIsCurrent = false; _read = nullptr; }
   void packetRead(const mesh::Packet* packet) override { _read = packet; }
+  void savedKeysFrom(SavedKeys ask, const void* context) override {
+    _savedKeys = ask;
+    _savedContext = context;
+  }
   void startNames(mesh::RNG* rng) override { _names.start(rng, _filter.uptimeMillis(millis()) / 1000); }
   void heardName(const mesh::Packet& packet, const char* sender, uint64_t now) override;
   const NocNameMemory& names() const { return _names; }
@@ -183,6 +187,8 @@ private:
   Passed _passed[16];
   uint8_t _nextPassed = 0;
   NocNameMemory _names;
+  SavedKeys _savedKeys = nullptr;
+  const void* _savedContext = nullptr;
   const mesh::Packet* _read = nullptr;   // the packet being received, once a stored key has read it
   bool _receiving = false;
   bool _partIsCurrent = false;   // the packet being received is a current part of a trusted feed

@@ -20,14 +20,19 @@ RepeaterFeature& trafficFeature();
 #endif
 // Stands in for the bot: a feature after the filter that holds the key of a channel the owner's
 // filter doesn't have.
+// Like the bot, it keeps its key while turned off.
 struct Listener : public RepeaterFeature {
   std::string name;
+  bool on = true;
   int heard = 0;
   int addChannels(const uint8_t* hash, mesh::GroupChannel channels[], int max, int count) override {
+    return on ? savedKeys(*hash, channels, max, count) : count;
+  }
+  int savedKeys(uint8_t tag, mesh::GroupChannel channels[], int max, int count) const override {
     if (name.empty() || count >= max) return count;
     channels[count] = mesh::GroupChannel{};
     deriveChannelKey(name.c_str(), channels[count].secret, channels[count].hash);
-    return count + (channels[count].hash[0] == *hash);
+    return count + (channels[count].hash[0] == tag);
   }
   bool onGroupData(mesh::Packet*, uint8_t, const mesh::GroupChannel&, uint8_t*, size_t) override {
     heard++;
@@ -1267,6 +1272,32 @@ TEST(NocTargeting, AFeedRuleStopsTheRelayButNotTheBotOnAChannelTheOwnerDoesNotSt
     EXPECT_EQ(listener.heard, 1) << (&c - cases);
     listener.name = "";
   }
+}
+
+// A key the owner has saved for any feature counts, whether that feature is on or off.
+TEST(NocTargeting, AKeyAFeatureHasSavedSparesItsChannelWhileTheFeatureIsOff) {
+  const uint8_t t = tagOf("#bots");
+  for (bool on : {true, false}) {
+    Node r;
+    listener.name = "#bots";
+    listener.on = on;
+    ASSERT_EQ(r.feed(record(0xE0, 1, tag(t) + spare({}))), "applied");
+    EXPECT_TRUE(r.relays(Node::text("#bots", "Ann", "hello"))) << on;
+    EXPECT_FALSE(r.relays(sealed(t, {{}, {}}))) << on;   // what nobody here can read
+    listener.name = "";
+    listener.on = true;
+  }
+}
+
+// Core tries four keys at most. A feature's channel behind four stored ones with its tag isn't
+// offered to core, and the NOC tries the feature's saved key itself.
+TEST(NocTargeting, AFeaturesChannelBehindFourStoredTwinsIsReadable) {
+  Node r;
+  for (const auto& twin : sameTag("#bots", 4)) r.add(twin);
+  listener.name = "#bots";
+  ASSERT_EQ(r.feed(record(0xE0, 1, tag(tagOf("#bots")) + spare({}))), "applied");
+  EXPECT_TRUE(r.relays(Node::text("#bots", "Ann", "hello")));
+  listener.name = "";
 }
 
 // ---------------------------------------------------------------- 13: sender or recipient
