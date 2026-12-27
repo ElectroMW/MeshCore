@@ -1775,6 +1775,9 @@ static void cliStatus(FilterRules& filter, char* reply) {
           filter.getAdvertCacheCount());
   buf.add("; limiter %lu; aborted %lu", (unsigned long)filter.getLimiterDrops(),
           (unsigned long)filter.getBudgetAborts());
+  // Only when a saved rule has an rssi condition this build can't check, so the
+  // reply is unchanged otherwise.
+  if (int u = filter.unsupportedRuleCount()) buf.add("; %d unsupported", u);
 }
 
 // List channels from `start`. A full store does not fit the 160-byte reply, and
@@ -1982,6 +1985,8 @@ static bool formatRuleBody(FilterRules& filter, const FilterRule* r, CliBuf& buf
   // abbreviated line must still say what the rule does.
   buf.add("%s%s", r->enabled ? "" : "disabled ",
           r->action == FILTER_ACT_DROP ? "drop" : "forward");
+  // Straight after the action, so a long rule cut short still says it is not applied.
+  if (r->rssi.flags) buf.add(" unsupported");
 
   char field[FILTER_PRED_FIELD_MAX];
 
@@ -2092,7 +2097,7 @@ static bool formatRuleBody(FilterRules& filter, const FilterRule* r, CliBuf& buf
   }
   if (r->rssi.flags) {
     formatInterval(r->rssi, ivs, sizeof(ivs), IV_DBM);
-    snprintf(field, sizeof(field), " rssi=%s unsupported", ivs);   // carried, never applied
+    snprintf(field, sizeof(field), " rssi=%s", ivs);   // carried, never applied
     if (!addField(buf, field)) return abbreviateRuleBody(buf);
   }
   if (r->regions[0]) {

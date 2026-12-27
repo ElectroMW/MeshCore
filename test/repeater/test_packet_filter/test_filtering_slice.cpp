@@ -227,7 +227,8 @@ TEST(FilteringSlice, RssiRuleIsKeptShownAndNeverApplied) {
     EXPECT_EQ(f.getRule(0)->rssi.flags, FILTER_IV_LO_INC | FILTER_IV_LO_ANY | FILTER_IV_HI_INC);
     EXPECT_EQ((int16_t)f.getRule(0)->rssi.hi, -70);
     std::string shown = run(f, "get 0");
-    EXPECT_NE(shown.find(" rssi=[*,-70] unsupported"), std::string::npos) << shown;
+    EXPECT_NE(shown.find(" rssi=[*,-70]"), std::string::npos) << shown;
+    EXPECT_EQ(shown.find(" unsupported"), shown.find(" ") ) << shown;   // straight after drop / forward
     EXPECT_NE(run(f, "list").find("unsupported"), std::string::npos);
     // never applied: the packet is not dropped, not throttled, not let through early
     auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);   // "txt" names group text
@@ -461,6 +462,53 @@ TEST(FilteringSlice, PauseKeysAreSavedAndPauseItselfIsNot) {
   EXPECT_EQ(run(again.filter, "pause get 1"), std::string(64, '2'));
 }
 
+// ------------------------------------------- the unsupported mark and count
+
+TEST(FilteringSlice, UnsupportedMarkSurvivesALongRuleBeingCutShort) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& f = n.filter;
+  ASSERT_EQ(run(f, "add action=forward type=txt,req,ack,advert route=flood hops=[1,9] len=[10,200] "
+                   "snr=[-10,5.5] sender=aaaaaaaaaaaaaaaaaaaaaaa text=bbbbbbbbbbbbbbbbbbbbbbbbbbbbb prob=50 throttle=3")
+                .substr(0, 2), "OK");
+  strcpy(f.getRule(0)->regions, "TestNorth,TestSouth");   // too long to type in one command
+  f.getRule(0)->src_count = 4;
+  setRssiWeakerThan70(f.getRule(0));
+  std::string get = run(f, "get 0"), list = run(f, "list");
+  EXPECT_NE(get.find(".."), std::string::npos) << "the rule was meant to be too long: " << get;
+  EXPECT_EQ(get.substr(0, 20), "forward unsupported ") << get;
+  EXPECT_EQ(list.substr(0, 23), "0: forward unsupported ") << list;
+  // a disabled rule: the mark still follows the action
+  run(f, "disable 0");
+  EXPECT_EQ(run(f, "get 0").substr(0, 29), "disabled forward unsupported ");
+  // a rule with nothing to cut and no rssi condition has no mark
+  run(f, "clear");
+  run(f, "add type=txt");
+  EXPECT_EQ(run(f, "get 0").find("unsupported"), std::string::npos);
+}
+
+TEST(FilteringSlice, StatusCountsUnsupportedRulesOnlyWhenThereAreSome) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& f = n.filter;
+  const std::string fresh = "on; rules 0/32; chans 1/32; ratelimit advert 0h; cache 0; limiter 0; aborted 0";
+  EXPECT_EQ(run(f, ""), fresh);
+  run(f, "add type=txt");
+  EXPECT_EQ(run(f, "").find("unsupported"), std::string::npos);
+  setRssiWeakerThan70(f.getRule(0));
+  EXPECT_EQ(run(f, ""), "on; rules 1/32; chans 1/32; ratelimit advert 0h; cache 0; limiter 0; aborted 0; 1 unsupported");
+  // the longest it gets: everything full, off, 720 h, and every rule unsupported
+  run(f, "clear");
+  for (int i = 0; i < 31; i++) run(f, ("chan add #c" + std::to_string(i)).c_str());
+  for (int i = 0; i < 32; i++) { ASSERT_EQ(run(f, "add type=txt").substr(0, 2), "OK"); setRssiWeakerThan70(f.getRule(i)); }
+  run(f, "ratelimit advert 720");
+  run(f, "off");
+  std::string longest = run(f, "");   // cli() fails the test if the reply overran CLI_REPLY_MAX
+  EXPECT_EQ(longest.substr(0, 34), "off; rules 32/32; chans 32/32; rat");
+  EXPECT_EQ(longest.substr(longest.size() - 16), "; 32 unsupported");
+  EXPECT_LT(longest.size(), (size_t)CLI_REPLY_MAX - 20);   // room left for the counters at their largest
+}
+
 // -------------------------------------------------------- hooks for the NOC
 
 namespace {
@@ -482,9 +530,9 @@ TEST(FilteringSlice, HooksTheNocAttachesToAreAvailable) {
   NativeFS fs;
   Node n(fs);
   FilterRules& f = n.filter;
+  EXPECT_TRUE(f.nocChannelHashEnabled());   // as the NOC receiver's saved default
+  f.setNocChannelHashEnabled(false);
   EXPECT_FALSE(f.nocChannelHashEnabled());
-  f.setNocChannelHashEnabled(true);
-  EXPECT_TRUE(f.nocChannelHashEnabled());
   auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_DATA);
   f.allowAuthenticatedManagementForward(&pkt);
   f.clearAuthenticatedForwardingSource();

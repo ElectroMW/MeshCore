@@ -289,7 +289,7 @@ class FilterRules {
   const mesh::Packet* verified_forwarding_packet;
   const mesh::Packet* verified_advert_packet;
   const mesh::Packet* verified_management_packet;
-  bool noc_channel_hash_enabled = false;
+  bool noc_channel_hash_enabled = true;   // same default as the NOC receiver's saved setting
   bool overlayCanMatch(int index, const mesh::Packet* packet, uint16_t exempt) const;
   bool decideOrderedMatch(FilterRule* rule, PacketHashCache& hash, uint64_t now, uint32_t air_ms,
                           int overlayIndex, uint16_t& exempt, uint8_t& action);
@@ -313,6 +313,13 @@ public:
     uptime_ms += (uint32_t)(now_millis - last_millis);
     last_millis = now_millis;
     return uptime_ms;
+  }
+
+  // Rules kept from an older build with an rssi condition this build cannot check.
+  int unsupportedRuleCount() const {
+    int n = 0;
+    for (int i = 0; i < num_rules; i++) if (rules[i].rssi.flags != 0) n++;
+    return n;
   }
 
   bool isEnabled() const { return enabled; }

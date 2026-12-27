@@ -1,10 +1,18 @@
-#include "MyMesh.h"
+// The filter's wiring into the repeater: which hook calls which filter function.
+// The host header is MyMesh.h in the firmware; the unit tests name a small fake
+// with -DFILTER_FEATURE_HOST_HEADER so that this very file is built and run.
+#ifndef FILTER_FEATURE_HOST_HEADER
+  #define FILTER_FEATURE_HOST_HEADER "MyMesh.h"
+#endif
+#include FILTER_FEATURE_HOST_HEADER
 #include "CliUtil.h"
-#include "PacketFilter.h"
+#include "FilterFeature.h"
 
 class FilterFeature : public RepeaterFeature {
-  MyMesh* _mesh = NULL;
+public:
   FilterRules _filter;
+private:
+  MyMesh* _mesh = NULL;
   uint32_t airtime(const mesh::Packet* p) { return _filter.isEnabled() ? _mesh->getEstAirtimeFor(p) : 0; }
 public:
   void setup(MyMesh& mesh, ForkConfig& store) override { _mesh = &mesh; store.addFeature(FORK_FIELD_FILTER, _filter); }
@@ -32,4 +40,6 @@ public:
   }
   bool confirmForward(const mesh::Packet* p) override { _filter.onForwardAllowed(p, millis()); return true; }
 };
-RepeaterFeature& filterFeature() { static FilterFeature f; return f; }
+static FilterFeature& theFilterFeature() { static FilterFeature f; return f; }
+RepeaterFeature& filterFeature() { return theFilterFeature(); }
+FilterRules& filterRules() { return theFilterFeature()._filter; }
