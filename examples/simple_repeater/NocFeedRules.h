@@ -1,0 +1,15 @@
+#pragma once
+
+#include <helpers/NocReceiver.h>
+
+// What the `noc` commands ask of the code that applies feed rules. NocFilterSchema
+// implements it. The rest of the NOC code knows the packet filter only through this
+// and NocFilterLink.h, so it also builds without a filter.
+class NocFeedRules : public mesh::noc::Handler {
+public:
+  // Highest rule field this build understands.
+  virtual uint8_t highestRuleField() const = 0;
+  // Rules left out of the latest applied update.
+  virtual unsigned skippedRules() const = 0;
+  virtual void formatRuleStatus(const char* arg, char* reply) = 0;
+};
