@@ -9,9 +9,11 @@
 //   NVS "main_id"         the key, while the two files are being written. It stays
 //                         if SPIFFS is too full to take the copy
 //
-// SPIFFS moves one file at a time, so one power cut can't break both files. But
-// while one is broken or half written, writing it can move the other. NVS is a
-// flash area of its own, so the key goes there first.
+// SPIFFS moves one file at a time, so one power cut is very unlikely to break both
+// (seen once, on a simulated board that had been through many cuts). But while one
+// is broken or half written, writing it can move the other. NVS is a flash area of
+// its own, so the key goes there first. Removing it from NVS leaves its bytes on
+// flash until eraseStash().
 //
 // The main file always wins if it can be read. The copy is used only if it was
 // made from the main file that's there now: after another build has changed the
