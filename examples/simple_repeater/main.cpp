@@ -8,6 +8,13 @@
   #include <helpers/nrf52/EthernetCLI.h>
 #endif
 
+#ifdef KEEP_STOCK_SETTINGS
+  fs::FS* startSettings();   // see docs/keep_stock_settings.md
+  bool loadIdentity(IdentityStore& store, mesh::LocalIdentity& id);
+#else
+  static bool loadIdentity(IdentityStore& store, mesh::LocalIdentity& id) { return store.load("_main", id); }
+#endif
+
 StdRNG fast_rng;
 SimpleMeshTables tables;
 
@@ -68,9 +75,13 @@ void setup() {
   fs = &InternalFS;
   IdentityStore store(InternalFS, "");
 #elif defined(ESP32)
+  #ifdef KEEP_STOCK_SETTINGS
+  fs = startSettings();
+  #else
   SPIFFS.begin(true);
   fs = &SPIFFS;
-  IdentityStore store(SPIFFS, "/identity");
+  #endif
+  IdentityStore store(*fs, "/identity");
 #elif defined(RP2040_PLATFORM)
   LittleFS.begin();
   fs = &LittleFS;
@@ -79,7 +90,7 @@ void setup() {
 #else
   #error "need to define filesystem"
 #endif
-  if (!store.load("_main", the_mesh.self_id)) {
+  if (!loadIdentity(store, the_mesh.self_id)) {
     MESH_DEBUG_PRINTLN("Generating new keypair");
     the_mesh.self_id = radio_new_identity();   // create new random identity
     int count = 0;
