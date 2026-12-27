@@ -517,10 +517,7 @@ uint32_t NocNameMemory::hashOf(const char* name) const {
   const size_t length = strlen(name);
   if (length < sizeof(_lastName) && _lastName[0] && strcmp(name, _lastName) == 0) return _lastHash;
   uint8_t digest[4];
-  SHA256 sha;
-  sha.update(_key, sizeof(_key));
-  sha.update(name, length);
-  sha.finalize(digest, sizeof(digest));
+  mesh::Utils::sha256(digest, sizeof(digest), _key, sizeof(_key), reinterpret_cast<const uint8_t*>(name), length);
   uint32_t hash;
   memcpy(&hash, digest, sizeof(hash));
   if (length < sizeof(_lastName)) {
