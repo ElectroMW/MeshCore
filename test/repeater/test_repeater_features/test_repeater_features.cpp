@@ -23,6 +23,13 @@ struct Probe : public RepeaterFeature {
   void afterReceive(mesh::Packet*) override { note("after"); }
   bool allowForward(const mesh::Packet*) override { note("allow"); return answer; }
   bool confirmForward(const mesh::Packet*) override { note("confirm"); return answer; }
+  bool protects = false;
+  uint8_t delay = 1;
+  bool protectsRelay(const mesh::Packet*) override { return protects; }
+  uint8_t relayDelayFactor(const mesh::Packet*) override { return delay; }
+  bool beforeTransmit(mesh::Packet*) override { note("tx"); return answer; }
+  void onHeard(const mesh::Packet*, int) override { note("heard"); }
+  void onSent(const mesh::Packet*, int) override { note("sent"); }
 };
 
 RepeaterFeature& greetFeature();
@@ -86,6 +93,32 @@ TEST_F(RepeaterFeaturesTest, FirstRefusalStopsTheRest) {
   f.onGroupData(&packet, 0, channels[0], NULL, 0);
   EXPECT_TRUE(f.handleCommand(0, cmd, reply, NULL, NULL));
   EXPECT_EQ(take(), "aallow aconfirm agroup acmd ");
+}
+
+TEST_F(RepeaterFeaturesTest, SendingHooks) {
+  RepeaterFeatures none;
+  none.begin(mesh, &fs);
+  EXPECT_FALSE(none.relayProtected(&packet));
+  EXPECT_EQ(none.relayDelayFactor(&packet), 1);
+  EXPECT_TRUE(none.beforeTransmit(&packet));
+
+  Probe a('a'), b('b');
+  installed[0] = &a; installed[1] = &b;
+  RepeaterFeatures f;
+  f.begin(mesh, &fs);
+  take();
+  f.onHeard(&packet, 10);
+  EXPECT_TRUE(f.beforeTransmit(&packet));
+  f.onSent(&packet, 10);
+  EXPECT_EQ(take(), "aheard bheard atx btx asent bsent ");
+  EXPECT_FALSE(f.relayProtected(&packet));
+  b.protects = true;
+  EXPECT_TRUE(f.relayProtected(&packet));
+  a.delay = 4; b.delay = 2;
+  EXPECT_EQ(f.relayDelayFactor(&packet), 4);   // the largest, not the product
+  a.answer = false;
+  EXPECT_FALSE(f.beforeTransmit(&packet));
+  EXPECT_EQ(take(), "atx ");
 }
 
 TEST_F(RepeaterFeaturesTest, ChannelsStopWhenFull) {
