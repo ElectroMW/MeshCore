@@ -20,11 +20,12 @@ jobs:
         uses: ./.github/actions/setup-build-environment
 
       - name: Run Unit Tests
-        # Every native environment, so a new suite needs no change here.
+        # Every native environment, so a new suite needs no change here. The
+        # NOC and filter suites run in their own job below, so a skip is seen.
         run: |
           envs=$(pio project config --json-output | python3 -c '
           import json, sys
-          names = [s[4:] for s, _ in json.load(sys.stdin) if s.startswith("env:native")]
+          names = [s[4:] for s, _ in json.load(sys.stdin) if s.startswith("env:native") and not s.startswith("env:native_noc_filter")]
           print(" ".join("-e " + n for n in names))')
           echo "Environments: $envs"
           pio test $envs -vv
@@ -36,3 +37,27 @@ jobs:
         with:
           name: test-results
           path: .pio/build/native/
+
+  # The NOC rules only act through the packet filter. A suite that skips itself
+  # still ends as PASSED, so this job reads the test log and fails when
+  # native_noc_filter did not run in full. It applies wherever the filter is in
+  # the code, which is every release branch.
+  noc-filter:
+    runs-on: ubuntu-latest
+    steps:
+
+      - name: Clone Repo
+        uses: actions/checkout@v4
+
+      - name: Setup Build Environment
+        uses: ./.github/actions/setup-build-environment
+
+      - name: Run the NOC and filter tests, and require them to run in full
+        run: |
+          if [ ! -f examples/simple_repeater/FilterFeature.h ]; then
+            echo "No packet filter in this branch: nothing to require."; exit 0
+          fi
+          pio test -e native_noc_filter -vv 2>&1 | tee noc_filter.log
+          .github/scripts/require-suite.sh noc_filter.log 80 native_noc_filter
+          pio test -e native_noc_filter_san -vv 2>&1 | tee noc_filter_san.log
+          .github/scripts/require-suite.sh noc_filter_san.log 80 native_noc_filter_san
