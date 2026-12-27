@@ -18,13 +18,14 @@ The repeater applies NOC rules only while its clock is right. Set the clock when
 trust the NOC:
 
 1. `noc trust <public-key>`, with the key the NOC publishes.
-2. Set the clock: use your app's clock sync, or `time <UTC Unix seconds>`. Check it with
-   `clock`. The time is UTC.
+2. Set the clock with the clock sync button in the MeshCore app. Over USB, send
+   `time <UTC Unix seconds>` instead. Check it with `clock`, which shows UTC.
 3. `noc caps`. It should show `clock=ok`. Rules arrive with the NOC's next update, which
    may take 15 minutes or more. Then `last=applied` appears and `noc rules` lists them.
 
 **Set the clock again after a restart** unless the board has a clock chip or a GPS fix.
-nRF52 and RP2040 boards without a clock chip lose the time at every restart. ESP32 boards keep it
+nRF52 and RP2040 boards without a clock chip lose the time at every restart, including the one
+after a firmware update. ESP32 boards keep it
 over a reboot and lose it in a power cut. Until the clock is set, the repeater relays the
 feed to others and applies none of it.
 
@@ -33,8 +34,8 @@ In a build with mesh clock sync, `clock mesh on` lets the repeater set its own c
 default mode, `mesh`, one person with many keys can move your clock. Setting the clock this way can
 take a long time after a restart, so set the time yourself as well when you turn it on.
 
-`time` and clock sync can't move a clock backwards. If the clock was set too far ahead,
-use `clkreboot`, then set the time again.
+The app's clock sync and `time` can't move a clock backwards. If the clock was set too far ahead,
+send `clkreboot`, wait a minute, then set the time again.
 
 | Command | Effect |
 | --- | --- |
@@ -55,7 +56,7 @@ use `clkreboot`, then set the time again.
 `NOC schemas=01 chanhash=on spamfeed=unsupported fields=18 fw=schema-01-v1.1.0 last=applied rev=1798333323 ago=34s clock=ok`.
 `fields` is the highest rule field the build understands, as two hex digits. A rule that carries a
 higher field is skipped whole, so a publisher can use it to decide whether to send a fallback rule.
-`fw` is the NOC firmware version (v1.0.0 has no `noc caps` command). `last` is the result of the most recent
+`fw` is the NOC firmware version. `last` is the result of the most recent
 feed part received on the NOC channel: `applied`, `replay`, `rejected`, `untrusted`, `unsupported`,
 `notarget` (valid but addressed to someone else), `invalid`, `noclock`, `tooold`, `toonew`, or `none`
 since boot. The clock check section explains the last three. `rev` is the signed
@@ -91,8 +92,6 @@ Known schema IDs accept any nonzero schema version. A newer version may
 add fields or records while keeping the existing encodings and meanings.
 The receiver applies the rules it understands from that part and skips
 unsupported rules. An incompatible format requires a new schema ID.
-Firmware with the earlier exact-version check requires this update once
-before it can accept newer versions.
 
 Publish strictly increasing, nonzero revisions per publisher, in UTC Unix seconds. A part
 can apply only once in the current revision. A newer refresh renews the rules
@@ -142,17 +141,6 @@ and applies the rest of the part. `noc caps` counts the skipped rules.
 
 After `noc chanhash on`, skipped rules arrive with the publisher's next update. The update the
 repeater already holds isn't applied again, even if it's repeated.
-
-## Upgrading from v1.0.0, and going back
-
-- **Channel-tag rules are now on by default.** A repeater with NOC settings saved by v1.0.0 keeps
-  its saved value, which is off unless you turned it on. Run `noc chanhash on` if you want these rules.
-- **The clock must be set**, or no rules apply. See "Setting up a repeater".
-- v1.0.0 rejected a whole part if it held a channel-tag rule while the setting was off. Now only
-  that rule is skipped.
-
-Going back to v1.0.0 keeps the keys, groups, channel and channel-tag setting. v1.0.0 has no clock
-check and ignores that setting.
 
 ## Schema 01 rules
 

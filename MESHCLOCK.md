@@ -19,9 +19,9 @@ nothing else either.
 A repeater with no clock source starts its RTC at a fallback date. Anything that
 compares times is then wrong, and the NOC receiver treats a clock earlier than the
 firmware's build time as unset and applies no feed rules (`noc caps` shows
-`clock=unset`). If you already have GPS, or set the clock with the `time` command,
-you do not need this, but a board with no clock chip loses the time at every
-restart (see [With the NOC](#with-the-noc)).
+`clock=unset`). If you already have GPS, or set the clock yourself with the
+clock sync button in the MeshCore app, you do not need this. But a board with no
+clock chip loses the time at every restart (see [With the NOC](#with-the-noc)).
 
 ## Behaviour
 
@@ -56,8 +56,7 @@ specific keys instead, described next.
 ## Modes and trusted keys
 
 `clock mesh mode mesh|trusted|auto` selects the source of time. The mode
-persists, and existing configs migrate to `mesh`, so an upgrade changes
-nothing until you opt in.
+persists.
 
 - `mesh` (default): the median behaviour above, unchanged.
 - `trusted`: only pinned pubkeys decide. Non-trusted adverts are ignored. If
@@ -133,7 +132,8 @@ adverts whether or not they are relayed.
 
 ### Recommended setup
 
-1. Set the node's time out of band first (`time <UTC Unix seconds>` over USB or as an admin), so honest
+1. Set the node's time yourself first (the app's clock sync button, or
+   `time <UTC Unix seconds>` over USB), so honest
    sources start in-sync instead of stepping a fallback clock before the
    trusted source is heard. This does not protect against a first-contact
    replayed trusted advert (see above).
@@ -149,8 +149,9 @@ adverts whether or not they are relayed.
 The NOC receiver applies feed rules only while the repeater's clock is right, and it
 refuses a part whose time is far from the clock. So with the NOC, the clock matters.
 
-1. Set the clock yourself first, with `time <UTC Unix seconds>`, and check it with
-   `clock` (stock command, UTC). `noc caps` should then say `clock=ok`.
+1. Set the clock yourself first, with the clock sync button in the MeshCore app. Over USB,
+   send `time <UTC Unix seconds>` instead. Check it with `clock`,
+   which shows UTC. `noc caps` should then say `clock=ok`.
 2. Use **trusted** mode, not the default: `clock mesh mode trusted`, then
    `clock mesh trusted add <64-hex-pubkey>` for the node or nodes you trust, then
    `clock mesh on`. In `mesh` mode, enough made-up keys can move your clock, and so decide
@@ -161,12 +162,12 @@ refuses a part whose time is far from the clock. So with the NOC, the clock matt
    Clock sync can do this for you, but it can take a long time after a restart, so set the
    time yourself as well when you turn it on.
 
-Neither `time` nor clock sync moves the clock backwards. If the clock was set too far
-ahead, `clkreboot` and then set it again.
+Neither the app's clock sync nor `time` moves the clock backwards. If the clock was set too
+far ahead, send `clkreboot`, wait a minute, and then set it again.
 
 ## When not to use it
 
-- You have a real clock source (`time`, GPS, NTP). Mesh clock sync does not
+- You have a real clock source (GPS, a clock chip, or you set the time yourself). Mesh clock sync does not
   detect or defer to one; leave it off.
 - **Public adverts are not a root of trust.** N distinct fingerprints are N keys,
   not N independent operators. The quorum filters broken clocks, nothing more. On
@@ -230,9 +231,7 @@ when trusted mode has heard nothing yet),
 `samples=` and `last=` (mesh batch progress and the last decision, shown when
 on), `slots=` (quorum over capacity, `22/33` by default; it shares the
 batch-size denominator with `samples=`, so the line reads as collected,
-required, out of capacity. This order changed from capacity over quorum in
-the release that added trusted mode, so scripts that read the first `slots=`
-number as capacity must be updated), `tol=` (tolerance over deadband),
+required, out of capacity), `tol=` (tolerance over deadband),
 `timeout=` (the trusted failover timeout in hours) and `now=` (below).
 `last=` describes the last decision from the active source, so in `auto`
 while trusted is primary it describes the trusted decision, while

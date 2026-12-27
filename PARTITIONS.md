@@ -1,90 +1,86 @@
-# ESP32 flash layout: moving from stock MeshCore
+# ESP32 repeaters: Wi-Fi or USB?
 
-**Read this before moving one of the repeaters below from stock MeshCore.** Only
-these 30 ESP32 repeater targets use a different flash layout from stock, to make room
-for bigger firmware. Stock gives them `default.csv`: 1,310,720 bytes for the
-firmware, and saved settings at `0x290000`.
+**Moving one of the repeaters below from standard MeshCore? Update it over Wi-Fi, not USB.** Wi-Fi keeps
+its identity and settings. USB wipes them.
 
-| Boards | Layout | Room for firmware | Saved settings |
-|---|---|---|---|
-| 4 MB (22 targets) | `min_spiffs.csv` | 1920 KiB | 128 KiB at `0x3D0000` |
-| 16 MB (8 targets) | `default_16MB.csv` | 6400 KiB | 3456 KiB at `0xC90000` |
-
-A board that already has this layout needs nothing special. Updates work the
-normal way, with `start ota` and the Wi-Fi page.
-
-A board coming from stock is different:
-
-- **The Wi-Fi page can't change the layout.** It replaces only the firmware, so
-  the first move has to be made over USB.
-- **Identity and settings don't carry over.** The new firmware looks for them
-  in the new place. Back them up first, or the repeater comes back as a new
-  node.
-
-## Moving a board from stock
-
-1. Over the USB console, run `get prv.key` and keep the key somewhere safe and
-   private. Anyone who has it can pose as your repeater. Note your settings,
-   admin list and regions too.
-2. Erase the board fully, then flash the **merged** image over USB. An
-   app-only image isn't enough.
-3. Put the key back with `set prv.key <hex>`, restart, and enter your settings
-   again.
-4. Check that the repeater has its old identity before you put it back in
-   service.
+The steps are in the [release notes](./RELEASE_NOTES.md#how-to-install). This page says which boards it
+matters for, and why.
 
 ## Boards affected
 
-4 MB boards (`min_spiffs.csv`):
+Only these repeaters. Look for the start of your file's name.
 
-```text
-Ebyte_EoRa-S3_Repeater
-Generic_E22_sx1262_repeater
-Generic_E22_sx1262_repeater_bridge_espnow
-Generic_E22_sx1268_repeater
-Generic_E22_sx1268_repeater_bridge_espnow
-LilyGo_T3S3_sx1262_repeater
-LilyGo_T3S3_sx1262_repeater_bridge_espnow
-LilyGo_T3S3_sx1276_repeater
-LilyGo_T3S3_sx1276_repeater_bridge_espnow
-nibble_screen_connect_repeater_
-nibble_screen_connect_repeater_bridge_espnow_
-nibble_zero_connect_repeater_
-nibble_zero_connect_repeater_bridge_espnow_
-Tenstar_C3_sx1262_repeater
-Tenstar_C3_sx1262_repeater_bridge_espnow
-Tenstar_C3_sx1268_repeater
-Tenstar_C3_sx1268_repeater_bridge_espnow
-ThinkNode_M2_Repeater
-ThinkNode_M2_Repeater_bridge_espnow
-ThinkNode_M5_Repeater
-ThinkNode_M5_Repeater_bridge_espnow
-Xiao_C3_repeater
-```
+| Board | File names start with |
+|---|---|
+| Ebyte EoRa-S3 | `Ebyte_EoRa-S3_Repeater` |
+| Generic ESP32 with an E22 radio | `Generic_E22_sx1262_repeater`, `Generic_E22_sx1268_repeater` |
+| LilyGo T3S3 | `LilyGo_T3S3_sx1262_repeater`, `LilyGo_T3S3_sx1276_repeater` |
+| LilyGo T-Beam 1W | `LilyGo_TBeam_1W_repeater` |
+| Station G2 | `Station_G2_repeater`, `Station_G2_logging_repeater` |
+| Station G3 (ESP32) | `Station_G3_ESP32_repeater`, `Station_G3_ESP32_logging_repeater` |
+| Tenstar C3 | `Tenstar_C3_sx1262_repeater`, `Tenstar_C3_sx1268_repeater` |
+| ThinkNode M2 | `ThinkNode_M2_Repeater` |
+| ThinkNode M5 | `ThinkNode_M5_Repeater` |
+| Xiao C3 | `Xiao_C3_repeater` |
 
-16 MB boards (`default_16MB.csv`):
+**Not listed?** Then Wi-Fi and USB both keep your identity and settings, as long as you don't choose a full
+erase. That includes every companion radio and room server, even on the boards above.
 
-```text
-LilyGo_TBeam_1W_repeater
-LilyGo_TBeam_1W_repeater_bridge_espnow
-Station_G2_repeater
-Station_G2_repeater_bridge_espnow
-Station_G2_logging_repeater
-Station_G2_logging_repeater_bridge_espnow
-Station_G3_ESP32_repeater
-Station_G3_ESP32_logging_repeater
-```
+## Why it matters
 
-Everything else keeps stock's layout. Companions, room servers, terminal
-chat, sensors and modems, even on the same boards as the repeaters above, use
-exactly the flash layout stock MeshCore gives them. A move from stock to one of
-those needs no special steps, and identity and settings carry over. Only the
-repeaters listed here use the bigger layouts.
+A board's storage is divided into areas, one for the firmware and one for the saved identity and settings.
+On these repeaters, our USB file makes the firmware area bigger, which moves the settings area.
 
-A check on every push (`.github/scripts/check_flash_layout.py`) fails if any
-other target changes layout. The repeaters allowed to differ are listed in
-`.github/layout/repeater-targets.txt`.
+- **Over Wi-Fi,** only the firmware is replaced. The areas stay where they were, so the repeater finds its
+  identity and settings.
+- **Over USB,** the areas move. The repeater looks in the new place, finds nothing, and starts as a new one.
 
-On the 4 MB boards the settings area is smaller than stock's, but normal
-settings take only about 10 KiB. A debug build that logs packets to flash fills
-it sooner.
+Our Wi-Fi files for these boards are small enough to fit the standard firmware area.
+
+## After you've moved
+
+- **Moved over Wi-Fi? Stay on Wi-Fi** for later updates. If you ever flash the USB file, the identity and
+  settings are lost then. [Save the key](./RELEASE_NOTES.md#before-you-start) before you do.
+- **Flashed over USB?** The areas have already moved. Later updates over Wi-Fi or USB keep your identity and
+  settings.
+
+## If you have to use USB
+
+If the repeater won't start, or you can't use its Wi-Fi page:
+
+1. [Save the key and settings](./RELEASE_NOTES.md#before-you-start), if the repeater still answers.
+2. Flash the `--esp32.bin` file.
+3. [Put the key back](./RELEASE_NOTES.md#over-usb), restart, and enter your settings again.
+4. Send `get public.key` and check that it's the same as before, then put the repeater back in service.
+
+## Going back to standard MeshCore
+
+| Your repeater | Over Wi-Fi | Over USB |
+|---|---|---|
+| Not in the list above | Keeps everything | Keeps everything, without a full erase |
+| In the list, only ever updated over Wi-Fi | Keeps everything | Keeps everything, without a full erase |
+| In the list, and flashed with our USB file | Keeps everything | **Wipes the identity and settings.** Save the key first, do a full erase, then put the key back |
+
+For Wi-Fi, use the standard file **without** `merged` in its name. For USB, use the one with it.
+
+## For people who build their own
+
+30 repeater targets differ from standard MeshCore. Besides the ones above, they are the ESP-NOW bridge builds of
+the same boards and the nibble Screen Connect and Zero Connect repeaters. We don't publish files for those. The
+full list is in [`.github/layout/repeater-targets.txt`](./.github/layout/repeater-targets.txt), and
+[`check_flash_layout.py`](./.github/scripts/check_flash_layout.py) fails if any other target changes.
+
+`build.sh` puts two files in `out/`: the one ending `-merged.bin` is for USB, the other `.bin` for the Wi-Fi page.
+
+| Boards | Layout | Room for firmware | Saved settings |
+|---|---|---|---|
+| Standard MeshCore, all 30 targets | `default.csv` | 1280 KiB | at `0x290000` |
+| Ours, 4 MB boards (22 targets) | `min_spiffs.csv` | 1920 KiB | 128 KiB at `0x3D0000` |
+| Ours, 16 MB boards (8 targets) | `default_16MB.csv` | 6400 KiB | 3456 KiB at `0xC90000` |
+
+28 of the 30 must fit the standard 1,310,720-byte firmware area, or their build fails. They are listed in
+[`must-fit-stock-slot.txt`](./.github/layout/must-fit-stock-slot.txt). The other two, the Tenstar C3 ESP-NOW
+bridges, don't build at present.
+
+On the 4 MB boards our settings area is smaller than the standard one. Normal settings need only about
+10 KiB. A debug build that logs packets fills it sooner.

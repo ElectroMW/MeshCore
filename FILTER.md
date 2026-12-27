@@ -8,7 +8,7 @@ access to the repeater is required.
 > This guide is for the NOC schema 01 build (`noc-schema-01-v1.1.0` and later), built
 > on [jhuebert's](https://github.com/jhuebert/MeshCore) packet filter. Prebuilt firmware
 > is on this repository's [Releases page](https://github.com/ElectroMW/MeshCore/releases).
-> What changed since v1.0.0 is in [RELEASE_NOTES.md](./RELEASE_NOTES.md). The spam
+> To install it, follow [RELEASE_NOTES.md](./RELEASE_NOTES.md). The spam
 > scorer has its own guide, [SPAM.md](./SPAM.md), and the mesh clock has
 > [MESHCLOCK.md](./MESHCLOCK.md).
 
@@ -171,7 +171,7 @@ predicates (`hops=`, `len=`) are unsigned and top out at 32767; the endpoints yo
 can usefully write are much lower than that.
 
 There is no `rssi=` condition in this build. `filter add rssi=...` answers
-`Err - rssi is not supported in this build`. A rule that an older build saved with an
+`Err - rssi is not supported in this build`. A rule that another build saved with an
 `rssi=` condition is kept but does not act: see
 [Rules saved with an rssi condition](#rules-saved-with-an-rssi-condition).
 
@@ -989,17 +989,17 @@ nothing). If you change a setting and then cut the power, run `settings` first.
 
 ## Rules saved with an rssi condition
 
-v1.0.0 had an `rssi=` condition. This build does not, and `filter add rssi=...` is
-refused. A rule saved with one is **kept, but never matches**, because dropping just
-the condition would make the rule act on more packets than you meant. The rule stays
-in the file, so going back to v1.0.0 brings it back as it was.
+Some other builds based on jhuebert's filter have an `rssi=` condition. This one
+doesn't. If your repeater ran such a build before, a rule saved with one is **kept, but
+never matches**, because dropping just the condition would make the rule act on more
+packets than you meant.
 
 - `filter` ends with `; N unsupported` when there are such rules.
 - `filter list` and `filter get <idx>` put the word `unsupported` straight after the
   action, for example `1: forward unsupported type=advert rssi=[-100,-60]`.
 - **A `forward` rule like this no longer protects its traffic.** The drop rules below it
-  now catch what the `forward` rule used to let through. Change those, or disable them
-  with `filter disable <idx>`, before you upgrade.
+  now catch what it used to let through. Change those, or turn them off with
+  `filter disable <idx>`.
 - To remove one: `filter del <idx>`, or `filter replace <idx> ...` with a rule that
   uses conditions this build has.
 
@@ -1118,8 +1118,6 @@ the file.
 - **Damaged files.** A group with a bad checksum, or a group id that appears twice,
   makes the whole file fall back to its `.bak` copy. If that is damaged too, every
   intact group in either copy is kept and only the damaged feature starts again.
-- **Going back to v1.0.0** works: it finds all its groups, including those that
-  v1.1.0 only carried, and uses them as they were.
 
 ## Writing sender/text patterns
 
@@ -1330,7 +1328,7 @@ filter stats
 |---|---|
 | Typo in a command did nothing | Nothing is ignored any more: a command with an unexpected extra word, unbalanced quotes, or an over-long line is refused with `Err - usage` and changes nothing |
 | A channel is missing from `filter chan list` | The store holds more than fits one reply: the listing ends with `next=N`; run `filter chan list N` for the rest |
-| `filter list` stops at a `...` line, or a rule ends with `..` | The listing did not fit one reply: run `filter list <last-index + 1>` (the number after the last line shown) for the rest. A rule ending in `..` was too large for its line: `filter get <idx>` shows more of it. A rule marked `unsupported` was saved with an `rssi=` condition by an older build and does not act: see [Rules saved with an rssi condition](#rules-saved-with-an-rssi-condition) |
+| `filter list` stops at a `...` line, or a rule ends with `..` | The listing did not fit one reply: run `filter list <last-index + 1>` (the number after the last line shown) for the rest. A rule ending in `..` was too large for its line: `filter get <idx>` shows more of it. A rule marked `unsupported` was saved with an `rssi=` condition by another build and does not act: see [Rules saved with an rssi condition](#rules-saved-with-an-rssi-condition) |
 | Rule gets no hits | Is the filter on (`filter on`)? Is the rule enabled? Did an earlier rule match first? |
 | Sender/text never matches | Can the repeater decrypt the channel? Is it group text? Are you matching the right field (sender without colon, text without name)? |
 | A `sender=^........$`-style length rule misses a name | `.` counts UTF-8 bytes, not characters, so accented letters and symbols count as several. Match `text=`/`len=`/`hops=` instead, or a byte-length pattern. See [Unicode and emoji notes](#unicode-and-emoji-notes) |
