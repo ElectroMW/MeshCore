@@ -4,7 +4,7 @@
 
 #include <Arduino.h>
 #include "helpers/CommonCLI.h"
-#include "RepeaterFeature.h"
+#include "RepeaterFeatures.h"
 
 inline uint32_t g_cpu_mhz = 160;
 inline bool g_cpu_refuses = false;

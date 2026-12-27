@@ -24,6 +24,7 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
 
 
   // --- Power, fleet management and dead-pair backoff: can stop a packet before the filter counts it ---
+  RepeaterFeature& batteryFeature(); features.add(batteryFeature());
   RepeaterFeature& powerFeature(); features.add(powerFeature());
 
 
