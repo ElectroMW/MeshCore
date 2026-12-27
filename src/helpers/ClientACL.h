@@ -41,6 +41,10 @@ struct ClientInfo {
   } extra;
   
   bool isAdmin() const { return (permissions & PERM_ACL_ROLE_MASK) == PERM_ACL_ADMIN; }
+
+  bool matchesSavedAdmin(const uint8_t* secret) const {
+    return isAdmin() && !shared_login && memcmp(shared_secret, secret, PUB_KEY_SIZE) == 0;
+  }
 };
 
 #ifndef MAX_CLIENTS
