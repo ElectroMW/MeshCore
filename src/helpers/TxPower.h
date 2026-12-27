@@ -23,6 +23,11 @@ static constexpr int TX_POWER_MIN_DBM = -20;   // below what any radio here does
 // the next lower power that works used instead.
 template <class Radio>
 int8_t usableTxPower(Radio& radio, int8_t saved, int8_t in_use) {
+  // Saved before the board had its limit (stock allows 22): use the limit. The
+  // driver refuses more, and `in_use` could be far below it. Above 22 no chip
+  // here ever took the setting, so that must not become the limit.
+  if (saved > TX_POWER_MAX_DBM && saved <= 22) saved = TX_POWER_MAX_DBM;
+
   radio.setTxPower(saved);
   const bool accepted = radio.lastTxPowerOk();
   if (accepted && saved <= TX_POWER_MAX_DBM) return saved;
