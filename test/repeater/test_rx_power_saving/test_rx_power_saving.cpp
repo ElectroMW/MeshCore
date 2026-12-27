@@ -252,9 +252,12 @@ TEST(RxPowerSaving, HigherLevelTradesListenTimeForSleepTime) {
   EXPECT_LT(conservative_sleep_us, aggressive_sleep_us);
 }
 
-TEST(RxPowerSaving, AutoPreambleTracksSpreadingFactor) {
-  EXPECT_EQ(rxPowerSavingPreambleForSF(7), 32);
-  EXPECT_EQ(rxPowerSavingPreambleForSF(8), 32);
+// Stock firmware up to v1.14.0 sends 16 symbols at every SF. Counting on 32 at
+// SF8 and below made a bare level miss up to half of those packets.
+TEST(RxPowerSaving, ABareLevelAssumesASixteenSymbolSenderAtEverySF) {
+  EXPECT_EQ(rxPowerSavingPreambleForSF(5), 16);
+  EXPECT_EQ(rxPowerSavingPreambleForSF(7), 16);
+  EXPECT_EQ(rxPowerSavingPreambleForSF(8), 16);
   EXPECT_EQ(rxPowerSavingPreambleForSF(9), 16);
   EXPECT_EQ(rxPowerSavingPreambleForSF(12), 16);
 }
@@ -686,8 +689,7 @@ TEST(RxPowerSavingCLI, OverdriveAndMaxPresetsSelectTheRightLevels) {
   char reply[160];
 
   // `max` is the top of the guarded scale, and like every named preset it
-  // assumes a 16-symbol sender, so at SF<=8 it is deliberately less economical
-  // than `level 8`, which follows the SF onto the 32-symbol profile.
+  // assumes a 16-symbol sender. A bare `level 8` does too, at every SF.
   ASSERT_TRUE(RXPowerSavingCLI::set("max", 8, 62.5f, &config, &control,
                                     reply, sizeof(reply)));
   EXPECT_EQ(config.level, RX_POWERSAVING_MAX_LEVEL);
@@ -701,8 +703,8 @@ TEST(RxPowerSavingCLI, OverdriveAndMaxPresetsSelectTheRightLevels) {
   ASSERT_TRUE(RXPowerSavingCLI::set("level 8", 8, 62.5f, &config, &control,
                                     reply, sizeof(reply)));
   EXPECT_EQ(config.preamble, 0);
-  EXPECT_LT((double)config.rx_us / (config.rx_us + config.sleep_us),
-            (double)max_rx / (max_rx + max_sleep));
+  EXPECT_EQ(config.rx_us, max_rx);
+  EXPECT_EQ(config.sleep_us, max_sleep);
 
   // `overdrive` is one step past it, on the same worst-case preamble.
   ASSERT_TRUE(RXPowerSavingCLI::set("overdrive", 8, 62.5f, &config, &control,

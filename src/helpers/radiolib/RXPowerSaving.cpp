@@ -34,7 +34,11 @@ bool isValidRxPowerSavingPeriod(uint32_t us) {
 }
 
 uint8_t rxPowerSavingPreambleForSF(uint8_t sf) {
-  return sf <= 8 ? 32 : 16;
+  // 16 at every SF. Newer nodes send 32 at SF8 and below, but stock firmware up
+  // to v1.14.0 sends 16, and sleeping for a 32-symbol preamble misses up to half
+  // of those packets. `level N preamble 32` is for a network with no older nodes.
+  (void)sf;
+  return RX_POWERSAVING_PROFILE_PREAMBLE;
 }
 
 bool rxPowerSavingManualLimits(uint8_t sf, float bw, float capture_cost_symbols,

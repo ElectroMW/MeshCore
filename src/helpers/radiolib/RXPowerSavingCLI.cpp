@@ -52,8 +52,8 @@ bool RXPowerSavingCLI::set(const char* value, uint8_t sf, float bw,
   } else if (strcmp(value, "max") == 0) {
     // Top of the guarded scale. Like every named preset it assumes the worst
     // case a mixed network can present - a sender using a 16-symbol preamble -
-    // so at SF<=8 it is markedly less economical than `level 10`, which follows
-    // the SF and picks the 32-symbol profile. `max preamble 32` gets that back.
+    // as a bare `level N` does. `max preamble 32` sleeps longer at SF<=8, where
+    // newer nodes send 32 symbols, but misses packets from older ones.
     proposed.enabled = 1;
     level = RX_POWERSAVING_MAX_LEVEL;
     preamble = RX_POWERSAVING_PROFILE_PREAMBLE;
