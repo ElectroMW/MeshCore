@@ -43,6 +43,14 @@ struct FileRecord { char name[NAME_LEN]; uint32_t len; };
 // sit beside an identity that isn't theirs.
 static const char* const FILES[] = {
   "/identity/_main.id", "/prefs.json", "/com_prefs", "/s_contacts", "/regions2", "/fork_cfg",
+  // The second copy of prefs.json. Stock has none; a board that once ran this
+  // firmware on stock's layout does. It's read only if prefs.json isn't whole
+  // (AtomicFile.h), so an old one can't replace newer settings.
+  "/prefs.tmp",
+  // BBN Brew 0.3 had a file for each feature. They're here if it was put on over
+  // Wi-Fi: that way the board still has stock's layout.
+  "/filter_cfg", "/spam_cfg", "/qos_cfg", "/meshclock", "/batt_cfg", "/fleet_cfg", "/fleet_seen", "/bot_cfg", "/ham_cfg",
+  "/mqtt_prefs", "/bbn-ooh.json", "/bbn-any-region.json",
 };
 static const uint32_t NUM_FILES = sizeof(FILES) / sizeof(FILES[0]);
 

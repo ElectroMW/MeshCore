@@ -9,7 +9,9 @@
 static const StockLayout FOUR_MB = { 0x1F0000, 0x3D0000, 0x20000 };
 static const StockLayout SIXTEEN_MB = { 0x650000, 0xC90000, 0x360000 };
 static const char* const ID = "/identity/_main.id";
-static const char* const KEPT[] = { "/identity/_main.id", "/prefs.json", "/com_prefs", "/s_contacts", "/regions2", "/fork_cfg" };
+static const char* const KEPT[] = { "/identity/_main.id", "/prefs.json", "/com_prefs", "/s_contacts", "/regions2", "/fork_cfg",
+  "/prefs.tmp", "/filter_cfg", "/spam_cfg", "/qos_cfg", "/meshclock", "/batt_cfg", "/fleet_cfg", "/fleet_seen", "/bot_cfg", "/ham_cfg",
+  "/mqtt_prefs", "/bbn-ooh.json", "/bbn-any-region.json" };
 
 typedef std::mt19937 Rng;
 
@@ -226,6 +228,28 @@ TEST_P(Move, KeepsEveryFile) {
       SAME_FILES(got, stock);
     }
   }
+}
+
+// A board that ran this firmware or BBN Brew 0.3 over Wi-Fi, so on stock's layout,
+// with every file as big as it gets, and then stock again: /prefs.tmp is old.
+TEST_P(Move, KeepsTheFilesOfAnEarlierVersionOfOurs) {
+  Chip c = stockBoard(50);
+  const Bytes old_prefs = noise(r, 1900);
+  {
+    Spiffs fs(c, STOCK_FS_ADDR, STOCK_FS_SIZE);
+    ASSERT_TRUE(fs.begin());
+    ASSERT_TRUE(fs.put("/prefs.tmp", old_prefs) && fs.put("/fork_cfg", noise(r, 16000)) && fs.put("/filter_cfg", noise(r, 7800)));
+    for (const char* n : { "/spam_cfg", "/qos_cfg", "/meshclock", "/batt_cfg", "/fleet_seen", "/bbn-ooh.json", "/bbn-any-region.json" })
+      ASSERT_TRUE(fs.put(n, noise(r, 3 + r() % 40)));
+    for (const char* n : { "/fleet_cfg", "/bot_cfg", "/ham_cfg" }) ASSERT_TRUE(fs.put(n, noise(r, 182)));
+    ASSERT_TRUE(fs.put("/mqtt_prefs", noise(r, 1518)));
+    ASSERT_TRUE(fs.put("/prefs.json", noise(r, 1900)));
+    stock = filesIn(fs);
+  }
+  ASSERT_NE(stock["/prefs.json"], old_prefs);
+  EXPECT_EQ(start(c, l, r, got), STOCK_MOVED);
+  SAME_FILES(got, stock);   // each under its own name, so prefs.json is still the newer one
+  EXPECT_TRUE(got["/prefs.tmp"] == old_prefs);
 }
 
 TEST_P(Move, KeepsEveryFileAfterManyDifferentLives) {

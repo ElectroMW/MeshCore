@@ -93,7 +93,10 @@ node. So a board can always start. Taking the power off starts the count again.
 ## What is copied
 
 Files copied: the identity, `/prefs.json`, `/com_prefs`, `/s_contacts`,
-`/regions2` and `/fork_cfg`. Packet logs aren't. A file is copied only if every
+`/regions2` and `/fork_cfg`. From a board that got this firmware or BBN Brew 0.3
+over Wi-Fi, and so still has stock's layout, also `/prefs.tmp` and the files of the BBN Brew features.
+`/prefs.tmp` is a second copy of `/prefs.json` and can be older than it: it's
+used only if `/prefs.json` isn't whole. Packet logs aren't copied. A file is copied only if every
 page of it is there. The identity's public key must also match its private key.
 **Without a good identity nothing is copied:** the repeater must not appear under
 the old one's name with a different key. The key is never printed.
