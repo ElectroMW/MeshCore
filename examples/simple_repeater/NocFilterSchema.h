@@ -3,19 +3,32 @@
 #include "PacketFilter.h"
 #include "NocFeedRules.h"
 
+// What a rule asks for beyond the filter's own FilterRule. Everything up to `order` is
+// compared byte by byte to tell a renewed rule from a changed one, so there is no padding
+// in between, and nothing here is read as a string unless it is one.
 struct NocRuleMatch {
-  char channel[FILTER_CHAN_NAME_LEN] = {};
-  uint8_t origin[mesh::noc::PublicKeySize] = {};
-  uint16_t originThrottleSeconds = 0;
-  bool hasOrigin = false;
-  uint8_t order = 0x80;
-  uint8_t leaseUnits = 4;
-  uint8_t literalMode = 0;
-  uint8_t nameBytes = 0;
-  bool shadowFresh = false;
-  uint8_t renewUnits = 0;
+  // One rule never has two of these, so they share the space:
+  uint8_t data[64] = {};               // 07: the channel's name (hasName), up to 31 bytes and a zero
+                                       // 09: the advert's public key (hasOrigin)
+  uint16_t originThrottleSeconds = 0;  // 0A
+  uint8_t hasName = 0;
+  uint8_t hasOrigin = 0;
+  uint8_t literalMode = 0;             // 16
+  uint8_t nameBytes = 0;               // 17
+  uint8_t shadowFresh = 0;             // 15
+  uint8_t renewUnits = 0;              // 18
   uint8_t maxUnits = 0;
+  uint8_t order = 0x80;                // 0D. From here on a change doesn't start the rule afresh
+  uint8_t leaseUnits = 4;              // 14
+
+  static constexpr size_t MaxName = 31;
+  // The name of the channel the rule is for, "" if it has none.
+  const char* channel() const { return hasName ? reinterpret_cast<const char*>(data) : ""; }
+  bool sameAs(const NocRuleMatch& other) const {
+    return memcmp(this, &other, offsetof(NocRuleMatch, order)) == 0;
+  }
 };
+static_assert(offsetof(NocRuleMatch, order) == 64 + 2 + 7, "NocRuleMatch::sameAs() compares padding");
 
 class NocFilterSchema final : public NocFeedRules, public FilterRuleOverlay {
 public:

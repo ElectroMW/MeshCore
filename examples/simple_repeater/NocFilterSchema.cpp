@@ -56,12 +56,13 @@ bool wireName(const uint8_t* bytes, size_t size) {
 }
 
 // The key of a public # channel, worked out from its name as `filter chan add #name`
-// does. False for any other name: a private channel's key can't come from its name.
-bool hashtagKey(const char* name, uint8_t (&key)[CIPHER_KEY_SIZE], uint8_t& tag) {
-  uint8_t secret[PUB_KEY_SIZE], length;
-  memset(key, 0, sizeof(key));
-  if (name[0] != '#' || !parseChannelSpec(name, secret, &length, &tag)) return false;
-  memcpy(key, secret, sizeof(key));
+// does: from its exact bytes. That includes names the owner's store won't take, which are
+// longer or have a comma, '=' or quote in them. False for any other name: a private
+// channel's key can't come from its name.
+bool hashtagKey(const char* name, uint8_t* key, uint8_t& tag) {
+  memset(key, 0, CIPHER_KEY_SIZE);
+  if (name[0] != '#' || !name[1]) return false;
+  deriveChannelKey(name, key, &tag);
   return true;
 }
 
@@ -137,7 +138,10 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
         rule.route_mask = FILTER_ROUTE_FLOOD;
         break;
       case 7:
-        if (!wireText(match.channel, fields, length)) return Decode::Skip;
+        // The owner can't store a name over 15 bytes, so it has to be one whose key can be worked out.
+        if ((length >= FILTER_CHAN_NAME_LEN && fields[0] != '#') ||
+            !wireText(reinterpret_cast<char (&)[NocRuleMatch::MaxName + 1]>(match.data), fields, length)) return Decode::Skip;
+        match.hasName = true;
         rule.chan_flags |= FILTER_CHANFLG_MASK_SET;
         break;
       case 8:
@@ -146,9 +150,9 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
         rule.type_mask_hi = fields[1];
         break;
       case 9: {
-        const uint8_t zero[sizeof(match.origin)] = {};
-        if (length != sizeof(match.origin) || memcmp(fields, zero, sizeof(zero)) == 0) return Decode::Skip;
-        memcpy(match.origin, fields, sizeof(match.origin));
+        const uint8_t zero[mesh::noc::PublicKeySize] = {};
+        if (length != sizeof(zero) || memcmp(fields, zero, sizeof(zero)) == 0) return Decode::Skip;
+        memcpy(match.data, fields, sizeof(zero));
         match.hasOrigin = true;
         break;
       }
@@ -309,7 +313,7 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
     }
     if (hash && (types & ~(FILTER_TYPE_GRP_TXT | FILTER_TYPE_GRP_DATA))) return Decode::Skip;
   } else {
-    const bool alias = rule.chan_mask != 0, named = match.channel[0] != 0;
+    const bool alias = rule.chan_mask != 0, named = match.hasName;
     if ((unsigned)alias + (unsigned)named + (unsigned)hash != 1) return Decode::Skip;
     if (!hash && !rule.sender[0] && !rule.text[0] && !rule.throttle && !rule.hops.flags &&
         !rule.path.count && !rule.len.flags && !rule.regions[0] && !has(0x11) &&
@@ -439,16 +443,7 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
     if (entry.encoding == ClearRule) continue;
     Slot& slot = _slots[entry.slot];
     decodeRule(entry.encoding, entry.fields, entry.size, decoded, match);
-    const bool changed = slot.expires <= now || !sameRule(slot.rule, decoded) ||
-        strcmp(slot.match.channel, match.channel) != 0 ||
-        slot.match.literalMode != match.literalMode ||
-        slot.match.nameBytes != match.nameBytes ||
-        slot.match.shadowFresh != match.shadowFresh ||
-        slot.match.renewUnits != match.renewUnits ||
-        slot.match.maxUnits != match.maxUnits ||
-        slot.match.hasOrigin != match.hasOrigin ||
-        slot.match.originThrottleSeconds != match.originThrottleSeconds ||
-        memcmp(slot.match.origin, match.origin, sizeof(match.origin)) != 0;
+    const bool changed = slot.expires <= now || !sameRule(slot.rule, decoded) || !slot.match.sameAs(match);
     // A refresh of an unchanged, live, renewing rule must not shorten a lease
     // that drops have already extended.
     const uint64_t keptExpiry = (!changed && match.renewUnits) ? slot.expires : 0;
@@ -456,7 +451,7 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
       clearAdvertBudgets(entry.slot);
       slot.rule = decoded;
       slot.match = match;
-      slot.hasKey = hashtagKey(match.channel, slot.key, slot.keyTag);
+      slot.hasKey = hashtagKey(match.channel(), slot.key, slot.keyTag);
     }
     memcpy(slot.publisher, part.publisher, sizeof(slot.publisher));
     slot.schema = part.schema;
@@ -607,7 +602,7 @@ bool NocFilterSchema::matchesVerifiedOrigin(int index, const uint8_t* advertKey)
   if ((slot.rule.chan_flags & FILTER_CHANFLG_HASH_SET) && !_filter.nocChannelHashEnabled()) return false;
   if (slot.match.originThrottleSeconds && !advertKey) return false;
   return !slot.match.hasOrigin ||
-         (advertKey && memcmp(slot.match.origin, advertKey, sizeof(slot.match.origin)) == 0);
+         (advertKey && memcmp(slot.match.data, advertKey, mesh::noc::PublicKeySize) == 0);
 }
 
 void NocFilterSchema::clearAdvertBudgets(size_t slot) {
@@ -638,7 +633,7 @@ bool NocFilterSchema::admitsAdvert(int index, const uint8_t* advertKey, uint64_t
 // The channel a rule names, while the owner hasn't stored one of that name. Once the
 // owner does, theirs is used.
 bool NocFilterSchema::derivedChannel(const Slot& slot, mesh::GroupChannel& channel) const {
-  if (!slot.hasKey || _filter.findChannel(slot.match.channel)) return false;
+  if (!slot.hasKey || _filter.findChannel(slot.match.channel())) return false;
   memset(channel.secret, 0, sizeof(channel.secret));
   memcpy(channel.secret, slot.key, sizeof(slot.key));
   channel.hash[0] = slot.keyTag;
@@ -653,7 +648,7 @@ bool NocFilterSchema::unstoredChannel(int index, uint8_t tag, mesh::GroupChannel
 // The rule can't match anything until the owner adds a channel it names.
 bool NocFilterSchema::lacksChannel(const Slot& slot) const {
   if (!(slot.rule.chan_flags & FILTER_CHANFLG_MASK_SET)) return false;
-  if (slot.match.channel[0]) return !slot.hasKey && !_filter.findChannel(slot.match.channel);
+  if (slot.match.hasName) return !slot.hasKey && !_filter.findChannel(slot.match.channel());
   for (size_t i = 0; i < AliasCount; ++i) {
     if ((slot.rule.chan_mask & (1u << i)) && _filter.findChannel(ChannelAliases[i])) return false;
   }
@@ -662,11 +657,11 @@ bool NocFilterSchema::lacksChannel(const Slot& slot) const {
 
 bool NocFilterSchema::matchesChannel(int index, const mesh::GroupChannel& channel) {
   const Slot& slot = _slots[_ordered[index]];
-  if (slot.match.channel[0]) {
+  if (slot.match.hasName) {
     // Another feature, such as the bot, can hold the key of a channel the owner hasn't stored.
     mesh::GroupChannel derived;
     if (derivedChannel(slot, derived)) return memcmp(derived.secret, channel.secret, sizeof(channel.secret)) == 0;
-    const auto* local = _filter.findChannel(slot.match.channel);
+    const auto* local = _filter.findChannel(slot.match.channel());
     return local && memcmp(local->secret, channel.secret, sizeof(channel.secret)) == 0;
   }
 
