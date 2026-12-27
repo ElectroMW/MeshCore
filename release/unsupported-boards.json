@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "comment": "Boards each release type cannot build. The release workflow leaves these targets out; scripts/release_boards.py writes the README section from this file. Special builds left out on purpose (bridge, observer, room_hybrid, OTA) are not listed here. Facts below were taken from GitHub builds of the branch heads on 26 Dec 2026 and must be re-checked at release time, because sizes change.",
+  "comment": "Boards each release type cannot build. The release workflow leaves these targets out; scripts/release_boards.py writes the README section from this file. Special builds left out on purpose (bridge, observer, room_hybrid, OTA) are not listed here. The evidence line says which build each fact comes from. They must be re-checked at release time, because sizes change.",
   "upstream_release": {
     "version": "v1.19.0",
     "commit": "cc2c3fa0e7e4af94dc0baeb966501174dc1538cf"
@@ -34,78 +34,54 @@
         "board": "Seeed Wio-E5 dev board",
         "role": "repeater",
         "reason": "stm32-flash",
-        "over_by_bytes": 75024,
-        "evidence": "GitHub build of bbn-brew 3c307c7c: linker says region FLASH overflowed by 75024 bytes"
+        "over_by_bytes": 99244,
+        "evidence": "GitHub build of bbn-brew 5508e5e1 (run 52139670000): linker says region FLASH overflowed by 99244 bytes"
       },
       {
         "target": "wio-e5-mini_repeater",
         "board": "Seeed Wio-E5 mini",
         "role": "repeater",
         "reason": "stm32-flash",
-        "over_by_bytes": 82232,
-        "evidence": "GitHub build of bbn-brew 3c307c7c: linker says region FLASH overflowed by 82232 bytes"
+        "over_by_bytes": 106444,
+        "evidence": "GitHub build of bbn-brew 5508e5e1 (run 52139670000): linker says region FLASH overflowed by 106444 bytes"
       },
       {
         "target": "RAK_3x72_repeater",
         "board": "RAKwireless RAK3172 (RAK3x72)",
         "role": "repeater",
         "reason": "stm32-flash",
-        "over_by_bytes": 74872,
-        "evidence": "GitHub build of bbn-brew 3c307c7c: linker says region FLASH overflowed by 74872 bytes"
+        "over_by_bytes": 99108,
+        "evidence": "GitHub build of bbn-brew 5508e5e1 (run 52139670000): linker says region FLASH overflowed by 99108 bytes"
       },
       {
         "target": "Tiny_Relay_repeater",
         "board": "Tiny Relay",
         "role": "repeater",
         "reason": "stm32-flash",
-        "over_by_bytes": 74880,
-        "evidence": "GitHub build of bbn-brew 3c307c7c: linker says region FLASH overflowed by 74880 bytes"
+        "over_by_bytes": 99108,
+        "evidence": "GitHub build of bbn-brew 5508e5e1 (run 52139670000): linker says region FLASH overflowed by 99108 bytes"
       },
       {
         "target": "LilyGo_T3_STM32_repeater",
         "board": "LilyGo T3-STM32",
         "role": "repeater",
         "reason": "stm32-compile",
-        "evidence": "GitHub build of bbn-brew 3c307c7c: SpamScorer.cpp fails to compile for the STM32 target (macro \"bit\" clashes with the Arduino core); the same board is over its flash by about 76 KB on noc-schema-01"
+        "evidence": "GitHub build of bbn-brew 5508e5e1 (run 52139670000): SpamScorer.cpp fails to compile for the STM32 target (macro \"bit\" clashes with the Arduino core); the same board is over its flash by about 76 KB on noc-schema-01"
       },
       {
         "target": "LilyGo_T3_STM32_repeater_ina219",
         "board": "LilyGo T3-STM32 with INA219 power monitor",
         "role": "repeater",
         "reason": "stm32-compile",
-        "evidence": "GitHub build of bbn-brew 3c307c7c: SpamScorer.cpp fails to compile for the STM32 target (macro \"bit\" clashes with the Arduino core); the same board is over its flash by about 76 KB on noc-schema-01"
+        "evidence": "GitHub build of bbn-brew 5508e5e1 (run 52139670000): SpamScorer.cpp fails to compile for the STM32 target (macro \"bit\" clashes with the Arduino core); the same board is over its flash by about 76 KB on noc-schema-01"
       },
       {
         "target": "nucleo_wl55jc_repeater",
         "board": "ST NUCLEO-WL55JC dev board",
         "role": "repeater",
         "reason": "stm32-flash",
-        "over_by_bytes": 71808,
-        "evidence": "GitHub build of bbn-brew 3c307c7c: linker says region FLASH overflowed by 71808 bytes"
-      },
-      {
-        "target": "LilyGo_TLora_V2_1_1_6_repeater",
-        "board": "LilyGo T-LoRa V2.1-1.6",
-        "role": "repeater",
-        "reason": "esp32-app-slot",
-        "over_by_bytes": 37333,
-        "evidence": "GitHub build of bbn-brew 3c307c7c: program size 2003413 bytes is greater than the maximum allowed 1966080 bytes (min_spiffs app slot)"
-      },
-      {
-        "target": "Station_G2_companion_radio_ble",
-        "board": "B&Q Station G2",
-        "role": "companion",
-        "reason": "companion-too-big",
-        "over_by_bytes": 17109,
-        "evidence": "GitHub build of standard MeshCore v1.19.0 (cc2c3fa0): program size 1327829 bytes, limit 1310720. Applies to BBN Brew once companions use the standard flash layout again"
-      },
-      {
-        "target": "Station_G3_ESP32_companion_radio_ble",
-        "board": "B&Q Station G3",
-        "role": "companion",
-        "reason": "companion-too-big",
-        "over_by_bytes": 18689,
-        "evidence": "GitHub build of standard MeshCore v1.19.0 (cc2c3fa0): program size 1329409 bytes, limit 1310720. Applies to BBN Brew once companions use the standard flash layout again"
+        "over_by_bytes": 96028,
+        "evidence": "GitHub build of bbn-brew 5508e5e1 (run 52139670000): linker says region FLASH overflowed by 96028 bytes"
       }
     ],
     "noc-schema-01": [

@@ -19,6 +19,11 @@ on:
         required: true
         default: heltec_v4_repeater RAK_4631_repeater
         type: string
+      expect_too_big:
+        description: Targets from the list above that should be too big for their board. Too big then counts as a pass
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -35,6 +40,7 @@ jobs:
         env:
           INPUT_REF: ${{ inputs.ref }}
           INPUT_TARGETS: ${{ inputs.targets }}
+          INPUT_TOO_BIG: ${{ inputs.expect_too_big }}
         run: |
           set -euo pipefail
           ref="$INPUT_REF"
@@ -56,7 +62,15 @@ jobs:
               exit 1
             fi
           done
-          matrix=$(printf '%s\n' "${list[@]}" | sort -u | jq -R --arg ref "$ref" '{ref: $ref, target: .}' | jq -sc '{include: .}')
+          read -r -a too_big <<< "${INPUT_TOO_BIG//,/ }"
+          for t in "${too_big[@]}"; do
+            if [[ " ${list[*]} " != *" $t "* ]]; then
+              echo "::error::every expect_too_big target must also be in targets"
+              exit 1
+            fi
+          done
+          matrix=$(printf '%s\n' "${list[@]}" | sort -u | jq -R --arg ref "$ref" --arg big " ${too_big[*]} " \
+            '. as $t | {ref: $ref, target: $t, too_big: ($big | contains(" " + $t + " "))}' | jq -sc '{include: .}')
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "Building ref '$ref' for: ${list[*]}" >> "$GITHUB_STEP_SUMMARY"
 
@@ -105,7 +119,9 @@ jobs:
         uses: ./.github/actions/setup-build-environment
 
       - name: Build
+        id: build
         env:
+          EXPECT_TOO_BIG: ${{ matrix.too_big }}
           PIO_TARGET: ${{ matrix.target }}
           COMMIT: ${{ steps.ref.outputs.commit }}
         run: |
@@ -114,13 +130,28 @@ jobs:
             echo "::error::HEAD $(git rev-parse HEAD) is not the requested commit $COMMIT"
             exit 1
           fi
-          nice pio run -e "$PIO_TARGET" -j 2 2>&1 | tee firmware-build.log
+          if ! nice pio run -e "$PIO_TARGET" -j 2 2>&1 | tee firmware-build.log; then
+            # Only "too big" counts, and only for a listed board. Any other failure still fails.
+            why=$(grep -m1 -E "region .?FLASH'? overflowed by|program size \([0-9]+ bytes\) is greater than maximum allowed" firmware-build.log || true)
+            if [[ "$EXPECT_TOO_BIG" == true && -n "$why" ]]; then
+              echo "::notice title=$PIO_TARGET is too big, as expected::${why##*: }"
+              echo "### $PIO_TARGET: too big for its board, as expected" >> "$GITHUB_STEP_SUMMARY"
+              echo "built=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            exit 1
+          fi
+          if [[ "$EXPECT_TOO_BIG" == true ]]; then
+            echo "::warning title=$PIO_TARGET now fits::It was expected to be too big. Take it off the unsupported list."
+          fi
+          echo "built=true" >> "$GITHUB_OUTPUT"
           # ESP32 builds produce partitions.bin; those also get the merged image.
           if [[ -f ".pio/build/$PIO_TARGET/partitions.bin" ]]; then
             nice pio run -e "$PIO_TARGET" -t mergebin 2>&1 | tee -a firmware-build.log
           fi
 
       - name: Package
+        if: steps.build.outputs.built == 'true'
         env:
           PIO_TARGET: ${{ matrix.target }}
           COMMIT: ${{ steps.ref.outputs.commit }}
@@ -173,6 +204,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload firmware
+        if: steps.build.outputs.built == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: bench-${{ matrix.target }}-${{ steps.ref.outputs.short }}
