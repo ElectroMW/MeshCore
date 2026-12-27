@@ -1441,6 +1441,10 @@ void MyMesh::clearStats() {
   ((SimpleMeshTables *)getTables())->resetStats();
 }
 
+bool MyMesh::adminPasswordIsDefault() const {
+  return strncmp(_prefs.password, ADMIN_PASSWORD, sizeof(_prefs.password) - 1) == 0;
+}
+
 void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply,
                            const ClientInfo *client, Stream *usb) {
   if (region_load_active) {

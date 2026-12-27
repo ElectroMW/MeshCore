@@ -74,6 +74,7 @@ To end the lockout, use it for `reboot`: the repeater keeps the time of your las
 - A code runs one command, once, and lasts two minutes. Asking again shows the same code and the time it has left.
 - No reply to a confirm? Send it again. If the command already ran, you get `Error: code already used. Its command ran once, not again: check the setting`. After a `reboot`, the code is forgotten and you get the wrong-code error.
 - The command can be up to 113 characters (110 if your app adds a prefix such as `ab|`).
+- `identity sign` works this way too, with a challenge of up to 49 bytes.
 - `region load` can't be used this way, and nothing can while a region load is open.
 - Answers are limited: a code is shown at most four times, and there are at most four error answers in two minutes. A correct code with a command always works. If the repeater goes quiet, wait two minutes.
 - The time of your last ordinary command isn't changed, so ordinary commands stay locked out until you end the lockout.
@@ -535,26 +536,32 @@ Refer to the node's manual for the correct settings to use.
 
 ---
 
-#### Sign an owner-proof challenge with this node's identity
+#### Sign an owner-proof challenge with this node's identity (repeater only)
 **Usage:** `identity sign <data_hex>`
 
 **Parameters:**
-- `data_hex`: 1-64 bytes encoded as hex
+- `data_hex`: 1-64 bytes encoded as hex. A site that wants proof gives you this.
 
-**Returns:** Ed25519 signature encoded as hex
+**Who can use it:**
+- **The USB serial console.** Returns `> <signature>`: 128 hex digits, lower case.
+- **A logged-in admin over the mesh.** Returns `> <signature> <admin key>`, where the last part is the first 8 bytes of that admin's public key as 16 hex digits. While the admin password is still the default, it answers `Error: the admin password is still the default. Change it first: password <new password>`.
 
-**Only from the USB serial console.** Over the radio, from a fleet job or from the Ethernet console it
-answers `Error: identity sign works only from the USB serial console`. Repeaters only.
+Anyone else, including a guest, a read-only or a read-write login, the Ethernet console, fleet jobs and scripts, can't use it.
 
-Verify against the node's public key and this exact 128-byte message.
+**A proof made over the mesh shows that an admin asked, not that they own the repeater.** Anyone with the admin password can make one. Changing the password doesn't remove admins who logged in before: `get acl` on the USB console lists them, and `setperm <public key> 0` removes one. A proof made over USB shows that someone had the repeater connected to their computer.
 
-1. ASCII `MeshCore owner proof v1` followed by one NUL byte.
-2. One byte containing the challenge length.
-3. The decoded challenge bytes, followed by zero bytes to reach 128 bytes.
+**Checking a proof.** It's an ordinary Ed25519 signature, by the node's identity key, over exactly 128 bytes:
 
-This uses ordinary Ed25519 over the entire message. The message is always 128
-bytes, and the signed bytes of a MeshCore advert are at most 68, so a signature
-from this command is never one that a MeshCore packet accepts.
+| Bytes | From USB (v1) | Over the mesh (v2) |
+|---|---|---|
+| 0-23 | `MeshCore owner proof v1` and a NUL byte | `MeshCore owner proof v2` and a NUL byte |
+| 24 | Challenge length, 1-64 | The same |
+| 25-88 | The challenge, then zero bytes | The same |
+| 89 | 0 | 1 |
+| 90-97 | Zero bytes | First 8 bytes of the asking admin's public key |
+| 98-127 | Zero bytes | Zero bytes |
+
+The signed bytes of a MeshCore advert are at most 68, so a signature from this command is never one that a MeshCore packet accepts. Never accept a signature over the bare challenge. `owner_proof_vectors.json`, next to this command's test, has examples made with test keys.
 
 ---
 
