@@ -10,9 +10,6 @@
 
 #ifdef KEEP_STOCK_SETTINGS
   fs::FS* startSettings();   // see docs/keep_stock_settings.md
-  bool loadIdentity(IdentityStore& store, mesh::LocalIdentity& id);
-#else
-  static bool loadIdentity(IdentityStore& store, mesh::LocalIdentity& id) { return store.load("_main", id); }
 #endif
 
 StdRNG fast_rng;
@@ -90,7 +87,7 @@ void setup() {
 #else
   #error "need to define filesystem"
 #endif
-  if (!loadIdentity(store, the_mesh.self_id)) {
+  if (!store.load("_main", the_mesh.self_id)) {
     MESH_DEBUG_PRINTLN("Generating new keypair");
     the_mesh.self_id = radio_new_identity();   // create new random identity
     int count = 0;

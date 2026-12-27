@@ -133,6 +133,7 @@ public:
   }
   bool begin() { return mount() || format(); }
   bool mounted() const { return _fs && SPIFFS_mounted(_fs.get()); }
+  spiffs* raw() { return _fs.get(); }
   void end() { if (_fs) SPIFFS_unmount(_fs.get()); _fs.reset(); }
 
   bool put(const std::string& name, const Bytes& data) {

@@ -48,8 +48,8 @@ static Files filesIn(Spiffs& fs) {
 
 // One start of a repeater build. Every build does the same, apart from where
 // its settings are and whether it has our code: mount, load or make an
-// identity, carry on. With our code it's startSettings() and loadIdentity() in
-// StockSettingsEsp32.cpp.
+// identity, carry on. With our code it's startSettings() in
+// StockSettingsEsp32.cpp, and IdentityStore::load().
 static StockResult startOnce(Chip& chip, const StockLayout& l, Rng& r, Files& files, bool our_code = true,
                              StockMode mode = STOCK_TRY) {
   StockResult res = STOCK_NONE;
