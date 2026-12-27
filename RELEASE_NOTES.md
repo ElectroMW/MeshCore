@@ -1,20 +1,57 @@
-# Release notes: NOC schema 02, v1.1.0
+# Release notes: BBN Brew
 
-This is [NOC schema 01](https://github.com/ElectroMW/MeshCore/releases) with Dale Ruane's filtering. It's standard
-MeshCore v1.19.0 with these additions for repeaters:
+BBN Brew is standard MeshCore v1.19.0 with everything in this fork. The packet filter, spam scorer, flow guard,
+airtime control, request limits, clock sync and NOC receiver are the same as in
+[NOC schema 02](https://github.com/ElectroMW/MeshCore/releases). BBN Brew adds, for repeaters:
 
-- a **packet filter**, to choose what your repeater passes on
-- a **spam scorer**, to drop floods of junk messages. It's Dale's, and replaces the one in schema 01
-- a **flow guard**, **airtime control** and **request limits**, for a busy mesh
-- **clock sync** from the mesh, for repeaters with no clock of their own
-- a **NOC receiver**, to take filter rules from a network operations centre (NOC) you trust
+- **fleet management**: one message on a private channel runs commands on many repeaters (`fleet`)
+- a **battery gate**, which stops relaying while the battery is low (`battery`)
+- **ham mode**, for licensed amateurs (`ham`), and a small **chat bot** (`bot`)
+- **power settings**: processor speed (`set cpu.freq`), and finer control of listening in bursts to save power (`set radio.rxps`)
+- **dead-pair backoff** (`filter deadpair`) and an `rssi=` condition for filter rules
+- the **`any` region**, for scoped messages whose region your repeater doesn't know ([ANY_REGION.md](./ANY_REGION.md))
+- **Out of Hours** adverts, also on room servers ([OUT_OF_HOURS.md](./OUT_OF_HOURS.md))
+- **MQTT observer** builds for some Wi-Fi boards, `sys`, `identity sign` over USB, and a way back in for an admin whose
+  commands are refused because of a wrong clock
 
-The filter starts switched on, but with no rules, so it drops nothing. The flow guard counts traffic and changes nothing.
-Everything else waits until you set it up. The [README](./README.md) says more about each one. Room servers and companion radios get
-standard MeshCore, with the two fixes below.
+A power cut while settings are being saved is now far less likely to lose them. When a save fails, the reply
+says `NOT SAVED`.
 
-It also has two fixes from the main MeshCore project that came after v1.19.0: one for radios with the
-SX1262 chip that stop receiving (PR 3824), and one for safer detection of sensors (PR 4067).
+## If you have BBN Brew 0.3.2 or 0.3.3
+
+**Your settings come with you:** the identity, name, radio, passwords, regions, Out of Hours, filter rules, spam mode and
+threshold, `qos`, `req`, clock sync, battery, fleet, ham, bot and MQTT. The first start moves most of them into one new file.
+
+**You need to be near the repeater to update it.** Updates over LoRa and over the internet are gone. Bluetooth (nRF52)
+and Wi-Fi (ESP32) replace them, and both need someone nearby. Follow [How to install](#how-to-install): the steps from
+standard MeshCore are the same ones.
+
+**What has gone**
+
+- The second radio (`radio2`).
+- Updates over LoRa and online, and spam models sent over LoRa (`ota`, `model`). The new spam model is part of the firmware.
+- Bluetooth companion firmware for the Station G2 and Station G3. The USB companion is still there.
+- `identity sign` on room servers and sensors. Repeaters keep it.
+- Repeater firmware for the LilyGo T-LoRa V2.1-1.6 and the STM32 boards: see
+  [Boards this build doesn't support](./README.md#boards-this-build-doesnt-support).
+
+**What may work differently**
+
+- **Transmit power has a limit on some boards.** Station G2: 19 dBm. Meshnology W12: 13 dBm. E22P boards: 20 dBm. A higher
+  saved power becomes the limit. These are the settings of the radio chip; the board's amplifier adds to them.
+- **An SX1276 radio saved at 18 or 19 dBm sends at 17.** The chip can't do 18 or 19. Set 20 if you want more and your licence allows it.
+- **Listening in bursts:** a power-saving level you saved as a plain number (`radio.rxps`) now listens longer each time, so that it
+  hears every standard sender. It uses more power than before.
+- **Amplifier power saving is off** unless you turn it on.
+- **The spam filter learns names again** after the update. That takes an hour, not a day. Your threshold is kept: the score
+  still runs from 0 to 100, but the new model is meant for 90. If you had set another value, look at `filter spam last` for
+  a few days, or send `filter spam threshold 90`.
+- **A request threshold of 101** (never) becomes 100, the highest there is now.
+
+**Going back to 0.3 loses the settings that were moved.** Its filter rules, spam, `qos`, `req`, clock sync, battery, fleet,
+ham and bot settings start from their defaults. The identity, name, radio, passwords, regions, Out of Hours and MQTT settings
+stay. If you then return to this version, it finds the moved settings again, and ignores changes you made to them on 0.3.
+Save the replies to `filter list`, `filter chan list` and the rest before you update if you might go back.
 
 ## Before you start
 
@@ -114,7 +151,7 @@ a USB drive: copy the `--nrf52.uf2` file to it. If no drive appears, press **RES
 listed there, USB wipes its identity and settings.
 
 1. Open the [flasher](https://meshcore-flasher.thebuzzard.uk) in Chrome or Edge. For **Firmware type**, choose
-   the NOC schema 02 entry. Then choose this release and your board, connect the board, and follow the page.
+   the BBN Brew entry. Then choose this release and your board, connect the board, and follow the page.
 2. nRF52 and RP2040 boards can use the `.uf2` file instead. Put the board in update mode, so that it
    appears as a USB drive, then copy the file to it. On most nRF52 boards, press **RESET** twice quickly.
    On most RP2040 boards, hold **BOOTSEL** while you plug it in.
@@ -133,9 +170,7 @@ listed there, USB wipes its identity and settings.
 
 These are for repeaters. On a room server, send `ver` and check that the build date has changed.
 
-1. **Check the version.** Send `noc caps`. The reply should include `fw=schema-02-v1.1.0`. If it's
-   `Unknown command`, the repeater is still on its old firmware. (`ver` doesn't settle it: it says
-   `v1.19.0`, as standard MeshCore does.)
+1. **Check the version.** Send `ver`. The reply should end with `[BBN Brew ...]` and the version of this release.
 2. **Check the identity.** The name and `get public.key` should be the same as before.
 3. **Set the clock.** Use the clock sync button in the MeshCore app. Over USB, send
    `time <UTC Unix seconds>` instead. Then `noc caps` should end with `clock=ok`.
@@ -156,15 +191,19 @@ To write your own rules, start with [FILTER.md](./FILTER.md#quick-start).
 - **Many boards forget the time.** nRF52 and RP2040 boards with no clock chip or GPS lose it at every
   restart, including the one after an update. ESP32 boards lose it in a power cut. NOC rules do nothing until
   the clock is set again.
-- **Coming from schema 01:** your spam mode and threshold are kept, and learning starts again. This scorer is
+- **Coming from NOC schema 01:** your spam mode and threshold are kept, and learning starts again. This scorer is
   meant to run at a threshold of 90, not schema 01's 80. **Using `drop` or `shadow`? Send `filter spam threshold 90`.**
   If you never set either, send `filter spam default` instead.
+- **Going to version 1.0.0 of NOC schema 01 or 02:** first delete filter rules that have `rssi=` together with `src=`, `dst=`,
+  `peer=` or `srcname=`. Those versions know `rssi=` but not the others, so such a rule would act on more messages than you meant.
+- **Out of Hours on a repeater that restarts every night,** or that only has power by day: with a window at night it may
+  never send its own adverts. Set the start and end to the same hour to turn the window off.
 - **If you fill the filter completely on a RAK4631**, it may not all save. `settings` then says `NOT SAVED`.
 
 ## How to go back
 
 You can return to standard MeshCore. Use v1.19.0 or later, because older versions may not read the settings
-saved by this one. The filter, spam, clock sync and NOC settings stop working.
+saved by this one. The settings of everything BBN Brew adds stop working.
 
 - **ESP32 over Wi-Fi:** this keeps the identity and settings, on every board. Use the same steps as above, with
   the standard file that does **not** have `merged` in its name.

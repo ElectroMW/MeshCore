@@ -1,12 +1,12 @@
-# MeshCore: Remote-Configurable Repeater Firmware (NOC schema 02)
+# MeshCore: BBN Brew
 
-This is a feature fork of [MeshCore](https://github.com/meshcore-dev/MeshCore).
-This release, **NOC schema 02**, is stock MeshCore v1.19.0 plus jhuebert's packet filter, Dale Ruane's
-additions to it,
-his mesh clock sync and the NOC receiver, plus two upstream fixes, and nothing more. Everything else
-(clients, protocols, build system) is the same as upstream; see the
-[upstream README](https://github.com/meshcore-dev/MeshCore#readme) for the general
+BBN Brew is a feature fork of [MeshCore](https://github.com/meshcore-dev/MeshCore) for the BBN community and anyone else
+who wants the same tools. It is standard MeshCore v1.19.0 plus everything in this fork: jhuebert's packet filter and
+repeater features, Dale Ruane's filtering, the NOC receiver, and BBN's own additions. The clients and protocols are
+the same as upstream; see the [upstream README](https://github.com/meshcore-dev/MeshCore#readme) for the general
 project, hardware support, and getting-started guide.
+
+`ver` shows both versions: `v1.19.0 (Build: ...) [BBN Brew ...]`.
 
 **Installing it?** Follow the **[release notes](./RELEASE_NOTES.md)** from the top. They cover saving your
 repeater's identity, choosing the right file, installing it, and what to do afterwards.
@@ -57,6 +57,19 @@ hears (`clock mesh on`; off by default). With the NOC, use `clock mesh mode trus
 and pin up to 3 of your own nodes' keys with `clock mesh trusted add`.
 Guide: **[MESHCLOCK.md](./MESHCLOCK.md)**.
 
+### Only in BBN Brew
+
+- **Fleet management** (`fleet`): one message on a private channel runs commands on many repeaters. It can't change
+  passwords or permissions, read or set the private key, sign, erase, or use admin recovery.
+- **Battery gate** (`battery`), **ham mode** (`ham`), **chat bot** (`bot`) and **power settings** (`set cpu.freq`, `set radio.rxps`).
+- **Dead-pair backoff** and `rssi=` rules in the packet filter. See [FILTER.md](./FILTER.md).
+- **The `any` region**: [ANY_REGION.md](./ANY_REGION.md).
+- **Out of Hours adverts**: [OUT_OF_HOURS.md](./OUT_OF_HOURS.md).
+- **MQTT observer** builds, for boards with Wi-Fi.
+
+Everything here is off until you turn it on, except the `any` region, which lets scoped messages of unknown regions through
+unless you deny it.
+
 ### The `settings` command
 
 `settings` tells you whether the repeater's saved settings are safe: `> saved`,
@@ -85,7 +98,7 @@ There are three releases, each built from its own branch:
 | NOC schema 01 | jhuebert's packet filtering and the NOC feed, nothing more | `repeater-filter-noc-schema-01` | `noc-schema-01-v*` |
 | NOC schema 02 | Schema 01 plus Dale's filtering | `repeater-filter-noc-schema-02` | `noc-schema-02-v*` |
 
-This README describes NOC schema 02.
+This README describes BBN Brew.
 
 <!-- unsupported-boards:start -->
 ## Boards this build doesn't support

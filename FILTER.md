@@ -133,6 +133,7 @@ by spaces. Values containing spaces go in double quotes: `text="^RX in place"`.
 | `hops` | interval | Flood hop count (direct packets never match) |
 | `len` | interval | Payload size in bytes |
 | `snr` | interval, dB | Signal-to-noise ratio of the packet at your repeater |
+| `rssi` | interval, dBm | Signal strength of the packet at your repeater |
 | `src` | 2 hex digits (comma-combine, up to 4) | Source hash byte carried by `req`, `response`, `msg` and `path` packets |
 | `path` | `[^]HEX>HEX>…[$]` | Repeater IDs on the flood path (see [path examples](#path)) |
 | `hsize` | `1..4` (comma-combine) | Path ID size used by the packet. `4` is accepted for completeness but is reserved by the protocol and never appears on air |
@@ -170,10 +171,9 @@ is rounded to the nearest one (`snr=-8.5` means −8.50 dB; `snr=-8.6` becomes
 predicates (`hops=`, `len=`) are unsigned and top out at 32767; the endpoints you
 can usefully write are much lower than that.
 
-There is no `rssi=` condition in this build. `filter add rssi=...` answers
-`Err - rssi is not supported in this build`. A rule that another build saved with an
-`rssi=` condition is kept but does not act: see
-[Rules saved with an rssi condition](#rules-saved-with-an-rssi-condition).
+`rssi=` works the same way on the signal strength at your repeater, in whole dBm: `rssi=[*,-110]` is -110 dBm
+or weaker. NOC schema 01 and 02 don't have it. A repeater moved to one of those keeps such a rule,
+but the rule never matches there.
 
 ## Channels, senders, and message text
 
@@ -401,6 +401,7 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter spam feed` / `feed on` / `feed off` | Show or set whether a NOC you trust may set what you haven't (saved; default off) |
 | `filter spam last [model] [<skip>]` | The latest flagged messages, without their text |
 | `filter spam reset` | Zero the spam scorer counters and the list; learned state stays |
+| `filter deadpair [on\|off\|clear]` | Dead-pair backoff (saved; off by default): when requests from one node to another have gone unanswered at least 8 times over 2 hours, relay only one an hour until a reply comes. On its own it shows the counts |
 | `filter flow ...` | The flow guard: see [FLOW.md](./FLOW.md#command-reference) |
 | `qos`, `req`, `monitor` | Not `filter` commands: see [Airtime control and request limits](#airtime-control-and-request-limits) |
 | `settings` | Says whether the repeater's settings are saved. Changes nothing. Not a `filter` command: see [Checking that your settings are saved](#checking-that-your-settings-are-saved) |
@@ -1038,22 +1039,6 @@ bad values, reset` for a feature that started again from its defaults, and
 are written back with every save, so a move to another build and back loses
 nothing). If you change a setting and then cut the power, run `settings` first.
 
-## Rules saved with an rssi condition
-
-Some other builds based on jhuebert's filter have an `rssi=` condition. This one
-doesn't. If your repeater ran such a build before, a rule saved with one is **kept, but
-never matches**, because dropping just the condition would make the rule act on more
-packets than you meant.
-
-- `filter` ends with `; N unsupported` when there are such rules.
-- `filter list` and `filter get <idx>` put the word `unsupported` straight after the
-  action, for example `1: forward unsupported type=advert rssi=[-100,-60]`.
-- **A `forward` rule like this no longer protects its traffic.** The drop rules below it
-  now catch what it used to let through. Change those, or turn them off with
-  `filter disable <idx>`.
-- To remove one: `filter del <idx>`, or `filter replace <idx> ...` with a rule that
-  uses conditions this build has.
-
 ## Limits and good-to-knows
 
 | Limit | Value |
@@ -1157,16 +1142,17 @@ the file.
   sequence of fields in the same shape (u16le id, u16le length, raw
   primitive bytes); a channel or rule is a nested message.
   In the filter message, field 1 is the filter enabled flag, field 2 the advert
-  window, repeated fields 3 and 4 are channels and rules, field 5 an old dead-pair
-  switch (kept and written back, no effect in this build), field 6 the spam mode, field
+  window, repeated fields 3 and 4 are channels and rules, field 5 the dead-pair
+  switch, field 6 the spam mode, field
   7 the spam threshold field `0x8000` repeats the forwarding-pause keys, `0x8001` is the spam feed switch and
   `0x8002` says which of fields 6 and 7 you set (1 the mode, 2 the threshold; missing means both). A rule
   that carries an `rssi` condition (fields 30 to 32) keeps it. In a rule, fields `0x8000` and `0x8001` hold
   `src=`, `dst=`, `peer=` and `srcname=`.
 - Field ids are append-only within each message and are never reused. Unknown
   fields inside a group are skipped, so a newer file loads on older firmware.
-- **Groups of features this build doesn't have** (battery 2, fleet 3, bot 4, radio2 6,
-  ham 7, MQTT observer 8) are kept as they are and written back with every save, up to
+- Battery is group 2, fleet 3, bot 4 and ham 7. Group `0x8011` says that the spam, `qos` and `req`
+  settings of BBN Brew 0.3 have been taken over.
+- **Groups of features this build doesn't have** (radio2 6, MQTT observer 8) are kept as they are and written back with every save, up to
   24 groups and 16,384 bytes in all. If one doesn't fit, `settings` says `LOST`. Moving to a build that has
   them brings them back.
 - **Damaged files.** A group with a bad checksum, or a group id that appears twice,
@@ -1382,7 +1368,7 @@ filter stats
 |---|---|
 | Typo in a command did nothing | Nothing is ignored any more: a command with an unexpected extra word, unbalanced quotes, or an over-long line is refused with `Err - usage` and changes nothing |
 | A channel is missing from `filter chan list` | The store holds more than fits one reply: the listing ends with `next=N`; run `filter chan list N` for the rest |
-| `filter list` stops at a `...` line, or a rule ends with `..` | The listing did not fit one reply: run `filter list <last-index + 1>` (the number after the last line shown) for the rest. A rule ending in `..` was too large for its line: `filter get <idx>` shows more of it. A rule marked `unsupported` was saved with an `rssi=` condition by another build and does not act: see [Rules saved with an rssi condition](#rules-saved-with-an-rssi-condition) |
+| `filter list` stops at a `...` line, or a rule ends with `..` | The listing did not fit one reply: run `filter list <last-index + 1>` (the number after the last line shown) for the rest. A rule ending in `..` was too large for its line: `filter get <idx>` shows more of it. |
 | Rule gets no hits | Is the filter on (`filter on`)? Is the rule enabled? Did an earlier rule match first? |
 | Sender/text never matches | Can the repeater decrypt the channel? Is it group text? Are you matching the right field (sender without colon, text without name)? |
 | A `sender=^........$`-style length rule misses a name | `.` counts UTF-8 bytes, not characters, so accented letters and symbols count as several. Match `text=`/`len=`/`hops=` instead, or a byte-length pattern. See [Unicode and emoji notes](#unicode-and-emoji-notes) |
