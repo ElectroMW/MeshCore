@@ -437,7 +437,35 @@ static Bytes feedPart(const mesh::LocalIdentity& noc, uint32_t revision, const B
   return wire(PAYLOAD_TYPE_GRP_DATA, p, 1 + mesh::Utils::encryptThenMAC(secret, p + 1, plain.data(), plain.size()));
 }
 
+// One of the feed's rules, and what it does to the last message on #far.
+struct FarRule { const char* what; Bytes rule[2]; const char* count; bool drops; };   // [0] has nothing to do with #far
+static Bytes named(const char* name) { Bytes b{uint8_t(strlen(name))}; b.insert(b.end(), name, name + strlen(name)); return b; }
+static Bytes feedRule(uint8_t kind, std::initializer_list<Bytes> fields) {
+  Bytes b{kind, 1, 0x31};
+  for (const Bytes& f : fields) b.insert(b.end(), f.begin(), f.end());
+  b[1] = b.size() - 2;
+  return b;
+}
+static std::vector<FarRule> farRules() {
+  uint8_t secret[32], far;
+  hashtagKey("#far", secret, far);
+  const uint8_t other = far ^ 1;
+  Bytes nobody = named("#nobody"), sparing{0x1A, 9, 1};
+  sparing.insert(sparing.end(), nobody.begin(), nobody.end());
+  const Bytes kinds{8, 2, 0x20, 0}, fromHere{5, 2, 0, 0}, fromAfar{0x0B, 1, 0x99}, slow{4, 2, 60, 0}, count{0x1D, 0};
+  return {
+    {"by name", {{0xE0, 14, 0x31, 7, 4, '#', 'f', 'a', 'x', 2, 5, '^', 'S', 'p', 'a', 'm'},
+                 {0xE0, 14, 0x31, 7, 4, '#', 'f', 'a', 'r', 2, 5, '^', 'S', 'p', 'a', 'm'}}, " drops=1 ", true},
+    {"1A, counted only", {feedRule(0xE0, {{6, 1, other}, {0x1A, 1, 1}, count}), feedRule(0xE0, {{6, 1, far}, {0x1A, 1, 1}, count})}, " shadow=6 ", false},
+    // Nobody stores #near either, so its messages are counted too.
+    {"1A in a packet rule, counted only", {feedRule(0xE3, {kinds, fromAfar, sparing, count}), feedRule(0xE3, {kinds, fromHere, sparing, count})}, " shadow=12 ", false},
+    {"1B, counted only", {feedRule(0xE0, {{6, 1, other}, slow, {0x1B, 3, 0, 1, 1}, count}), feedRule(0xE0, {{6, 1, far}, slow, {0x1B, 3, 0, 1, 1}, count})}, " shadow=", false},
+  };
+}
+
 TEST_F(WholeNode, AFeedRuleOnAChannelNobodyAddedIsSeenByNothingElse) {
+  for (const auto& rule : farRules()) {
+  SCOPED_TRACE(rule.what);
   mesh::LocalIdentity noc(&rng);
   char hex[65];
   mesh::Utils::toHex(hex, noc.pub_key, 32);
@@ -461,11 +489,9 @@ TEST_F(WholeNode, AFeedRuleOnAChannelNobodyAddedIsSeenByNothingElse) {
     const std::string channels = cmd("filter chan list");
     node.run(5000);
     const auto files = LittleFS.files;
-    const uint8_t last = with ? 'r' : 'x';
-    radio_driver.in.push_back(feedPart(noc, rtc_clock.getCurrentTime(),
-        {0xE0, 14, 0x31, 7, 4, '#', 'f', 'a', last, 2, 5, '^', 'S', 'p', 'a', 'm'}));
+    radio_driver.in.push_back(feedPart(noc, rtc_clock.getCurrentTime(), rule.rule[with]));
     node.run(6000);
-    EXPECT_NE(usb("noc rules").find("1/1 schema=01 id=31 drops=0"), std::string::npos) << usb("noc rules") << usb("noc caps");
+    EXPECT_NE(usb("noc rules").find("1/1 schema=01 id=31 "), std::string::npos) << usb("noc rules") << usb("noc caps");
     cmd("filter stats reset");
     auto relayed = [&](const char* channel, const char* body) {
       radio_driver.out.clear();
@@ -478,9 +504,10 @@ TEST_F(WholeNode, AFeedRuleOnAChannelNobodyAddedIsSeenByNothingElse) {
     }
     for (const char* c : {"filter", "filter stats", "filter list", "filter get 0", "filter spam", "filter spam last",
                           "filter flow", "filter chan list", "fleet", "bot"}) seen[with] += cmd(c) + "\n";
-    EXPECT_EQ(relayed("#far", "Spammer: buy"), with ? 0u : 1u);
+    EXPECT_EQ(relayed("#far", "Spammer: buy"), with && rule.drops ? 0u : 1u);
     EXPECT_EQ(relayed("#near", "Spammer: buy"), 1u);
-    if (with) EXPECT_NE(usb("noc rules").find(" drops=1 "), std::string::npos) << usb("noc rules");
+    if (with) EXPECT_NE(usb("noc rules").find(rule.count), std::string::npos) << usb("noc rules");
+    else EXPECT_NE(usb("noc rules").find("=0 left="), std::string::npos) << usb("noc rules");
     EXPECT_EQ(cmd("filter chan list"), channels);
     node.run(10000);
     EXPECT_TRUE(LittleFS.files == files);
@@ -488,6 +515,7 @@ TEST_F(WholeNode, AFeedRuleOnAChannelNobodyAddedIsSeenByNothingElse) {
   }
   EXPECT_EQ(relays[0], relays[1]);
   EXPECT_EQ(seen[0], seen[1]);
+  }
 }
 
 // A feed rule stops a message being relayed. It never keeps it from the owner's bot or fleet.
