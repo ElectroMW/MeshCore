@@ -209,6 +209,23 @@ class ReadmeTests(unittest.TestCase):
         self.assertIn('**Tiny board** (`Tiny-board_repeater`): no repeater firmware. '
                       'Still in the release as room server firmware.', text)
 
+    def companion_section(self, *targets):
+        data = sample_data()
+        data['release_types']['bbn-brew'] = [
+            {'target': t, 'board': 'Good board', 'role': 'companion', 'reason': 'flash'} for t in targets]
+        return rb.render_section('bbn-brew', data, NAMES)
+
+    def test_one_missing_companion_names_the_one_that_remains(self):
+        self.assertIn('(`Good_companion_radio_ble`): no Bluetooth companion radio firmware. Still in the release '
+                      'as repeater, USB companion radio and room server firmware.',
+                      self.companion_section('Good_companion_radio_ble'))
+
+    def test_both_companions_missing_are_not_offered(self):
+        text = self.companion_section('Good_companion_radio_ble', 'Good_companion_radio_usb')
+        for kind in ('Bluetooth', 'USB'):
+            self.assertIn(f'no {kind} companion radio firmware. Still in the release as repeater and '
+                          'room server firmware.', text)
+
     def test_section_differs_by_release_type_and_shows_size(self):
         bbn = rb.render_section('bbn-brew', sample_data(), NAMES)
         s2 = rb.render_section('noc-schema-02', sample_data(), NAMES)

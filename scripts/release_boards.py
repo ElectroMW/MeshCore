@@ -82,6 +82,16 @@ def role_of(target):
     return 'repeater'
 
 
+def firmware_name(target):
+    """What the README calls this firmware. A board can lose one companion and keep the other."""
+    lower = target.lower()
+    if lower.endswith('companion_radio_ble'):
+        return 'Bluetooth companion radio'
+    if lower.endswith('companion_radio_usb'):
+        return 'USB companion radio'
+    return ROLE_TEXT[role_of(target)]
+
+
 def board_of(target):
     match = BOARD_AND_ROLE.match(target)
     return match.group('board') if match else target
@@ -225,16 +235,23 @@ def verify(planned, listed, files, wifi_planned=None):
 # ---- README section ------------------------------------------------------
 
 def other_roles(target, names, listed):
-    """Roles the same board still gets files for, from the release's target list."""
+    """Firmware the same board still gets files for, from the release's target list.
+
+    Another repeater build for the same board isn't mentioned. The other companion is,
+    because Bluetooth and USB are separate downloads.
+    """
     board = board_of(target).lower()
     own = role_of(target)
-    found = []
+    found = {}
     for name in shippable(names):
-        if name == target or name in listed:
+        if name == target or name in listed or board_of(name).lower() != board:
             continue
-        if board_of(name).lower() == board and role_of(name) not in (own, *found):
-            found.append(role_of(name))
-    return [r for r in ROLES if r in found]
+        role = role_of(name)
+        if role != own:
+            found[role] = ROLE_TEXT[role]
+        elif role == 'companion':
+            found[role] = firmware_name(name)
+    return [found[r] for r in ROLES if r in found]
 
 
 def join_words(items):
@@ -254,12 +271,12 @@ def render_section(release_type, data, names):
         lines += [f'### {reason["title"]}', '', reason['text'], '']
         for entry in sorted(entries, key=lambda e: (e['board'].lower(), e['target'])):
             roles = other_roles(entry['target'], names, listed)
-            where = (f'Still in the release as {join_words([ROLE_TEXT[r] for r in roles])} firmware.'
+            where = (f'Still in the release as {join_words(roles)} firmware.'
                      if roles else 'No firmware for this board is in the release.')
             size = (f' (about {round(entry["over_by_bytes"] / 1024)} KB too big)'
                     if entry.get('over_by_bytes') else '')
             lines.append(f'- **{entry["board"]}** (`{entry["target"]}`): no '
-                         f'{ROLE_TEXT[entry["role"]]} firmware{size}. {where}')
+                         f'{firmware_name(entry["target"])} firmware{size}. {where}')
         lines.append('')
     lines += [README_OTHER, '', SECTION_END]
     return '\n'.join(lines) + '\n'

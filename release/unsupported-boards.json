@@ -17,6 +17,14 @@
     "esp32-app-slot": {
       "title": "Boards whose firmware slot is too small",
       "text": "The ESP32 on this board is set up with a 1.875 MB slot for the firmware, to leave room for storage on its 4 MB flash. The repeater firmware in this build is bigger than that slot."
+    },
+    "companion-too-big": {
+      "title": "Companions that are too big for the board",
+      "text": "The Bluetooth companion firmware is bigger than the 1.25 MB slot these boards have for it. Standard MeshCore's own version is too big as well, and isn't in its releases either."
+    },
+    "companion-compile": {
+      "title": "Companions that don't compile",
+      "text": "The companion firmware clashes with the library that runs this board's solar charger, so it doesn't compile. Standard MeshCore has the same fault, and has no companion for this board in its releases either."
     }
   },
   "release_types": {
@@ -82,6 +90,36 @@
         "reason": "esp32-app-slot",
         "over_by_bytes": 37333,
         "evidence": "GitHub build of bbn-brew 3c307c7c: program size 2003413 bytes is greater than the maximum allowed 1966080 bytes (min_spiffs app slot)"
+      },
+      {
+        "target": "Station_G2_companion_radio_ble",
+        "board": "B&Q Station G2",
+        "role": "companion",
+        "reason": "companion-too-big",
+        "over_by_bytes": 17109,
+        "evidence": "GitHub build of standard MeshCore v1.19.0 (cc2c3fa0): program size 1327829 bytes, limit 1310720"
+      },
+      {
+        "target": "Station_G3_ESP32_companion_radio_ble",
+        "board": "B&Q Station G3",
+        "role": "companion",
+        "reason": "companion-too-big",
+        "over_by_bytes": 18689,
+        "evidence": "GitHub build of standard MeshCore v1.19.0 (cc2c3fa0): program size 1329409 bytes, limit 1310720"
+      },
+      {
+        "target": "Heltec_mesh_solar_companion_radio_ble",
+        "board": "Heltec MeshSolar",
+        "role": "companion",
+        "reason": "companion-compile",
+        "evidence": "GitHub build of standard MeshCore v1.19.0 (cc2c3fa0): meshsolar logger.h defines NONE, which breaks InterfaceType in MultiSerialInterface.h"
+      },
+      {
+        "target": "Heltec_mesh_solar_companion_radio_usb",
+        "board": "Heltec MeshSolar",
+        "role": "companion",
+        "reason": "companion-compile",
+        "evidence": "GitHub build of standard MeshCore v1.19.0 (cc2c3fa0): meshsolar logger.h defines NONE, which breaks InterfaceType in MultiSerialInterface.h"
       }
     ],
     "noc-schema-01": [
@@ -140,6 +178,36 @@
         "reason": "stm32-flash",
         "over_by_bytes": 57632,
         "evidence": "GitHub build of noc-schema-01 360af4aa: linker says region FLASH overflowed by 57632 bytes"
+      },
+      {
+        "target": "Station_G2_companion_radio_ble",
+        "board": "B&Q Station G2",
+        "role": "companion",
+        "reason": "companion-too-big",
+        "over_by_bytes": 17449,
+        "evidence": "GitHub build of repeater-filter-noc-schema-01 9f7903f5: program size 1328169 bytes, limit 1310720"
+      },
+      {
+        "target": "Station_G3_ESP32_companion_radio_ble",
+        "board": "B&Q Station G3",
+        "role": "companion",
+        "reason": "companion-too-big",
+        "over_by_bytes": 19081,
+        "evidence": "GitHub build of repeater-filter-noc-schema-01 9f7903f5: program size 1329801 bytes, limit 1310720"
+      },
+      {
+        "target": "Heltec_mesh_solar_companion_radio_ble",
+        "board": "Heltec MeshSolar",
+        "role": "companion",
+        "reason": "companion-compile",
+        "evidence": "GitHub build of standard MeshCore v1.19.0 (cc2c3fa0): meshsolar logger.h defines NONE, which breaks InterfaceType in MultiSerialInterface.h"
+      },
+      {
+        "target": "Heltec_mesh_solar_companion_radio_usb",
+        "board": "Heltec MeshSolar",
+        "role": "companion",
+        "reason": "companion-compile",
+        "evidence": "GitHub build of standard MeshCore v1.19.0 (cc2c3fa0): meshsolar logger.h defines NONE, which breaks InterfaceType in MultiSerialInterface.h"
       }
     ],
     "noc-schema-02": [
@@ -206,6 +274,36 @@
         "reason": "esp32-app-slot",
         "over_by_bytes": 13473,
         "evidence": "GitHub build of noc-schema-02 e384c15d: program size 1979553 bytes is greater than the maximum allowed 1966080 bytes (min_spiffs app slot)"
+      },
+      {
+        "target": "Station_G2_companion_radio_ble",
+        "board": "B&Q Station G2",
+        "role": "companion",
+        "reason": "companion-too-big",
+        "over_by_bytes": 17109,
+        "evidence": "GitHub build of standard MeshCore v1.19.0 (cc2c3fa0): program size 1327829 bytes, limit 1310720"
+      },
+      {
+        "target": "Station_G3_ESP32_companion_radio_ble",
+        "board": "B&Q Station G3",
+        "role": "companion",
+        "reason": "companion-too-big",
+        "over_by_bytes": 18689,
+        "evidence": "GitHub build of standard MeshCore v1.19.0 (cc2c3fa0): program size 1329409 bytes, limit 1310720"
+      },
+      {
+        "target": "Heltec_mesh_solar_companion_radio_ble",
+        "board": "Heltec MeshSolar",
+        "role": "companion",
+        "reason": "companion-compile",
+        "evidence": "GitHub build of standard MeshCore v1.19.0 (cc2c3fa0): meshsolar logger.h defines NONE, which breaks InterfaceType in MultiSerialInterface.h"
+      },
+      {
+        "target": "Heltec_mesh_solar_companion_radio_usb",
+        "board": "Heltec MeshSolar",
+        "role": "companion",
+        "reason": "companion-compile",
+        "evidence": "GitHub build of standard MeshCore v1.19.0 (cc2c3fa0): meshsolar logger.h defines NONE, which breaks InterfaceType in MultiSerialInterface.h"
       }
     ]
   }
