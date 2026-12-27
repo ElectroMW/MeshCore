@@ -37,6 +37,17 @@ uint8_t rxPowerSavingPreambleForSF(uint8_t sf) {
   return sf <= 8 ? 32 : 16;
 }
 
+uint32_t rxPowerSavingManualSleepMaxUs(uint8_t sf, float bw, uint8_t preamble,
+                                       float capture_cost_symbols) {
+  if (sf < 5 || sf > 12 || !isfinite(bw) || bw <= 0.0f) return 0;
+  if (preamble == 0) preamble = rxPowerSavingPreambleForSF(sf);
+  const float room = (float)preamble - capture_cost_symbols;
+  if (!isfinite(room) || room <= 0.0f) return 0;
+  const float us = room * (1000.0f * (float)(1UL << sf)) / bw;
+  if (!isfinite(us) || us >= (float)UINT32_MAX) return UINT32_MAX;
+  return (uint32_t)us;
+}
+
 bool isRxPowerSavingNumeric(const char* value) {
   if (value == nullptr || *value == 0) return false;
   while (*value) {
@@ -190,6 +201,10 @@ bool normalizeRxPowerSavingConfig(RxPowerSavingConfig* config, uint8_t sf, float
   if (proposed.level == 0) {
     if (!isValidRxPowerSavingPeriod(proposed.rx_us) ||
         !isValidRxPowerSavingPeriod(proposed.sleep_us)) return false;
+    // A sleep that no longer fits the preamble at this SF/BW (typed, saved or
+    // left behind by a radio change) means continuous receive, not deafness.
+    if (proposed.sleep_us > rxPowerSavingManualSleepMaxUs(
+            sf, bw, proposed.preamble, capture_cost_symbols)) return false;
   } else if (!recalcRxPowerSavingFromLevel(proposed.level, sf, bw, proposed.preamble,
                                          &proposed.rx_us, &proposed.sleep_us,
                                          capture_cost_symbols, transition_us)) {

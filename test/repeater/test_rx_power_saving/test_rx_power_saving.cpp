@@ -58,7 +58,7 @@ TEST(RxPowerSaving, CliPassesTheNewLevelAndZeroForManualPeriods) {
   char reply[160];
   const struct { const char* command; uint8_t level; } cases[] = {
     {"level 10 preamble 32", 10}, {"level 9 preamble 32", 9},
-    {"30016 111507", 0}, {"level 10 preamble 32", 10}, {"off", 10},
+    {"30016 100000", 0}, {"level 10 preamble 32", 10}, {"off", 10},
   };
   for (auto c : cases) {
     SCOPED_TRACE(c.command);
@@ -869,7 +869,8 @@ TEST(RxPowerSaving, RejectsNonFiniteAndExtremeBandwidthBeforeIntegerConversion) 
 TEST(RxPowerSaving, NormalizePreservesManualTimingsAcrossRadioChanges) {
   RxPowerSavingConfig config;
   config.enabled = 1; config.level = 0; config.rx_us = 12345; config.sleep_us = 23456;
-  for (uint8_t sf : {6, 8, 12}) {
+  config.preamble = 0;   // what the CLI stores for hand-set periods
+  for (uint8_t sf : {8, 10, 12}) {   // SF6 at 250 kHz is too fast for a 23 ms sleep: see below
     ASSERT_TRUE(normalizeRxPowerSavingConfig(&config, sf, 250));
     EXPECT_EQ(12345U, config.rx_us); EXPECT_EQ(23456U, config.sleep_us);
   }
@@ -877,6 +878,46 @@ TEST(RxPowerSaving, NormalizePreservesManualTimingsAcrossRadioChanges) {
   EXPECT_FALSE(normalizeRxPowerSavingConfig(&config, 8, 250));
   EXPECT_EQ(0U, config.rx_us);
 }
+// A manual sleep longer than the preamble minus the capture time sleeps through
+// the whole preamble, so the repeater would hear nothing.
+TEST(RxPowerSaving, ManualSleepMustFitThePreambleAtThisSfAndBandwidth) {
+  RxPowerSavingConfig config;
+  FakeRxPowerSavingControl control;
+  char reply[192];
+  config.enabled = 0;
+  EXPECT_FALSE(RXPowerSavingCLI::set("1000 30000000", 10, 250.0f, &config, &control,
+                                     reply, sizeof(reply)));
+  EXPECT_NE(strstr(reply, "sleep"), nullptr);
+  EXPECT_EQ(config.enabled, 0);
+  EXPECT_FALSE(control.set_called);
+  // SF10/250 kHz: 4.096 ms symbols, 16-symbol preamble, 6 to capture: 40960 us.
+  EXPECT_TRUE(RXPowerSavingCLI::set("12345 40000", 10, 250.0f, &config, &control,
+                                    reply, sizeof(reply)));
+  EXPECT_FALSE(RXPowerSavingCLI::set("12345 41000", 10, 250.0f, &config, &control,
+                                     reply, sizeof(reply)));
+  EXPECT_EQ(config.sleep_us, 40000U);
+  // Faster symbols leave less room: the same 40 ms does not fit at SF8/250.
+  EXPECT_FALSE(RXPowerSavingCLI::set("12345 40000", 8, 250.0f, &config, &control,
+                                     reply, sizeof(reply)));
+}
+
+TEST(RxPowerSaving, SavedManualSleepThatDoesNotFitMeansContinuousReceive) {
+  RxPowerSavingConfig config;
+  FakeRxPowerSavingControl control;
+  config.enabled = 1; config.level = 0; config.preamble = 0; config.rx_us = 1000;
+  config.sleep_us = 30000000;
+  EXPECT_FALSE(applyRxPowerSavingConfig(&config, 10, 250.0f, &control));
+  EXPECT_FALSE(control.requested_enabled);
+  EXPECT_EQ(config.enabled, 1);   // the owner's intent is kept
+  // A radio change that makes a fitting sleep too long does the same.
+  config.sleep_us = 30000;
+  EXPECT_TRUE(applyRxPowerSavingConfig(&config, 10, 250.0f, &control));
+  EXPECT_TRUE(control.requested_enabled);
+  EXPECT_FALSE(applyRxPowerSavingConfig(&config, 7, 250.0f, &control));
+  EXPECT_FALSE(control.requested_enabled);
+  EXPECT_FALSE(normalizeRxPowerSavingConfig(&config, 7, 250.0f));
+}
+
 TEST(RxPowerSaving, InvalidTimingFallsBackThenRecoversWithoutLosingIntent) {
   RxPowerSavingConfig config;
   FakeRxPowerSavingControl control;

@@ -37,6 +37,7 @@ bool RXPowerSavingCLI::set(const char* value, uint8_t sf, float bw,
   uint8_t preamble = rxPowerSavingPreambleForSF(sf);
   bool level_requested = false;
   bool preamble_overridden = false;
+  bool manual_periods = false;
 
   ensureRxPowerSavingDefaults(&proposed.rx_us, &proposed.sleep_us);
 
@@ -147,6 +148,7 @@ bool RXPowerSavingCLI::set(const char* value, uint8_t sf, float bw,
       proposed.rx_us = first;
       proposed.sleep_us = second;
       proposed.enabled = 1;
+      manual_periods = true;
     } else {
       snprintf(reply, reply_size,
                "ERROR: use off|on|conservative|balanced|max|overdrive|riskyWorkingMax|level <1-10>|<rx_us> <sleep_us>");
@@ -186,6 +188,17 @@ bool RXPowerSavingCLI::set(const char* value, uint8_t sf, float bw,
              (unsigned long)RX_POWERSAVING_MIN_PERIOD_US,
              (unsigned long)RX_POWERSAVING_MAX_PERIOD_US);
     return false;
+  }
+
+  if (manual_periods) {
+    const uint32_t max_sleep_us = rxPowerSavingManualSleepMaxUs(
+        sf, bw, 0, rxPowerSavingCaptureCost(control));
+    if (proposed.sleep_us > max_sleep_us) {
+      snprintf(reply, reply_size,
+               "ERROR: sleep too long for this SF/BW: it would sleep through the preamble (max %lu us)",
+               (unsigned long)max_sleep_us);
+      return false;
+    }
   }
 
   if (level_requested) {

@@ -245,6 +245,11 @@ inline bool isRxPowerSavingUnguardedLevel(uint8_t level) {
 }
 
 bool isValidRxPowerSavingPeriod(uint32_t us);
+// Longest sleep a hand-set (manual) period may have: the preamble minus the
+// time the chip needs to capture it, at this SF and bandwidth. A longer sleep
+// can sleep through a whole preamble. preamble 0 means the one for this SF.
+uint32_t rxPowerSavingManualSleepMaxUs(uint8_t sf, float bw, uint8_t preamble,
+                                       float capture_cost_symbols);
 uint8_t rxPowerSavingPreambleForSF(uint8_t sf);
 bool isRxPowerSavingNumeric(const char* value);
 // capture_cost_symbols defaults to the SX126x figure so callers without a radio
