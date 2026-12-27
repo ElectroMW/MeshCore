@@ -226,7 +226,7 @@ CliEnqueue CliScriptRunner::parse(const char* text, CliScriptMeta* meta) {
 
 CliEnqueue CliScriptRunner::enqueue(const char* text, const uint8_t* chan_secret,
                                     uint8_t chan_hash,
-                                    const CliReplyScope& reply_scope) {
+                                    const CliReplyScope& reply_scope, uint32_t job_ts) {
   CliScriptMeta meta;
   CliEnqueue rc = parse(text, &meta);
   if (rc == CLI_ENQUEUE_NO_ID) { noid++; return rc; }
@@ -250,7 +250,7 @@ CliEnqueue CliScriptRunner::enqueue(const char* text, const uint8_t* chan_secret
     memcpy(slot->chan_secret, chan_secret, sizeof(slot->chan_secret));
     slot->chan_hash = chan_hash;
   }
-  markSeen(hash);
+  markSeen(hash, job_ts);
   return CLI_ENQUEUE_OK;
 }
 
@@ -286,10 +286,10 @@ void CliScriptRunner::abortPending() {
   pending_count = 0;
 }
 
-bool CliScriptRunner::markKeySeen(const char* key) {
+bool CliScriptRunner::markKeySeen(const char* key, uint32_t job_ts) {
   const uint64_t hash = fnv1a64(key);
   if (findKey(hash) >= 0) return false;
-  markSeen(hash);
+  markSeen(hash, job_ts);
   return true;
 }
 
@@ -392,10 +392,13 @@ int CliScriptRunner::findKey(uint64_t hash) const {
   return -1;
 }
 
-void CliScriptRunner::markSeen(uint64_t hash) {
+void CliScriptRunner::markSeen(uint64_t hash, uint32_t job_ts) {
   if (seen_count < FLEET_CLI_SEEN_SIZE) {
+    seen_ts[seen_count] = job_ts;
     seen[seen_count++] = hash;
   } else {
+    if (seen_ts[seen_head] > pushed_ts) pushed_ts = seen_ts[seen_head];
+    seen_ts[seen_head] = job_ts;
     seen[seen_head] = hash;   // evict the oldest: a wrap-around re-arms only a
     seen_head = (seen_head + 1) % FLEET_CLI_SEEN_SIZE;   // very old job, and a
   }                         // full table that refused new jobs would stall
@@ -413,12 +416,14 @@ bool CliScriptRunner::forgetKey(const char* key) {
   // (oldest-first) order: N is 32 and a forget is a manual command, so the
   // shift costs nothing and keeps eviction order and head bookkeeping simple
   uint64_t kept[FLEET_CLI_SEEN_SIZE];
+  uint32_t kept_ts[FLEET_CLI_SEEN_SIZE];
   int n = 0;
   for (int k = 0; k < seen_count; k++) {
     const int phys = (seen_head + k) % FLEET_CLI_SEEN_SIZE;
-    if (phys != idx) kept[n++] = seen[phys];
+    if (phys != idx) { kept_ts[n] = seen_ts[phys]; kept[n++] = seen[phys]; }
   }
   memcpy(seen, kept, n * sizeof(seen[0]));
+  memcpy(seen_ts, kept_ts, n * sizeof(seen_ts[0]));
   seen_head = 0;
   seen_count = n;
   return true;
@@ -426,6 +431,8 @@ bool CliScriptRunner::forgetKey(const char* key) {
 
 void CliScriptRunner::forgetAll() {
   memset(seen, 0, sizeof(seen));
+  memset(seen_ts, 0, sizeof(seen_ts));
+  pushed_ts = 0;
   seen_count = 0;
   seen_head = 0;
 }

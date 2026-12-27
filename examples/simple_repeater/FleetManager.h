@@ -332,11 +332,12 @@ private:
   // the acknowledgement machinery behind runScripts()
   bool admitScheduled(const char* text, const CliScriptMeta& meta,
                       const mesh::GroupChannel& chan,
-                      const CliReplyScope& reply_scope);
+                      const CliReplyScope& reply_scope, uint32_t job_ts);
   // replay gate for a job whose key is not in the seen ring: above the floor,
   // and not stale against a set node clock
   bool jobFresh(uint32_t job_ts) const;
   void noteJobAccepted(uint32_t job_ts);
+  void raiseBootFloor(uint32_t ts);   // a date the seen ring no longer holds
   bool clockSet() const;
   bool datedAhead(uint32_t ts) const;
   void loadFloor(FILESYSTEM* fs);

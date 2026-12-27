@@ -79,10 +79,13 @@ bool FleetManager::setChannel(const char* psk_hex) {
   int len = 0;
   if (!cliDecodePskHex(psk_hex, candidate, sizeof(candidate), &len)) return false;
 
+  // The same key again is the same channel: what was recorded still applies,
+  // and clearing it would let the recorded jobs run again.
+  const bool same = psk_len == (uint8_t)len && memcmp(psk, candidate, sizeof(psk)) == 0;
   memcpy(psk, candidate, sizeof(psk));   // zero-padded, like the filter's store
   psk_len = (uint8_t)len;
   mesh::Utils::sha256(&chan_hash, sizeof(chan_hash), psk, psk_len);
-  clearJobFloor();   // a new key is a new channel: nothing recorded applies to it
+  if (!same) clearJobFloor();   // a new key is a new channel: nothing recorded applies to it
   markDirty();
   return true;
 }
@@ -206,15 +209,22 @@ void FleetManager::onGroupData(const mesh::Packet* packet, uint8_t type,
 
   bool accepted;
   if (meta.scheduled) {
-    accepted = admitScheduled(text, meta, channel, reply_scope);
+    accepted = admitScheduled(text, meta, channel, reply_scope, job_ts);
   } else {
     // mark-at-enqueue happens inside; refusals are counted there too. Nothing
     // executes in the receive path: runScripts() drains later. The reply
     // scope rides along so the acknowledgement goes back the same way.
     accepted = runner.enqueue(text, channel.secret, channel.hash[0],
-                              reply_scope) == CLI_ENQUEUE_OK;
+                              reply_scope, job_ts) == CLI_ENQUEUE_OK;
   }
-  if (accepted) noteJobAccepted(job_ts);
+  if (accepted) {
+    noteJobAccepted(job_ts);
+    // A key pushed out of the full ring can no longer say its job was run. Its
+    // date goes into the floor for the rest of this boot, so the recorded
+    // packet is refused like it would be after a restart.
+    uint32_t pushed;
+    if (runner.takePushedOutDate(&pushed)) raiseBootFloor(pushed);
+  }
 }
 
 bool FleetManager::jobFresh(uint32_t job_ts) const {
@@ -243,6 +253,14 @@ bool FleetManager::clockSet() const { return time_fn && time_fn(time_ctx) >= clo
 
 bool FleetManager::datedAhead(uint32_t ts) const {
   return clockSet() && (int64_t)ts - (int64_t)time_fn(time_ctx) > FLEET_JOB_AHEAD_SECS;
+}
+
+void FleetManager::raiseBootFloor(uint32_t ts) {
+  if (datedAhead(ts)) {
+    if (ts > boot_ahead) boot_ahead = ts;
+  } else if (ts > boot_floor) {
+    boot_floor = ts;
+  }
 }
 
 void FleetManager::noteJobAccepted(uint32_t job_ts) {
@@ -276,7 +294,7 @@ bool FleetManager::inFlight(const char* key) const {
 
 bool FleetManager::admitScheduled(const char* text, const CliScriptMeta& meta,
                                   const mesh::GroupChannel& chan,
-                                  const CliReplyScope& reply_scope) {
+                                  const CliReplyScope& reply_scope, uint32_t job_ts) {
   // the runner stays clock-free: staleness and clock-floor refusals are
   // manager decisions, made with the node RTC
   // A key already seen is a duplicate whatever the clock says: the job ran (or
@@ -301,7 +319,7 @@ bool FleetManager::admitScheduled(const char* text, const CliScriptMeta& meta,
   memcpy(s->chan_secret, chan.secret, sizeof(s->chan_secret));
   s->chan_hash = chan.hash[0];
   s->reply_scope = reply_scope;
-  runner.markKeySeen(meta.key);
+  runner.markKeySeen(meta.key, job_ts);
   return true;
 }
 

@@ -2688,7 +2688,9 @@ TEST_F(FleetReplayTest, ForgetAllAndChannelChangeDropTheFloor) {
   rebootInto(next);
   deliverTo(next, "!id k1\nset a", 1800000000UL);   // deliberately re-armed
   EXPECT_EQ(next.getScripts().getPendingCount(), 1);
-  ASSERT_TRUE(next.setChannel(psk32hex().c_str()));
+  std::string other = psk32hex();   // a different key is a different channel
+  other[0] = other[0] == 'a' ? 'b' : 'a';
+  ASSERT_TRUE(next.setChannel(other.c_str()));
   EXPECT_EQ(next.getJobFloor(), (uint32_t)0);
 }
 
@@ -2834,6 +2836,50 @@ TEST_F(FleetReplayTest, ReadsTheFloorBbnBrewWrote) {
   next.begin(&fs);
   EXPECT_EQ(next.getJobFloor(), (uint32_t)1800000000UL);
   EXPECT_EQ(next.getJobAhead(), (uint32_t)0);
+}
+
+// A recorded job must not run again just because 32 newer ones pushed its key
+// out of the seen ring.
+TEST_F(FleetReplayTest, ARecordedJobStaysRefusedAfterItsKeyLeavesTheRing) {
+  const uint32_t base = env.clock_now - 1000;
+  deliverTs("!id first\nset a", base);
+  ASSERT_TRUE(pass());
+  for (int i = 1; i <= FLEET_CLI_SEEN_SIZE; i++) {
+    char job[32];
+    snprintf(job, sizeof(job), "!id more%d\nset a", i);
+    deliverTs(job, base + i);
+    pass();
+  }
+  ASSERT_FALSE(fleet.getScripts().keySeen("first"));   // pushed out
+  const size_t ran = env.rec.lines.size();
+  const uint32_t refused = fleet.getScripts().getRefused();
+  deliverTs("!id first\nset a", base);                // the recorded packet again
+  EXPECT_EQ(fleet.getScripts().getPendingCount(), 0);
+  EXPECT_EQ(fleet.getScripts().getRefused(), refused + 1);
+  EXPECT_EQ(env.rec.lines.size(), ran);
+  // Newer jobs are not held up, and the newest 32 still count as duplicates.
+  deliverTs("!id newer\nset a", base + 500);
+  EXPECT_EQ(fleet.getScripts().getPendingCount(), 1);
+  deliverTs("!id more5\nset a", base + 5);
+  EXPECT_EQ(fleet.getScripts().getDup(), (uint32_t)1);
+}
+
+TEST_F(FleetReplayTest, SettingTheSameChannelKeyKeepsTheFloor) {
+  flushSave();
+  deliverTs("!id k1\nset a", env.clock_now);
+  flushSave();
+  ASSERT_EQ(fleet.getJobFloor(), env.clock_now);
+  ASSERT_TRUE(fleet.setChannel(psk32hex().c_str()));   // the same key again
+  EXPECT_EQ(fleet.getJobFloor(), env.clock_now);
+  EXPECT_EQ(cli(fleet, ("chan set " + psk32hex()).c_str()).substr(0, 2), "OK");
+  EXPECT_EQ(fleet.getJobFloor(), env.clock_now);
+  flushSave();
+  EXPECT_TRUE(fs.exists("/fleet_seen"));
+  // A different key is a different channel: the floor goes.
+  std::string other = psk32hex();
+  other[0] = other[0] == 'a' ? 'b' : 'a';
+  ASSERT_TRUE(fleet.setChannel(other.c_str()));
+  EXPECT_EQ(fleet.getJobFloor(), (uint32_t)0);
 }
 
 // ---------------------------------------------------------------- denylist

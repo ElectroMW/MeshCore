@@ -143,6 +143,8 @@ class CliScriptRunner {
   CliPendingScript pending[FLEET_CLI_QUEUE_DEPTH];
   int pending_count;
   uint64_t seen[FLEET_CLI_SEEN_SIZE];   // job-key hashes, ring of the last N this boot
+  uint32_t seen_ts[FLEET_CLI_SEEN_SIZE];   // each job's message date, beside its key
+  uint32_t pushed_ts;                       // newest date pushed out of the ring since last asked
   int seen_count;
   int seen_head;                          // ring head (oldest entry) once full
   // counters (RAM-only telemetry; reset by reset(), i.e. every boot)
@@ -160,6 +162,8 @@ public:
     memset(pending, 0, sizeof(pending));
     pending_count = 0;
     memset(seen, 0, sizeof(seen));
+    memset(seen_ts, 0, sizeof(seen_ts));
+    pushed_ts = 0;
     seen_count = 0;
     seen_head = 0;
     ran = 0;
@@ -186,9 +190,12 @@ public:
   // decision made at receipt (see CliReplyScope). (Re-parses internally: one
   // authoritative parser, and the parse cost of a 184-byte message is noise
   // next to the radio.)
+  // `job_ts` is the message's date, kept with the key so the manager can tell
+  // when a key leaves the ring which date it takes with it (0 = not recorded).
   CliEnqueue enqueue(const char* text, const uint8_t* chan_secret = NULL,
                      uint8_t chan_hash = 0,
-                     const CliReplyScope& reply_scope = defaultReplyScope());
+                     const CliReplyScope& reply_scope = defaultReplyScope(),
+                     uint32_t job_ts = 0);
 
   // Queue an already-parsed script (a scheduled script firing) without
   // touching the seen ring — its key was marked when the job was first
@@ -211,7 +218,17 @@ public:
   // Mark a key seen without queueing (the manager admits scheduled scripts to
   // its own store). Returns false — without marking — when the key was already
   // seen this boot, so the caller can count the duplicate.
-  bool markKeySeen(const char* key);
+  bool markKeySeen(const char* key, uint32_t job_ts = 0);
+
+  // The newest date of the keys pushed out of the ring since this was last
+  // called, or false when none had one. The manager raises its replay floor to
+  // it: a job that old can no longer be recognised by its key.
+  bool takePushedOutDate(uint32_t* ts) {
+    if (pushed_ts == 0) return false;
+    *ts = pushed_ts;
+    pushed_ts = 0;
+    return true;
+  }
 
   // Work on the head script (FIFO): execute lines through fn until the script
   // finishes, or until a `!delay` pauses it (resumed by later calls once the
@@ -246,7 +263,7 @@ public:
 
 private:
   int findKey(uint64_t hash) const;
-  void markSeen(uint64_t hash);
+  void markSeen(uint64_t hash, uint32_t job_ts);
 };
 
 #endif // _CLI_SCRIPT_H
