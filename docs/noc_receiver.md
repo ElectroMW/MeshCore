@@ -231,7 +231,7 @@ publisher, and a part more than 10 minutes older gets no protection. It's still 
   `noc clockgate` is off.
 - **If the publisher's clock was once far ahead,** its later parts look old. With the repeater's clock set and the clock
   check on, that makes no difference. Otherwise the parts lose their protection for up to 2 hours, and are relayed
-  as ordinary traffic meanwhile.
+  as ordinary traffic meanwhile. Someone who replays such a recording can keep that going until the clock is set.
 
 ### Additive filter rules
 
