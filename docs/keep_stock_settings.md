@@ -102,9 +102,10 @@ Copying needs no new layout and is the same code as for 4 MB boards.
 - **Only repeaters.** Companion, room server and other firmware for these boards
   has the same change of layout, and still starts empty.
 - A board moved without an erase to a build from before this code has already
-  made a new identity. That one is kept, not stock's. If that build couldn't
-  save anything, because stock's packet log had filled the space, there's
-  nothing to keep, and stock's settings are copied if they can still be read.
+  made a new identity. That one is kept, not stock's. On some 4 MB boards that
+  build can't save anything, because stock's identity is in the shared space and
+  it trips over it. Then there's nothing to keep, and stock's settings are
+  copied if they can still be read.
 - On a 4 MB board like that, one case can't be told apart: the owner used
   `erase` and then flashed this build over USB without a restart in between.
   Stock's old settings come back.

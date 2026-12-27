@@ -79,7 +79,7 @@ static void live(Chip& chip, uint32_t base, uint32_t size, Rng& r, Files& now, i
   Files next;
   for (int i = 0; i < saves; i++) {
     if (r() % 20 == 0) { fs.reset(new Spiffs(chip, base, size)); ASSERT_TRUE(fs->begin()); }
-    if (log && r() % 3 == 0) { ASSERT_TRUE(fs->put("/packet_log", noise(r, r() % 60000))); }
+    if (log && r() % 3 == 0) fs->put("/packet_log", noise(r, r() % 60000));   // may not fit
     next = randomSettings(r);
     const char* name = KEPT[r() % 12 ? 1 + r() % 4 : 0];
     if (cuts && r() % 10 == 0) {
@@ -186,11 +186,14 @@ TEST_P(Move, KeepsEveryFileAfterManyDifferentLives) {
 // have read is what must arrive. A doubtful board starts as a new node, which
 // is safe, but it should be rare.
 TEST_P(Move, StockBoardThatLostPowerWhileSaving) {
-  int moved = 0, runs = 150 * LONG;
+  int moved = 0, doubtful = 0, runs = 150 * LONG;
   for (int seed = 0; seed < runs; seed++) {
     r.seed(seed);
     Chip c = stockBoard(100 + r() % 400, true);
-    if (start(c, l, r, got) != STOCK_MOVED) continue;
+    if (start(c, l, r, got) != STOCK_MOVED) {
+      doubtful += wasSaved(ID, stock[ID]);   // stock could still read its identity
+      continue;
+    }
     moved++;
     for (const char* n : KEPT) {
       if (got[n] == stock[n]) continue;
@@ -199,7 +202,8 @@ TEST_P(Move, StockBoardThatLostPowerWhileSaving) {
       EXPECT_TRUE(got[n].empty() ? !wasSaved(n, stock[n]) : wasSaved(n, got[n])) << seed << n;
     }
   }
-  printf("moved %d of %d\n", moved, runs);
+  printf("moved %d of %d, and %d more had a good identity\n", moved, runs, doubtful);
+  EXPECT_LE(doubtful, runs / 50);
   EXPECT_GE(moved, runs * 95 / 100);
 }
 
@@ -357,8 +361,8 @@ TEST_P(Move, ABoardAlreadyInUseIsNeverTouched) {
     StockResult res;
     { Board b(c, l); res = moveStockSettings(b, l); }
     if (mine.empty()) {
-      // Stock's packet log had filled the part of its area that is now ours, so
-      // the other build could never save anything. There's nothing to protect.
+      // The other build tripped over stock's identity in the shared part and
+      // saved nothing (see the next test). There's nothing to protect.
       ASSERT_TRUE(l.overlaps());
       continue;
     }
@@ -395,6 +399,16 @@ TEST_P(Move, StocksIdentityWasInTheSharedPart) {
       continue;
     }
     start(c, l, r, got, false);
+    {
+      // Nothing saved: as if it had never run. From here on the identity stays,
+      // stock's if it can still be read.
+      Chip d = c;
+      const StockResult res = start(d, l, r, got);
+      EXPECT_TRUE(res == STOCK_MOVED ? got[ID] == stock[ID] : res == STOCK_NO_IDENTITY);
+      const Files first = got;
+      start(d, l, r, got);
+      SAME_FILES(got, first);
+    }
     const Bytes prefs = noise(r, 700);
     {
       Spiffs fs(c, l.new_addr, l.new_size);
