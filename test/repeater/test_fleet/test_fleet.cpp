@@ -2756,7 +2756,9 @@ TEST_F(FleetReplayTest, ACutOrFailedFloorWriteKeepsTheOldFloor) {
   ASSERT_TRUE(fs.exists("/fleet_seen"));
   const std::vector<uint8_t> before = fs.files["/fleet_seen"];
 
+  pass();
   deliverTs("!id k2\nset a", env.clock_now - 50);   // moves the floor on
+  pass();
   fs.fail_write = true;                               // nothing can be written
   flushSave();
   fs.fail_write = false;
