@@ -50,6 +50,9 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
 
 
   // --- Other features of this fork ---
+#ifdef WITH_MQTT_OBSERVER
+  RepeaterFeature& observerFeature(); features.add(observerFeature());
+#endif
   RepeaterFeature& hamFeature(); features.add(hamFeature());
 
 }
