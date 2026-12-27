@@ -20,6 +20,8 @@ public:
     updatePreamble(sf);
   }
 
+  bool txPowerNeedsStandby() const override { return true; }   // RadioLib puts it there
+
   bool isReceivingPacket() override { 
     return ((CustomSX1276 *)_radio)->isReceiving();
   }
