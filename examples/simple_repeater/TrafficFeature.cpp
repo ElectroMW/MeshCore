@@ -78,7 +78,7 @@ class TrafficFeature : public RepeaterFeature, public ForkNoLegacy {
     if (t != PAYLOAD_TYPE_REQ && !anon) return false;
     if (p->payload_len < (anon ? 33 : 2)) return false;
     return _req->check(now_s, &p->payload[1], anon ? 8 : 1, p->payload[0], p->getPathHashCount(),
-                       p->payload_len, anon, _qos ? _qos->getLevel() : 0);
+                       p->payload_len, anon, _qos && _qos_mode == QOS_MODE_ACTIVE ? _qos->getLevel() : 0);   // shadow only counts
   }
 
   void qosCommand(char* sub, char* reply) {

@@ -284,6 +284,25 @@ TEST(Traffic, ABudgetIsEnforcedOnlyInDropModeAndNeverOnProtectedOrDirectPackets)
   EXPECT_EQ(refused(req), 0);
 }
 
+// How many of 30 requests from one sender pass, on a channel busy enough for level 2.
+static int passedWhenBusy(const char* qos, int budget, int sender) {
+  Node n;
+  n.cmd(qos);
+  n.cmd("req threshold 100"); n.cmd(("req budget " + std::to_string(budget)).c_str()); n.cmd("req drop");
+  n.busy(60, 900);
+  auto req = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ);
+  req.payload[1] = sender;
+  int passed = 0;
+  for (int i = 0; i < 30; i++) { req.payload[0] = i; passed += n.traffic_f.allowForward(&req); }
+  return passed;
+}
+
+TEST(Traffic, AirtimeControlInShadowChangesNoRequestLimit) {
+  EXPECT_EQ(passedWhenBusy("qos off", 10, 1), 10);
+  EXPECT_EQ(passedWhenBusy("qos shadow", 10, 2), 10);
+  EXPECT_EQ(passedWhenBusy("qos active", 10, 3), 2);   // a quarter at level 2
+}
+
 TEST(Traffic, WhenBusyRelaysWaitOrStopAndProtectedOnesDoNot) {
   Node n;
   n.cmd("qos active");
