@@ -19,9 +19,9 @@ Heltec Mesh Solar / Tower V2 watchdog CHIP on the board (HAS_EXTERNAL_WATCHDOG).
 
 The rules match .github/scripts/check_no_watchdog.sh on bbn-brew-rebuild
 (same file-name rule, same start words, same external-watchdog rule), with
-three differences: comments and strings are skipped, feeding is allowed, and
-the stage-0 update-copy watchdog of the released bbn-brew-v0.3.x line is
-allowed (see ALLOWED_STARTS). The rebuild's check also refuses a history that
+two differences: comments and strings are skipped, and feeding is allowed.
+bbn-brew-v0.3.2 and v0.3.3 are refused too: their LoRa update copier starts one
+(boards/nrf_ota_stage0). LoRa updates are gone from later versions. The rebuild's check also refuses a history that
 contains the watchdog branch's commit; this one looks at the source only.
 
 Approval: with --tag and --approvals, a line in the approvals file
@@ -63,20 +63,6 @@ START_RES = [
     ('the ResetGuard watchdog', re.compile(
         r'\bResetGuard|\bresetGuard(?!Feed\b|Cause\b)\w*')),
 ]
-
-# The stage-0 update copier of the released bbn-brew-v0.3.x line starts a 60 s watchdog
-# for the length of one flash copy (nrf_ota::wdtStart, in namespace nrf_ota). It is not
-# the ResetGuard watchdog and is not new. Allowed by exact line, not by file: any other
-# start in these same files is still refused.
-ALLOWED_STARTS = {
-    'examples/simple_repeater/NrfOtaLayout.h': [
-        re.compile(r'^\s*constexpr\s+uint32_t\s+kWdtBase\s*=\s*0x40010000\s*;\s*$'),
-        re.compile(r'^\s*inline\s+void\s+wdtStart\s*\(\s*\)\s*\{\s*$'),
-    ],
-    'boards/nrf_ota_stage0/stage0.cpp': [
-        re.compile(r'^\s*nrf_ota::wdtStart\s*\(\s*\)\s*;.*$'),
-    ],
-}
 
 # The one exception the rebuild's check also has, by its exact place: the code that moves a
 # stock board's settings formats the settings area once, pausing the ESP32 framework's idle-task
@@ -196,8 +182,6 @@ def scan(root):
                     and not EXTERNAL_OK_RE.match(rel):
                 found.append((rel, no, 'a board watchdog chip switched on outside the stock boards',
                               line.strip()))
-            if rel in ALLOWED_STARTS and any(p.match(line) for p in ALLOWED_STARTS[rel]):
-                continue
             probe = FEED_RE.sub(' ', line)
             for kind, rx in START_RES:
                 if rx.search(probe):
@@ -243,7 +227,7 @@ def main(argv=None):
         return 0
     gh = os.environ.get('GITHUB_ACTIONS') == 'true'
     pre = '::error::' if gh else 'REFUSED: '
-    print(pre + 'This release is refused. %s starts a watchdog, and a watchdog is not allowed in a '
+    print(pre + 'This release is refused. A watchdog is started in %s, and that is not allowed in a '
           'release: one that fires during an update can leave a repeater dead. It lives only on the '
           '`watchdog` branch until it is proven on hardware and the owner says OK '
           '(then the tag goes in release/watchdog-approved-tags.txt on main).'

@@ -72,12 +72,6 @@ class Passes(unittest.TestCase):
                  'variants/heltec_tower_v2/variant.h': '#define HAS_EXTERNAL_WATCHDOG\n',
                  'examples/simple_repeater/main.cpp': '#ifdef HAS_EXTERNAL_WATCHDOG\n external_watchdog.begin();\n#endif\n'})
 
-    def test_stage0_update_copy_watchdog_of_released_line(self):
-        self.ok({'examples/simple_repeater/NrfOtaLayout.h':
-                 'constexpr uint32_t kWdtBase = 0x40010000;\ninline bool wdtRunning() { return 1; }\n'
-                 'inline void wdtStart() {\n  if (wdtRunning()) return;\n}\ninline void wdtFeed() {}\n',
-                 'boards/nrf_ota_stage0/stage0.cpp': '  nrf_ota::wdtStart();  // copy job\n  nrf_ota::wdtFeed();\n'})
-
     def test_settings_move_pause_and_restore(self):
         self.ok({c.SETTINGS_FILE: '    disableCore0WDT();\n    const bool ok = esp_vfs_spiffs_register(&conf) == ESP_OK;\n'
                                    '    enableCore0WDT();\n'})
@@ -142,6 +136,12 @@ class Refused(unittest.TestCase):
     def test_start_after_a_comment_on_same_line(self):
         self.bad({'src/w.cpp': '/* x */ wdtStart(); // y\n'})
 
+    def test_stage0_lora_update_watchdog_of_0_3_is_refused(self):
+        self.bad({'examples/simple_repeater/NrfOtaLayout.h':
+                 'constexpr uint32_t kWdtBase = 0x40010000;\ninline bool wdtRunning() { return 1; }\n'
+                 'inline void wdtStart() {\n  if (wdtRunning()) return;\n}\ninline void wdtFeed() {}\n',
+                 'boards/nrf_ota_stage0/stage0.cpp': '  nrf_ota::wdtStart();  // copy job\n  nrf_ota::wdtFeed();\n'})
+
     def test_extra_start_in_stage0_files_still_refused(self):
         self.bad({'boards/nrf_ota_stage0/stage0.cpp': 'nrf_wdt::wdtStart();\nNRF_WDT->TASKS_START = 1;\n'})
         self.bad({'examples/simple_repeater/NrfOtaLayout.h': 'void h(){ wdtStart(); }\n'})
@@ -152,7 +152,7 @@ class Refused(unittest.TestCase):
 
     def test_message_names_file_in_plain_words(self):
         r, out = refused({'examples/simple_repeater/ResetGuard.cpp': 'void resetGuardTick(void*){}\n'})
-        self.assertIn('examples/simple_repeater/ResetGuard.cpp starts a watchdog', out)
+        self.assertIn('A watchdog is started in examples/simple_repeater/ResetGuard.cpp', out)
         self.assertIn('not allowed in a release', out)
 
 
