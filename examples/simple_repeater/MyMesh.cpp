@@ -819,6 +819,44 @@ void MyMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32
   }
 }
 
+// Only a remote admin's text message gets here (onPeerDataRecv), never USB, a fleet job or a guest.
+void MyMesh::handleAdminRecovery(AdminRecovery::Action action, const ClientInfo* client,
+                                 uint32_t sender_timestamp, const char* arg, char* reply) {
+  if (region_load_active) {
+    strcpy(reply, "Error: finish region loading before admin recovery");
+    return;
+  }
+
+  uint8_t token[AdminRecovery::TOKEN_SIZE];
+  if (action == AdminRecovery::Action::Prepare) {
+    // A fresh boot seed and monotonically increasing counter make each code independent
+    // of both devices' wall clocks, including after reboot.
+    ++_admin_recovery_counter;
+    mesh::Utils::sha256(token, sizeof(token), _admin_recovery_seed, sizeof(_admin_recovery_seed),
+                       reinterpret_cast<const uint8_t*>(&_admin_recovery_counter), sizeof(_admin_recovery_counter));
+    const uint8_t* stored = _admin_recovery.prepare(client->id.pub_key, arg, uptime_millis, token);
+    if (stored) {
+      strcpy(reply, "Confirm with admin confirm ");
+      mesh::Utils::toHex(reply + strlen(reply), stored, sizeof(token));
+    } else {
+      strcpy(reply, "Error: invalid command or recovery queue full");
+    }
+    return;
+  }
+
+  char command[AdminRecovery::COMMAND_SIZE];
+  if (strlen(arg) != 2 * sizeof(token) ||
+      !std::all_of(arg, arg + 2 * sizeof(token), mesh::Utils::isHexChar) ||
+      !mesh::Utils::fromHex(token, sizeof(token), arg) ||
+      !_admin_recovery.consume(client->id.pub_key, token, uptime_millis, command)) {
+    strcpy(reply, "Error: invalid, expired or used recovery code");
+    return;
+  }
+
+  // Timestamp zero selects serial-only commands. Recovery always runs as remote CLI.
+  handleCommand(sender_timestamp ? sender_timestamp : 1, command, reply, client);
+}
+
 void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, const uint8_t *secret,
                             uint8_t *data, size_t len) {
   int i = matching_peer_indexes[sender_idx];
@@ -862,6 +900,9 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
     uint32_t sender_timestamp;
     memcpy(&sender_timestamp, data, 4); // timestamp (by sender's RTC clock - which could be wrong)
     uint8_t flags = (data[4] >> 2);        // message attempt number, and other flags
+    // len can be > original length, but 'text' will be padded with zeroes
+    data[len] = 0; // need to make a C string again, with null terminator
+    const auto recovery = AdminRecovery::classify((const char *)&data[5]);
 
     if (!(flags == TXT_TYPE_PLAIN || flags == TXT_TYPE_CLI_DATA || flags == TXT_TYPE_CLI_COMMAND)) {
       MESH_DEBUG_PRINTLN("onPeerDataRecv: unsupported text type received: flags=%02x", (uint32_t)flags);
@@ -870,13 +911,10 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
       _err_flags |= ERR_EVENT_DIAG1;   // report in next Get Stats
     } else if (_reply_echo.matches(data, 5 + strnlen((const char *)&data[5], len - 5))) {
       MESH_DEBUG_PRINTLN("onPeerDataRecv: text is our own CLI reply");
-    } else if (sender_timestamp >= client->last_timestamp) { // prevent replay attacks
+    } else if (recovery != AdminRecovery::Action::Normal || sender_timestamp >= client->last_timestamp) { // prevent replay attacks
       bool is_retry = (sender_timestamp == client->last_timestamp);
-      client->last_timestamp = sender_timestamp;
+      if (recovery == AdminRecovery::Action::Normal) client->last_timestamp = sender_timestamp;
       client->last_activity = getRTCClock()->getCurrentTime();
-
-      // len can be > original length, but 'text' will be padded with zeroes
-      data[len] = 0; // need to make a C string again, with null terminator
 
       if (flags == TXT_TYPE_PLAIN) { // for legacy CLI, send Acks
         uint32_t ack_hash; // calc truncated hash of the message timestamp + text + sender pub_key, to prove
@@ -899,7 +937,9 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
       char *command = (char *)&data[5];
       char *reply = (char *)&temp[5];
       CliTrace::Entry* trace = nullptr;
-      if (is_retry) {
+      if (recovery != AdminRecovery::Action::Normal) {
+        handleAdminRecovery(recovery, client, sender_timestamp, command + 14, reply);
+      } else if (is_retry) {
         *reply = 0;
       } else if (strncmp(command, "cli.probe.", 10) == 0) {
         trace = _cli_trace.handle(command + 10, reply);
@@ -1121,6 +1161,10 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
 }
 
 void MyMesh::begin(FILESYSTEM *fs) {
+  // Use the platform identity generator's entropy rather than the fast packet RNG. It takes the
+  // radio out of receive, so it can't wait until the first `admin prepare`.
+  const auto recovery_id = radio_new_identity();
+  memcpy(_admin_recovery_seed, recovery_id.pub_key, sizeof(_admin_recovery_seed));
   mesh::Mesh::begin();
   _fs = fs;
 #if defined(ESP32) && !defined(WITH_MQTT_OBSERVER)

@@ -57,6 +57,21 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 
 ---
 
+### Run a remote CLI command during timestamp lockout (repeater only)
+**Usage:**
+- `admin prepare <command>`
+- `admin confirm <code>`
+
+A repeater ignores commands dated earlier than your last one, so one command sent with a clock set too far ahead locks out your later ones. This gets a single command through.
+
+Send both commands from the same companion identity, which must already have admin access. For example, send `admin prepare set tx 10`, then send the `admin confirm` command returned by the repeater. To end the lockout, use it for `reboot`: the repeater keeps the time of your last command only until it restarts.
+
+The code authorizes the exact prepared command once and expires after two minutes of repeater uptime. Preparing a different command replaces your earlier code. Recovery works with an unset repeater clock and leaves the saved timestamps for ordinary commands intact. If a confirmation reply is lost, check the setting before preparing the command again.
+
+**Note:** Confirm a code only if you've just asked for it. The reply doesn't name the command, and someone who recorded one of your earlier `admin prepare` messages can send it again, which gets you a code for that old command. If you get a code you didn't expect, ignore it for two minutes, then prepare your command again.
+
+---
+
 ### Display current time in UTC
 **Usage:**
 - `clock`
