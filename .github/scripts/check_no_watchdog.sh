@@ -6,7 +6,7 @@ bad=0
 fail() { echo "::error::$1"; bad=1; }
 
 # The feature's own files and names.
-f=$(git ls-files | grep -iE '(resetguard|reset_guard|nrfwatchdog|watchdog)[^/]*(/|\.|$)' | grep -vx 'src/helpers/ExternalWatchdogManager.h' || true)
+f=$(git ls-files -- src examples variants lib test arch boards | grep -iE '(resetguard|reset_guard|nrfwatchdog|watchdog)[^/]*(/|\.|$)' | grep -vx 'src/helpers/ExternalWatchdogManager.h' || true)
 [ -z "$f" ] || fail "watchdog files: $f"
 
 # Any call or register that starts one, on every chip we build for. Words in a
