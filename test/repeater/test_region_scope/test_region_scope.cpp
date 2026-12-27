@@ -100,6 +100,24 @@ TEST(RegionScope, ARegionLoadKeepsADeniedFallback) {
   }
 }
 
+// A sensor's subscription keeps the region to send updates in. `any` has no key, so nothing could go out in it.
+TEST(RegionScope, LaterMessagesNeverUseTheFallbackAsTheirScope) {
+  TransportKeyStore store;
+  RegionMap map(store);
+  auto* known = map.putRegion("known", 0);
+  auto* fallback = map.findById(ANY_REGION_ID);
+  EXPECT_EQ(map.getScopeFor(known), known);
+  for (RegionEntry* heard : {fallback, &map.getWildcard(), (RegionEntry*)nullptr}) {
+    EXPECT_EQ(map.getScopeFor(heard), nullptr);   // no default: the subscription is refused
+  }
+  auto* home = map.putRegion("home", 0);
+  map.setDefaultRegion(home);
+  for (RegionEntry* heard : {fallback, &map.getWildcard(), (RegionEntry*)nullptr}) {
+    EXPECT_EQ(map.getScopeFor(heard), home);
+  }
+  EXPECT_EQ(map.getScopeFor(known), known);
+}
+
 TEST(RegionScope, PersistsFallbackAlongsideDefaultAndHome) {
   TransportKeyStore store;
   RegionMap map(store);
