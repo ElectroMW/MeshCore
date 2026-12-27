@@ -27,7 +27,32 @@ static bool isValidName(const char *n) {
   return true;
 }
 
+static constexpr char OUT_OF_HOURS_PREFS[] = "/bbn-ooh.json";
+
+// The window goes in a file of its own, and is written only when it changed.
+static bool saveOutOfHours(FILESYSTEM* fs, const OutOfHours& window) {
+  auto openRead = [fs](const char* path) {
+#if defined(RP2040_PLATFORM)
+    return fs->open(path, "r");
+#else
+    return fs->open(path);
+#endif
+  };
+  auto openWrite = [fs](const char* path) {
+#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
+    fs->remove(path);
+    return fs->open(path, FILE_O_WRITE);
+#elif defined(RP2040_PLATFORM)
+    return fs->open(path, "w");
+#else
+    return fs->open(path, "w", true);
+#endif
+  };
+  return saveOutOfHoursIfChanged(*fs, OUT_OF_HOURS_PREFS, window, openRead, openWrite);
+}
+
 void CommonCLI::loadPrefs(FILESYSTEM* fs) {
+  bool migrate_binary = false;
   if (fs->exists("/prefs.json")) {
 #if defined(RP2040_PLATFORM)
     File file = fs->open("/prefs.json", "r");
@@ -40,10 +65,25 @@ void CommonCLI::loadPrefs(FILESYSTEM* fs) {
     }
   } else if (fs->exists("/com_prefs")) {
     loadPrefsInt(fs, "/com_prefs");
-    if (savePrefs(fs)) {  // save to new Serial prefs
-  //    fs->remove("/com_prefs");  // remove old
-    }
+    migrate_binary = true;
   }
+  if (fs->exists(OUT_OF_HOURS_PREFS)) {
+#if defined(RP2040_PLATFORM)
+    File file = fs->open(OUT_OF_HOURS_PREFS, "r");
+#else
+    File file = fs->open(OUT_OF_HOURS_PREFS);
+#endif
+    // A present sidecar takes precedence over copied legacy values.
+    _prefs->out_of_hours = OutOfHours{};
+    if (file) {
+      _prefs->out_of_hours.loadSettings(file);
+      file.close();
+    }
+  } else if (_prefs->out_of_hours.begin > 23 || _prefs->out_of_hours.end > 23 ||
+             _prefs->out_of_hours.auto_set > 1) {
+    _prefs->out_of_hours = OutOfHours{};
+  }
+  if (migrate_binary) savePrefs(fs);
 }
 
 void CommonCLI::loadPrefsInt(FILESYSTEM* fs, const char* filename) {  // Legacy prefs loader
@@ -141,6 +181,9 @@ void CommonCLI::loadPrefsInt(FILESYSTEM* fs, const char* filename) {  // Legacy 
 }
 
 bool CommonCLI::savePrefs(FILESYSTEM* fs) {
+  // Persist the migrated window before replacing the shared preferences.
+  if (!saveOutOfHours(fs, _prefs->out_of_hours)) return false;
+
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   fs->remove("/prefs.json");
   File file = fs->open("/prefs.json", FILE_O_WRITE);
@@ -165,6 +208,16 @@ void CommonCLI::savePrefs() {
   }
   _callbacks->savePrefs();
   _prefs->clearDirty();
+}
+
+void CommonCLI::savePosition() {
+  _prefs->getGpsPrefs()->applyGuardReference(*_sensors);
+  const bool window_changed = _prefs->out_of_hours.setFromPosition(_prefs->node_lat, _prefs->node_lon);
+  savePrefs();
+  if (window_changed) {
+    _callbacks->updateAdvertTimer();
+    _callbacks->updateFloodAdvertTimer();
+  }
 }
 
 uint8_t CommonCLI::buildAdvertData(uint8_t node_type, uint8_t* app_data) {
@@ -365,8 +418,7 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
     } else if (memcmp(command, "gps setloc", 10) == 0) {
       _prefs->node_lat = _sensors->node_lat;
       _prefs->node_lon = _sensors->node_lon;
-      _prefs->getGpsPrefs()->applyGuardReference(*_sensors);
-      savePrefs();
+      savePosition();
       strcpy(reply, "OK");
     } else if (memcmp(command, "gps advert", 10) == 0) {
       if (strlen(command) == 10) {
@@ -453,6 +505,32 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* rep
     _prefs->allow_read_only = memcmp(&config[16], "on", 2) == 0;
     savePrefs();
     strcpy(reply, "OK");
+  } else if (strncmp(config, "out_of_hours.", 13) == 0) {
+    const char* field = config + 13;
+    auto& window = _prefs->out_of_hours;
+    uint8_t* value = nullptr;
+    uint8_t max = 23;
+    if (strncmp(field, "begin ", 6) == 0) {
+      value = &window.begin;
+      field += 6;
+    } else if (strncmp(field, "end ", 4) == 0) {
+      value = &window.end;
+      field += 4;
+    } else if (strncmp(field, "auto_set ", 9) == 0) {
+      value = &window.auto_set;
+      field += 9;
+      max = 1;
+    }
+    if (!value || !OutOfHours::parseSetting(field, max, *value)) {
+      strcpy(reply, "Error: use begin/end 0-23 (UTC) or auto_set 0/1");
+    } else {
+      if (value != &window.auto_set) window.auto_set = 0;
+      if (window.auto_set) window.setFromPosition(_prefs->node_lat, _prefs->node_lon);
+      savePrefs();
+      _callbacks->updateAdvertTimer();
+      _callbacks->updateFloodAdvertTimer();
+      strcpy(reply, "OK");
+    }
   } else if (memcmp(config, "flood.advert.interval ", 22) == 0) {
     int hours = _atoi(&config[22]);
     if ((hours > 0 && hours < 3) || (hours > 168)) {
@@ -536,13 +614,11 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* rep
     strcpy(reply, _prefs->disable_fwd ? "OK - repeat is now OFF" : "OK - repeat is now ON");
   } else if (memcmp(config, "lat ", 4) == 0) {
     _prefs->node_lat = atof(&config[4]);
-    _prefs->getGpsPrefs()->applyGuardReference(*_sensors);
-    savePrefs();
+    savePosition();
     strcpy(reply, "OK");
   } else if (memcmp(config, "lon ", 4) == 0) {
     _prefs->node_lon = atof(&config[4]);
-    _prefs->getGpsPrefs()->applyGuardReference(*_sensors);
-    savePrefs();
+    savePosition();
     strcpy(reply, "OK");
   } else if (memcmp(config, "flood.max.unscoped ", 19) == 0) {
     uint8_t m = atoi(&config[19]);
@@ -734,6 +810,12 @@ void CommonCLI::handleGetCmd(uint32_t sender_timestamp, char* command, char* rep
     sprintf(reply, "> %s", StrHelper::ftoa(_prefs->node_lat));
   } else if (memcmp(config, "lon", 3) == 0) {
     sprintf(reply, "> %s", StrHelper::ftoa(_prefs->node_lon));
+  } else if (strcmp(config, "out_of_hours.begin") == 0) {
+    sprintf(reply, "> %u (UTC)", (unsigned)_prefs->out_of_hours.begin);
+  } else if (strcmp(config, "out_of_hours.end") == 0) {
+    sprintf(reply, "> %u (UTC)", (unsigned)_prefs->out_of_hours.end);
+  } else if (strcmp(config, "out_of_hours.auto_set") == 0) {
+    sprintf(reply, "> %u", (unsigned)_prefs->out_of_hours.auto_set);
   } else if (memcmp(config, "flood.max.advert", 16) == 0) {
     sprintf(reply, "> %d", (uint32_t)_prefs->flood_max_advert);
   } else if (memcmp(config, "flood.max.unscoped", 18) == 0) {
