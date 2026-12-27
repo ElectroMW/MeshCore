@@ -17,6 +17,10 @@ typedef std::mt19937 Rng;
 #ifndef LONG
   #define LONG 1
 #endif
+// Every reading of every start, not a part of them: -DEVERY_READING=1.
+#ifndef EVERY_READING
+  #define EVERY_READING 0
+#endif
 
 static size_t chipSize(const StockLayout& l) { return l.overlaps() ? 0x400000 : 0x1000000; }
 
@@ -479,9 +483,9 @@ TEST_P(Move, AStockIdentityBesideOurSettingsIsKept) {
 
 // ------------------------------------------------ readings that fail or are wrong
 
-// One reading in one start fails, or has one wrong bit. After it, whatever that
-// start decided, the identity is on flash, and it's in our own area if the
-// start allows a Wi-Fi update. The next good starts end the move.
+// One reading in one start fails, or has one wrong bit or byte. After it,
+// whatever that start decided, the identity is on flash, and it's in our own
+// area if the start allows a Wi-Fi update. The next good starts end the move.
 struct ReadFaults {
   const StockLayout& l;
   Rng& r;
@@ -504,13 +508,15 @@ struct ReadFaults {
     const char* const at_first = whereIs(c, l, want.at(ID));
     const bool only_ours = std::string(at_first ? at_first : "") == "ours";
     const long step = std::max(1L, total / (80 * LONG));
+    if (EVERY_READING) all_of_first = total + 1;
     for (bool fails : { true, false }) {
       for (long k = 1; k <= total; k += k < all_of_first ? 1 : 1 + r() % (2 * step)) {
         const Chip::Saved before = c.save();
         c.powerOn();
         c.bad_read = k;
         c.bad_fails = fails;
-        c.bad_bit = r();
+        c.bad_at = r();
+        c.bad_mask = k % 2 ? 1 << r() % 8 : 1 + r() % 255;
         std::string where = state + ", reading " + std::to_string(k) + (fails ? " fails" : " is wrong");
         const StockResult res = startOnce(c, l, r, got);
         runs++;
@@ -574,9 +580,9 @@ TEST_P(Move, NoSingleReadingLosesTheIdentity) {
     // The start after the move, which checks it and erases the old data. The
     // first readings are the ones that find the copy and mount our area.
     ASSERT_EQ(tryMove(c, l), STOCK_MOVED);
-    f.everyReading(c, stock, "later start", l.overlaps() || LONG > 1 ? 100000 : 150);
+    f.everyReading(c, stock, "later start", l.overlaps() ? 100000 : 150);
     if (HasFatalFailure()) return;
-    for (long cut = 0; cut < (l.overlaps() ? 36 : 30); cut += LONG > 1 ? 1 : 4) {
+    for (long cut = 0; cut < (l.overlaps() ? 36 : 30); cut += EVERY_READING ? 1 : 4) {
       const Chip::Saved before = c.save();
       c.powerOn();
       c.cut_at = cut;
@@ -607,7 +613,8 @@ TEST_P(Move, NoSingleReadingHurtsABoardAlreadyInUse) {
         c.powerOn();
         c.bad_read = k;
         c.bad_fails = fails;
-        c.bad_bit = r();
+        c.bad_at = r();
+        c.bad_mask = k % 2 ? 1 << r() % 8 : 1 + r() % 255;
         const Bytes area = oursArea(c, l);
         const StockResult res = tryMove(c, l);
         total = c.reads;
