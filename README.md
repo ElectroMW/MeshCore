@@ -11,7 +11,7 @@ project, hardware support, and getting-started guide.
 **Installing it?** Follow the **[release notes](./RELEASE_NOTES.md)** from the top. They cover saving your
 repeater's identity, choosing the right file, installing it, and what to do afterwards.
 
-**Not tested on hardware yet.**
+**Tested on real boards: Heltec V4, RAK4631 and SenseCAP Solar P1, as repeaters.** The others build, but nobody has tried them yet.
 
 ## What this build adds
 

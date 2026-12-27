@@ -53,7 +53,7 @@ send `clkreboot`, wait a minute, then set the time again.
 | `noc reset` | Clear all publisher and group enrollment, restore `#noc`, and turn on channel-tag rules and the clock check |
 
 `noc caps` returns one line, for example
-`NOC schemas=01,02 chanhash=on spamfeed=off fields=18 fw=schema-02-v1.1.0 last=applied rev=1798333323 ago=34s clock=ok`.
+`NOC schemas=01,02 chanhash=on spamfeed=off fields=18 fw=bbn-brew-v0.7.0 last=applied rev=1798333323 ago=34s clock=ok`.
 `fields` is the highest rule field the build understands, as two hex digits. A rule that carries a
 higher field is skipped whole, so a publisher can use it to decide whether to send a fallback rule.
 `fw` is the NOC firmware version. `last` is the result of the most recent

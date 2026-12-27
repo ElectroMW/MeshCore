@@ -193,7 +193,8 @@ To write your own rules, start with [FILTER.md](./FILTER.md#quick-start).
 
 ## Known limits
 
-- **Not tested on hardware yet.**
+- **Tested on real boards: Heltec V4, RAK4631 and SenseCAP Solar P1, as repeaters.** The others build, but nobody has tried them yet:
+  try yours within easy reach first.
 - **Xiao C3 and Tenstar C3:** these builds haven't been run on a real board. Try one within easy reach
   first, not one on a mast.
 - **Many boards forget the time.** nRF52 and RP2040 boards with no clock chip or GPS lose it at every
