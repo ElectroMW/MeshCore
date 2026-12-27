@@ -22,6 +22,14 @@
 #define RELAY_PROTECT_BURST      16        // the most parts one network control update can have
 #define RELAY_PROTECT_REFILL_MS  120000UL  // one more every 2 minutes: 30 an hour
 
+// How many can wait to be sent together: the allowances of every source in the build.
+// The fleet's own header shows that it's there.
+#if __has_include("FleetConfig.h")
+  #define RELAY_WAITING (2 * RELAY_PROTECT_BURST)
+#else
+  #define RELAY_WAITING RELAY_PROTECT_BURST
+#endif
+
 enum RelaySource : uint8_t {
   RELAY_NOC = 0,     // a network control part
   RELAY_FLEET = 1,   // a fleet management message, in builds that have it

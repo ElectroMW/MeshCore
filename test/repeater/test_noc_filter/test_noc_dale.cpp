@@ -23,6 +23,8 @@ struct Busy : private WithDale, public NocRig {
   uint32_t revision;
 
   Busy() {
+    static uint32_t started = 0;
+    mesh.clock.now += 3 * Day * ++started;   // what has had its turn is remembered: no two tests use the same parts
     revision = mesh.clock.now;
     g_mock_millis += 40 * RELAY_PROTECT_REFILL_MS;   // the allowance is full again
     relayProtection().loop(&fs);
@@ -116,6 +118,32 @@ TEST(RelayProtection, OnlyAGenuineFreshPartGetsIt) {
   EXPECT_TRUE(r.relay(part).sent);
   EXPECT_FALSE(r.relay(part).sent);                                   // again: a replay
   EXPECT_NE(r.run("relay protection").find("over limit 0"), std::string::npos);
+}
+
+TEST(RelayProtection, AsManyWaitTogetherAsTheAllowanceLetsIn) {
+  Busy r;
+  std::vector<mesh::Packet> waiting(RELAY_PROTECT_BURST);
+  for (auto& p : waiting) {
+    const Bytes part = r.next(ForAnotherNode);
+    p = nocPacket();
+    memcpy(p.payload, part.data(), 60);
+    ASSERT_TRUE(r.receive(p, part));
+  }
+  EXPECT_NE(r.run("relay protection").find("left 0 | fleet"), std::string::npos) << r.run("relay protection");
+  for (auto& p : waiting) EXPECT_TRUE(r.features.relayProtected(&p)) << &p - &waiting[0];
+}
+
+TEST(RelayProtection, OneThatWaitsLongIsNotPushedOutByOnesAlreadySent) {
+  Busy r;
+  auto slow = nocPacket();
+  Bytes part = r.next(ForAnotherNode);
+  memcpy(slow.payload, part.data(), 60);
+  ASSERT_TRUE(r.receive(slow, part));
+  for (int i = 0; i < 40; i++) {
+    r.pass(RELAY_PROTECT_REFILL_MS / 1000);
+    ASSERT_TRUE(r.relay(r.next(ForAnotherNode)).sent);
+  }
+  EXPECT_TRUE(r.features.relayProtected(&slow));
 }
 
 TEST(RelayProtection, SendingAPartAgainInAnotherWrappingGetsNothing) {
