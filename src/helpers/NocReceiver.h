@@ -16,6 +16,10 @@ constexpr size_t MaxPublishers = 4;
 constexpr size_t MaxGroups = 4;
 constexpr size_t MaxHandlers = 4;
 constexpr uint32_t LeaseMillis = 3600000;
+// With the clock check on, a part's revision (UTC Unix seconds) must lie in this
+// window around the receiver's clock. Both limits are inclusive.
+constexpr uint32_t MaxPartAgeSeconds = 2 * 60 * 60;
+constexpr uint32_t MaxPartAheadSeconds = 10 * 60;
 
 struct TargetBlock {
   uint8_t kind;
@@ -58,10 +62,12 @@ public:
   virtual void publisherRemoved(const uint8_t* publisher) {}
 };
 
-enum class Result { Applied, Invalid, Untrusted, Unsupported, Replay, NoTarget, Rejected };
+enum class Result { Applied, Invalid, Untrusted, Unsupported, Replay, NoTarget, Rejected,
+                    ClockUnset, TooOld, TooNew };
 using VerifySignature = bool (*)(const uint8_t*, const uint8_t*, const uint8_t*, size_t);
 
 using SaveRevision = bool (*)(void*, const uint8_t*, uint32_t);
+using ReadClock = uint32_t (*)(void*);  // UTC Unix seconds
 
 class Receiver {
   friend class Part;
@@ -82,6 +88,10 @@ class Receiver {
   VerifySignature _verify;
   SaveRevision _saveRevision;
   void* _saveContext;
+  ReadClock _readClock = nullptr;
+  void* _clockContext = nullptr;
+  uint32_t _earliestTime = 0;
+  bool _clockCheck = false;
 
   size_t publisherIndex(const uint8_t* key) const;
   bool matches(const TargetBlock& block) const;
@@ -97,6 +107,14 @@ public:
   bool removeGroup(const char* group);
   bool addHandler(Handler& handler);
 
+  // The clock counts as set once it reads earliest or later. With the check on,
+  // parts apply only while the clock is set and their revision is in the window.
+  void setClock(ReadClock clock, void* context, uint32_t earliest);
+  // Turning the check on also forgets the held revisions: one taken while it was
+  // off may be far in the future. Nothing else forgets them, whatever the clock does.
+  void setClockCheck(bool on);
+  bool clockIsSet() const { return _readClock && _readClock(_clockContext) >= _earliestTime; }
+
   size_t publisherCount() const { return _publisherCount; }
   const uint8_t* publisherKey(size_t index) const { return _publishers[index].key; }
   size_t groupCount() const { return _groupCount; }
@@ -106,6 +124,9 @@ public:
 
   // A caller that needs to authenticate transit may provide verifiedRevision.
   // Verification then also runs for valid packets outside the local target/schema.
+  // It is set only for a fresh part: correctly signed, not a replay of a revision
+  // and part this receiver already holds, and not refused for its age. While the
+  // clock is unset a part's age is unknown, so it still counts and can be relayed.
   Result receive(const uint8_t* key, const uint8_t* payload, size_t size, uint32_t* verifiedRevision = nullptr);
   Result receiveGroupData(const uint8_t* key, const uint8_t* plaintext, size_t size,
                           uint32_t* verifiedRevision = nullptr);

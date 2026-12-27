@@ -121,6 +121,23 @@ Result Receiver::receiveGroupData(const uint8_t* key, const uint8_t* data, size_
   return receive(key, data + 3, length, verifiedRevision);
 }
 
+void Receiver::setClock(ReadClock clock, void* context, uint32_t earliest) {
+  _readClock = clock;
+  _clockContext = context;
+  _earliestTime = earliest;
+}
+
+void Receiver::setClockCheck(bool on) {
+  if (on && !_clockCheck) {
+    for (size_t i = 0; i < _publisherCount; ++i) {
+      _publishers[i].revision = 0;
+      _publishers[i].parts = 0;
+      _publishers[i].total = 0;
+    }
+  }
+  _clockCheck = on;
+}
+
 Handler* Receiver::findHandler(uint8_t schema, uint8_t version) const {
   for (size_t i = 0; i < _handlerCount; ++i) {
     if (_handlers[i]->supports(schema, version)) return _handlers[i];
@@ -163,20 +180,39 @@ Result Receiver::receive(const uint8_t* key, const uint8_t* payload, size_t size
   size_t index = first;
   while (index < limit && !_verify(_publishers[index].key, payload + signedSize, message, signedSize + 2)) ++index;
   if (index == limit) return Result::Untrusted;
-  if (verifiedRevision) *verifiedRevision = part.revision;
-  if (!handler) return Result::Unsupported;
-  if (!matched) return Result::NoTarget;
 
   Publisher& publisher = _publishers[index];
   part.publisher = publisher.key;
   const uint16_t bit = uint16_t(1u << part.index);
+
+  // Result::Applied here means that the part's age is acceptable.
+  Result age = Result::Applied;
+  if (_clockCheck) {
+    const uint32_t now = _readClock ? _readClock(_clockContext) : 0;
+    if (!_readClock || now < _earliestTime) {
+      age = Result::ClockUnset;
+    } else {
+      if (part.revision < now && now - part.revision > MaxPartAgeSeconds) age = Result::TooOld;
+      if (part.revision > now && part.revision - now > MaxPartAheadSeconds) age = Result::TooNew;
+    }
+  }
   // A restored revision has no live parts. Require a newer revision to
   // restore policy after boot, rather than giving old parts fresh leases.
-  if (part.revision < publisher.revision ||
+  // The clock plays no part here: a clock that moves back must not make old parts new.
+  const bool replay = part.revision < publisher.revision ||
       (part.revision == publisher.revision &&
-       (!publisher.parts || part.total != publisher.total || (publisher.parts & bit)))) {
-    return Result::Replay;
+       (!publisher.parts || part.total != publisher.total || (publisher.parts & bit)));
+  // Only a fresh part (one that passes the replay and age checks) is reported as verified.
+  // The caller exempts verified parts from feed drops and the forwarding pause,
+  // so an old but correctly signed part must not earn that exemption. A repeater
+  // whose clock is unset can't judge age, and still carries the feed to others.
+  if (verifiedRevision && !replay && (age == Result::Applied || age == Result::ClockUnset)) {
+    *verifiedRevision = part.revision;
   }
+  if (!handler) return Result::Unsupported;
+  if (!matched) return Result::NoTarget;
+  if (age != Result::Applied) return age;
+  if (replay) return Result::Replay;
   if (!handler->apply(part)) return Result::Rejected;
   if (part.revision != publisher.revision) publisher.parts = 0;
   publisher.revision = part.revision;

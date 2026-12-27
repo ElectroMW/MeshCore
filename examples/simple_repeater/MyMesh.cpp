@@ -1,8 +1,4 @@
 #include "MyMesh.h"
-#if WITH_NOC_RECEIVER
-#include "BuildEpoch.h"
-#endif
-#include <helpers/PowerProfile.h>
 #include <algorithm>
 #include <helpers/sensors/LPPDataHelpers.h>
 #include <helpers/UTF8Helpers.h>
@@ -63,8 +59,6 @@
 #define REQ_TYPE_GET_ACCESS_LIST    0x05
 #define REQ_TYPE_GET_NEIGHBOURS     0x06
 #define REQ_TYPE_GET_OWNER_INFO     0x07     // FIRMWARE_VER_LEVEL >= 2
-// Fork-private: upstream's REQ types live in 0x01..0x09 (0x08 is 'subscribe').
-#define REQ_TYPE_OTA                0xA0     // OTA ops (admin only)
 
 #define REQ_TYPE_SUBSCRIBE           0x08
 #define REQ_TYPE_UNSUBSCRIBE         0x09
@@ -299,19 +293,6 @@ int MyMesh::handleRequest(ClientInfo *sender, uint32_t sender_timestamp, uint8_t
   // uint32_t now = getRTCClock()->getCurrentTimeUnique();
   // memcpy(reply_data, &now, 4);   // response packets always prefixed with timestamp
   memcpy(reply_data, &sender_timestamp, 4); // reflect sender_timestamp back in response packet (kind of like a 'tag')
-
-  if (payload_len >= 2 && payload[0] == REQ_TYPE_OTA && sender->isAdmin()) {  // OTA ops
-    // The companion zero-pads the reply plaintext to a 16-byte block, so the
-    // frame carries its own length: [REQ_TYPE_OTA][frame_len][frame…]. Anything
-    // after frame_len bytes of frame is padding.
-    const uint8_t flen = payload[1];
-    if (payload_len < (size_t)2 + flen) return 0;   // truncated: no reply
-    uint8_t report[OTA_REPORT_MAX];
-    size_t rlen = ota.onFrame(payload + 2, flen, report, sizeof(report));
-    if (rlen == 0) return 0;   // non-ask op (or nothing accepted): no response, like any unknown REQ
-    memcpy(&reply_data[4], report, rlen);
-    return 4 + (int)rlen;
-  }
 
   if (payload[0] == REQ_TYPE_GET_STATUS) {  // guests can also access this now
     RepeaterStats stats;
@@ -557,23 +538,16 @@ bool MyMesh::isLooped(const mesh::Packet* packet, const uint8_t max_counters[]) 
   return n >= max_counters[hash_size];
 }
 
-CliReplyScope MyMesh::replyScopeForRecv() {
-  bool is_wildcard = recv_pkt_region != NULL && recv_pkt_region->isWildcard();
+void MyMesh::sendFloodReply(mesh::Packet* packet, unsigned long delay_millis, uint8_t path_hash_size) {
   TransportKey req_scope;
+  bool is_wildcard = recv_pkt_region != NULL && recv_pkt_region->isWildcard();
   bool req_scope_known = recv_pkt_region != NULL && !is_wildcard
                       && region_map.getTransportKeysFor(*recv_pkt_region, &req_scope, 1) > 0;
-  return makeReplyScope(req_scope_known, is_wildcard, req_scope.key, !default_scope.isNull());
-}
 
-void MyMesh::sendFloodReplyOn(const CliReplyScope& reply_scope, mesh::Packet* packet,
-                              uint32_t delay_millis, uint8_t path_hash_size) {
-  switch (reply_scope.scope) {
-    case mesh::REPLY_SCOPE_REQUEST: {
-      TransportKey req_scope;
-      memcpy(req_scope.key, reply_scope.key, sizeof(req_scope.key));
+  switch (mesh::chooseReplyScope(req_scope_known, is_wildcard, !default_scope.isNull())) {
+    case mesh::REPLY_SCOPE_REQUEST:
       sendFloodScoped(req_scope, packet, delay_millis, path_hash_size);   // reply with same scope as request
       break;
-    }
     case mesh::REPLY_SCOPE_DEFAULT:
       // requester's scope is unknown: DIRECT request (no transport codes), or code matched no Region.
       // un-scoped would be dropped at hop 0 by repeaters running flood.max.unscoped=0
@@ -585,28 +559,8 @@ void MyMesh::sendFloodReplyOn(const CliReplyScope& reply_scope, mesh::Packet* pa
   }
 }
 
-void MyMesh::sendFloodReply(mesh::Packet* packet, unsigned long delay_millis, uint8_t path_hash_size) {
-  sendFloodReplyOn(replyScopeForRecv(), packet, delay_millis, path_hash_size);
-}
-
 bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
-  // A policy drop is a deliberate routing decision, evaluated before the
-  // battery/filter gates.
-  if (!rx_forward_allowed) {
-    return false;
-  }
-  if (!filter.allowsForwardingDuringPause(packet, millis())) return false;
-  // Fleet-channel packets bypass the battery gate (fleet.checkForward returns
-  // false for them, which short-circuits before the gate is consulted, so a
-  // fleet packet is never counted as a battery drop and relays even while
-  // suspended); every other packet is the gate's to count and gate exactly
-  // as before.
-  if (fleet.checkForward(packet) && !battGate.checkForward()) return false;   // battery gate: repeating suspended (low battery)
-  // est_air_ms only feeds the filter's airtime telemetry, so it is computed
-  // only when the filter is enabled; with `filter off` nothing about the
-  // receive path is spent on it (the value would never be read).
-  const uint32_t filter_air_ms = filter.isEnabled() ? _radio->getEstAirtimeFor(packet->getRawLength()) : 0;
-  if (filter.checkPacket(packet, millis(), recv_pkt_region, filter_air_ms) == FILTER_ACT_DROP) return false;   // packet filter rules + advert rate limiter
+  if (!features.allowForward(packet)) return false;
   if (_prefs.disable_fwd) return false;
   if (packet->isRouteFlood()
       && mesh::isFloodHopLimitExceeded(packet, _prefs.flood_max, _prefs.flood_max_unscoped, _prefs.flood_max_advert)) {
@@ -630,75 +584,15 @@ bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
       return false;
     }
   }
-  // Dead-pair backoff runs after every stock check so only requests that would
-  // otherwise be relayed are counted. Its refusals bill the filter's saved airtime.
-  if (filter.deadPairActive() &&
-      filter.checkDeadPairRequest(packet, millis(), self_id.pub_key[0], filter_air_ms)) return false;
-  // Every stock check passed, so this packet will be relayed: start the origin's
-  // advert window now. Doing it here rather than in checkPacket() is what keeps a
-  // refused advert from consuming a node's 48 h budget.
-  filter.onForwardAllowed(packet, millis());
-  return true;
+  return features.confirmForward(packet);
 }
 
 int MyMesh::searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel channels[], int max_matches) {
-  // merge: the filter's store, the fleet channel and the bot channel. A key
-  // already offered by an earlier source is skipped, so a shared PSK costs no
-  // extra candidate slot; any matching key decrypts.
-  int n = 0;
-#if WITH_NOC_RECEIVER
-  // Check the control channel first while paused, even with other candidate keys.
-  if (filter.forwardingPauseSeconds(millis())) n = _noc.appendChannels(hash, channels, max_matches, n);
-#endif
-  n += filter.searchChannelsByHash(hash, channels + n, max_matches - n);
-  if (n < max_matches) n += fleet.appendChannelByHash(hash, channels, max_matches, n);
-  if (n < max_matches) n += bot.appendChannelByHash(hash, channels, max_matches, n);
-#if WITH_NOC_RECEIVER
-  n = _noc.appendChannels(hash, channels, max_matches, n);
-#endif
-  return n;
+  return features.addChannels(hash, channels, max_matches);
 }
 
 void MyMesh::onGroupDataRecv(mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel, uint8_t* data, size_t len) {
-#if WITH_NOC_RECEIVER
-  if (type == PAYLOAD_TYPE_GRP_DATA && packet->isRouteFlood()) {
-    const uint32_t verified = _noc.onGroupData(channel, data, len);
-    if (verified) {
-      filter.allowAuthenticatedManagementForward(packet);
-    }
-  }
-#endif
-  // The fleet hook sits ABOVE the battery gate's early return, deliberately:
-  // fleet management must work when the battery is low — a node in trouble is
-  // exactly the node you need to reach. Scripts enqueue and run while
-  // suspension would otherwise skip the whole receive handler.
-  // The reply scope is resolved here too, while recv_pkt_region still describes
-  // this request; a disabled or channelless fleet computes nothing.
-  if (fleet.isEnabled() && fleet.hasChannel()) {
-    fleet.onGroupData(packet, type, channel, data, len, replyScopeForRecv());
-  }
-
-  // The battery gate outranks the filter. Without this, decryptable group traffic
-  // runs the content rules and banks hits/airtime while a suspended repeater is
-  // refusing to relay it, whereas an undecryptable packet of the same shape is
-  // counted as a battery drop — two different stories for the same suspension.
-  // Forwarding admission stays in allowPacketForward(), which counts once.
-  if (battGate.isSuspended()) return;
-
-  const uint32_t filter_air_ms = filter.isEnabled() ? _radio->getEstAirtimeFor(packet->getRawLength()) : 0;
-  const bool filter_dropped =
-      filter.checkContent(packet, type, channel, data, len, recv_pkt_region, filter_air_ms)
-      == FILTER_ACT_DROP;
-  if (filter_dropped) {
-    MESH_DEBUG_PRINTLN("filter: dropping group packet by content rule");
-    packet->markDoNotRetransmit();
-  }
-
-  // Below the battery gate and after the filter verdict: a suspended node
-  // spends no airtime, and a channel the operator drops is not one to answer on.
-  if (!filter_dropped) {
-    bot.onGroupData(packet, type, channel, data, len, recv_pkt_region, getNodeName());
-  }
+  features.onGroupData(packet, type, channel, data, len);
 }
 
 const char *MyMesh::getLogDateTime() {
@@ -711,9 +605,6 @@ const char *MyMesh::getLogDateTime() {
 }
 
 void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
-#ifdef WITH_MQTT_OBSERVER
-  mqttObserver.stageRaw(snr, rssi, raw, len);
-#endif
 #if MESH_PACKET_LOGGING
   Serial.print(getLogDateTime());
   Serial.print(" RAW: ");
@@ -723,23 +614,6 @@ void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
 }
 
 void MyMesh::logRx(mesh::Packet *pkt, int len, float score) {
-  // rssi= needs the receive-time reading: a delayed flood packet may be
-  // processed after the radio has moved on to another packet.
-  if (filter.needsRssi()) filter.noteRxRssi(pkt, _radio->getLastRSSI());
-  if (radio2.isScanning()) {
-    // logRx() runs before onRecvPacket(): stamp and count the profile recvRaw()
-    // just read from, so the observer and later hooks see the origin. The stamp
-    // must be taken here, not when the packet is processed: a flood packet can
-    // sit in the delayed-inbound queue across a scheduler retune.
-    const uint8_t rx = radio2.currentProfile();
-    pkt->setRxProfile(rx);
-    radio2.noteRx(rx);
-  }
-#ifdef WITH_MQTT_OBSERVER
-  mqttObserver.capture(pkt, score);
-#endif
-  fleet.onHeardPacket(pkt);   // ack repeat confirmation (pre-dedup receive hook)
-
 #ifdef WITH_BRIDGE
   if (_prefs.bridge_pkt_src == 1) {
     bridge.sendPacket(pkt);
@@ -766,19 +640,11 @@ void MyMesh::logRx(mesh::Packet *pkt, int len, float score) {
 }
 
 void MyMesh::logTx(mesh::Packet *pkt, int len) {
-  // The scanner's current preset is the one selectTxProfile() just tuned for;
-  // a fallback send (paused/inactive) goes out on primary whatever the packet
-  // asked for.
-  if (radio2.isScanning()) radio2.noteTx(radio2.currentProfile());
-#ifdef WITH_MQTT_OBSERVER
-  mqttObserver.captureTx(pkt);
-#endif
 #ifdef WITH_BRIDGE
   if (_prefs.bridge_pkt_src == 0) {
     bridge.sendPacket(pkt);
   }
 #endif
-  ota.onTxResult(pkt, true);
 
   if (_logging) {
     File f = openAppend(PACKET_LOG_FILE);
@@ -799,7 +665,6 @@ void MyMesh::logTx(mesh::Packet *pkt, int len) {
 }
 
 void MyMesh::logTxFail(mesh::Packet *pkt, int len) {
-  ota.onTxResult(pkt, false);
   if (_logging) {
     File f = openAppend(PACKET_LOG_FILE);
     if (f) {
@@ -826,24 +691,6 @@ uint32_t MyMesh::getDirectRetransmitDelay(const mesh::Packet *packet) {
 }
 
 mesh::DispatcherAction MyMesh::onRecvPacket(mesh::Packet* pkt) {
-  rx_forward_allowed = true;   // the off path must never inherit a stale drop
-  const bool radio2_rx = radio2.isScanning();
-  uint8_t rx_profile = RADIO_PROFILE_PRIMARY;
-  Radio2Action rx_action = RADIO2_ACTION_SAME;
-  if (radio2_rx) {
-    // The origin is the profile stamped at reception, not the scanner's
-    // current preset: a delayed flood packet may be processed after a retune.
-    rx_profile = pkt->getRxProfile();
-    if (rx_profile != RADIO_PROFILE_PRIMARY && rx_profile != RADIO_PROFILE_SECONDARY) {
-      rx_profile = radio2.currentProfile();
-    }
-    rx_action = radio2.actionFor(rx_profile, pkt);
-    rx_forward_allowed = rx_action != RADIO2_ACTION_DROP;
-
-    pkt->setRxProfile(rx_profile);
-    pkt->setTxProfile(radio2.targetFor(rx_action, rx_profile));
-  }
-
   if (pkt->getRouteType() == ROUTE_TYPE_TRANSPORT_FLOOD) {
     recv_pkt_region = region_map.findMatch(pkt, REGION_DENY_FLOOD);
   } else if (pkt->getRouteType() == ROUTE_TYPE_FLOOD) {
@@ -855,49 +702,10 @@ mesh::DispatcherAction MyMesh::onRecvPacket(mesh::Packet* pkt) {
   } else {
     recv_pkt_region = NULL;
   }
-  // Replies revive dead request pairs before dedup and independent of forwarding.
-  if (filter.deadPairActive()) filter.noteDeadPairReply(pkt, millis());
-  // Bracket ONE receive operation: the content verdict stashed by onGroupDataRecv()
-  // belongs to the packet being processed right now, and to no other. Clearing
-  // on both sides means a verdict cannot survive into a later packet, whatever
-  // core decides to do in between — including returning early or never reaching
-  // the forwarding hook at all.
-  filter.clearContentVerdict();
-  filter.clearAuthenticatedForwardingSource();
-
-  mesh::DispatcherAction action;
-  if (radio2_rx) {
-    // Replies created anywhere below (core ACK/path return, CLI, fleet) inherit
-    // the origin profile through obtainNewPacket().
-    const uint8_t previous_default = getDefaultTxProfile();
-    setDefaultTxProfile(radio2.replyProfile(rx_profile));
-    action = Mesh::onRecvPacket(pkt);
-    setDefaultTxProfile(previous_default);
-  } else {
-    action = Mesh::onRecvPacket(pkt);
-  }
-
-  filter.clearContentVerdict();
-  filter.clearAuthenticatedForwardingSource();
-  filter.clearRxRssi(pkt);
-
-  if (radio2_rx && rx_action == RADIO2_ACTION_BOTH &&
-      action != ACTION_RELEASE && action != ACTION_MANUAL_HOLD) {
-    radio2QueueDuplicate(pkt, action, rx_profile);
-  }
+  features.beforeReceive(pkt);
+  mesh::DispatcherAction action = Mesh::onRecvPacket(pkt);
+  features.afterReceive(pkt);
   return action;
-}
-
-void MyMesh::radio2QueueDuplicate(mesh::Packet* pkt, mesh::DispatcherAction action,
-                                  uint8_t origin) {
-  uint8_t priority = (uint8_t)((action >> 24) - 1);
-  uint32_t delay = action & 0xFFFFFF;
-  mesh::Packet* copy = obtainNewPacket();
-  if (!copy) return;
-  *copy = *pkt;
-  copy->setTxProfile(origin ^ 1);
-  sendPacket(copy, priority, delay);
-  radio2.noteBoth();
 }
 
 void MyMesh::onAnonDataRecv(mesh::Packet *packet, const uint8_t *secret, const mesh::Identity &sender,
@@ -982,15 +790,7 @@ static bool isShare(const mesh::Packet *packet) {
 void MyMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32_t timestamp,
                           const uint8_t *app_data, size_t app_data_len) {
   mesh::Mesh::onAdvertRecv(packet, id, timestamp, app_data, app_data_len); // chain to super impl
-  // Mesh calls this hook only after verifying the advert signature.
-  filter.recordAuthenticatedForwardingSource(packet, id.pub_key);
-
-  // mesh clock sync: one vote per signature-verified advert source. Gated at
-  // the call site so a disabled feature costs nothing on the receive path
-  // (the getCurrentTime() call in particular).
-  if (meshClock.isEnabled()) {
-    meshClock.onAdvert(timestamp, id.pub_key, getRTCClock()->getCurrentTime(), millis());
-  }
+  features.onAdvert(packet, id, timestamp);
 
   // if this a zero hop advert (and not via 'Share'), add it to neighbours
   if (packet->getPathHashCount() == 0 && !isShare(packet)) {
@@ -1212,8 +1012,6 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
     : mesh::Mesh(radio, ms, rng, rtc, *new StaticPoolPacketManager(32), tables),
       region_map(key_store), temp_map(key_store),
       _cli(board, rtc, sensors, region_map, acl, &_prefs, this),
-      radio2(radio2_device),
-      fork(filter, battGate, fleet, bot, meshClock, radio2, ham),
       telemetry(MAX_PACKET_PAYLOAD - 4),
       discover_limiter(4, 120),  // max 4 every 2 minutes
       anon_limiter(4, 180)   // max 4 every 3 minutes
@@ -1233,8 +1031,6 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
   _logging = false;
   region_load_active = false;
   recv_pkt_region = NULL;
-
-  powerApplyDefaults(_prefs);
 
 #if MAX_NEIGHBOURS
   memset(neighbours, 0, sizeof(neighbours));
@@ -1295,176 +1091,13 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
   memset(default_scope.key, 0, sizeof(default_scope.key));
 }
 
-// Device services for the fleet manager, injected at begin(): the node RTC,
-// the core RNG (for ack reply jitter) and the group-text send primitive.
-static uint32_t fleetClock(void* ctx) {
-  return ((MyMesh*)ctx)->getRTCClock()->getCurrentTime();
-}
-
-static void meshClockSet(void* ctx, uint32_t epoch) {
-  ((MyMesh*)ctx)->getRTCClock()->setCurrentTime(epoch);
-}
-
-static uint32_t fleetJitter(void* ctx, uint32_t window) {
-  return ((MyMesh*)ctx)->getRNG()->nextInt(0, window);
-}
-
-// The node name a reply is sent under. The fleet freezes it into the reply at
-// its first send, so a byte-identical resend carries the same name even if the
-// node was renamed in between.
-static const char* fleetNodeName(void* ctx) {
-  return ((MyMesh*)ctx)->getNodeName();
-}
-
-// Send one acknowledgement as a plain group text (txt_type 0x00) on the
-// captured channel, with the repeater's own name as the sender — companions
-// and other fleet members see an ordinary "<name>: <text>" message. The body
-// starts with the job key (charset [A-Za-z0-9._-], never '!'), so no fleet
-// member can ever parse a reply as a script. Returns true iff a packet was
-// created and queued, and reports its hash so FleetManager can recognise a
-// neighbour's relay of it. `ts` and `sender_name` are caller-supplied so a
-// retry reproduces the exact same packet (hash).
-static bool fleetReplySend(void* ctx, const uint8_t* chan_secret, uint8_t chan_hash,
-                           uint32_t ts, const char* sender_name, const char* body,
-                           uint8_t radio_profile, const CliReplyScope& reply_scope,
-                           uint8_t* out_pkt_hash) {
-  MyMesh* m = (MyMesh*)ctx;
-  mesh::GroupChannel chan;
-  memset(&chan, 0, sizeof(chan));
-  chan.hash[0] = chan_hash;
-  memcpy(chan.secret, chan_secret, sizeof(chan.secret));
-  // on-air group text payload is [ts(4)][txt_type(1)]"<name>: <body>"; receivers
-  // read the header before the text (BaseChatMesh::onGroupDataRecv), so an ack
-  // composed without it parses as an unsupported txt_type and is dropped
-  // "<name>: " + body must fit one packet's data limit (168 B): the fleet cuts
-  // the body to the room this node's name leaves (fleetReplyRoom), so the
-  // composition fits by construction; the bound below is the safety net
-  uint8_t msg[FLEET_REPLY_DATA_MAX + 1];
-  memcpy(msg, &ts, 4);
-  msg[4] = 0;   // TXT_TYPE_PLAIN
-  snprintf((char*)&msg[5], sizeof(msg) - 5, "%s: %s", sender_name, body);
-  mesh::Packet* pkt = m->createGroupDatagram(PAYLOAD_TYPE_GRP_TXT, chan, msg,
-                                             5 + strlen((char*)&msg[5]));
-  if (!pkt) return false;   // pool empty: FleetManager retries later
-  pkt->setTxProfile(radio_profile);
-  if (out_pkt_hash) pkt->calculatePacketHash(out_pkt_hash);
-  // flood is the only reply route (group texts carry no pubkey); the hook
-  // method applies the repeater's configured path-hash size and the scope
-  // captured when the request arrived
-  m->sendFleetReply(pkt, reply_scope);
-  return true;
-}
-
-// Chat bot replies are ordinary flooded group texts. MyMesh owns the timestamp
-// and the RNG; ChatBot owns the text and the channel secret.
-static bool botSend(void* ctx, const uint8_t* secret, uint8_t chan_hash, uint8_t radio_profile,
-                    uint32_t delay_ms, const char* text, size_t text_len) {
-  MyMesh* m = (MyMesh*)ctx;
-  mesh::GroupChannel chan;
-  memset(&chan, 0, sizeof(chan));
-  chan.hash[0] = chan_hash;
-  memcpy(chan.secret, secret, sizeof(chan.secret));
-  uint8_t msg[BOT_REPLY_BUF];
-  uint32_t ts = m->getRTCClock()->getCurrentTime();
-  memcpy(msg, &ts, 4);
-  msg[4] = 0;   // TXT_TYPE_PLAIN
-  if (text_len > BOT_TEXT_MAX) text_len = BOT_TEXT_MAX;
-  memcpy(msg + 5, text, text_len);
-  msg[5 + text_len] = 0;
-  mesh::Packet* pkt = m->createGroupDatagram(PAYLOAD_TYPE_GRP_TXT, chan, msg, 5 + text_len);
-  if (!pkt) return false;
-  pkt->setTxProfile(radio_profile);
-  m->sendBotReply(pkt, delay_ms);
-  return true;
-}
-
-static uint32_t botJitter(void* ctx) {
-  MyMesh* m = (MyMesh*)ctx;
-  return m->getRNG()->nextInt(BOT_REPLY_DELAY_MIN_MS, BOT_REPLY_DELAY_MAX_MS);
-}
-
-// Announce battery-gate transitions on the fleet channel: one packet per
-// suspend/resume, as an ordinary "<name>: BATT ..." group text. sendAlert
-// enforces "fleet on + channel set", so no policy lives here.
-static void batteryAlerts(BatteryGate& gate, FleetManager& fleet) {
-  bool sus; uint16_t mv;
-  while (gate.takeStateChange(&sus, &mv)) {
-    char body[48];
-    snprintf(body, sizeof(body), "BATT %s %umV", sus ? "SUSPEND" : "RESUME", (unsigned)mv);
-    fleet.sendAlert(body);
-  }
-}
-
-#ifdef WITH_MQTT_OBSERVER
-void MyMesh::mqttStatusStats(void* context, MQTTObserverFormat::StatusStats& stats) {
-  MyMesh* self = static_cast<MyMesh*>(context);
-  stats.battery_mv = board.getBattMilliVolts();
-  stats.uptime_secs = static_cast<uint32_t>(self->uptime_millis / 1000);
-  stats.noise_floor = static_cast<int16_t>(self->_radio->getNoiseFloor());
-  stats.can_relay = !self->_prefs.disable_fwd;
-}
-#endif
-
-// The OTA transfer rides inside an admin client's REQ and its OP_REPORT comes
-// back inside the RESPONSE, both routed by stock mesh paths — see handleRequest().
-// This sender originates only the boot health probe: a zero-hop RAW_CUSTOM
-// OP_NOP whose transmission is the freshly-applied image's liveness check.
-static bool otaSend(void* ctx, const uint8_t* payload, size_t len) {
-  MyMesh* m = (MyMesh*)ctx;
-  mesh::Packet* pkt = m->obtainNewPacket();
-  if (!pkt) return false;
-  pkt->header = (PAYLOAD_TYPE_RAW_CUSTOM << PH_TYPE_SHIFT);
-  pkt->payload_len = (uint16_t)len;
-  memcpy(pkt->payload, payload, len);
-  m->sendZeroHop(pkt, (uint32_t)0);
-  return true;
-}
-
 void MyMesh::begin(FILESYSTEM *fs) {
   mesh::Mesh::begin();
   _fs = fs;
   // load persisted prefs
   _cli.loadPrefs(_fs);
-#ifdef WITH_MQTT_OBSERVER
-  mqttObserver.begin(_fs, &self_id, _prefs.node_name, board.getManufacturerName(),
-                     FIRMWARE_VERSION, _prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
-  mqttObserver.setStatusStatsFn(mqttStatusStats, this);
-#endif
   acl.load(_fs, self_id);
-  // Device-service wiring precedes the unified load, so applying a stored
-  // fleet/bot/clock config never depends on wiring order.
-  fleet.setClock(fleetClock, this);
-  fleet.setJitter(fleetJitter, this);
-  fleet.setNameProvider(fleetNodeName, this);
-  fleet.setSender(fleetReplySend, this);
-  bot.wire(this, botSend, botJitter);
-  meshClock.setClockFn(meshClockSet, this);
-#ifdef WITH_MQTT_OBSERVER
-  fork.addFeature(FORK_FIELD_MQTT, mqttObserver);
-#endif
-  // Unified store: loads /fork_cfg, or imports the legacy per-feature
-  // files once and writes the unified file (see ForkConfig.h).
-  fork.begin(fs);
-#if WITH_NOC_RECEIVER
-  _nocFilters.begin();
-  _noc.addHandler(_nocFilters);
-  _noc.begin(fs, self_id.pub_key);
-  filter.setNocChannelHashEnabled(_noc.channelHashEnabled());
-#endif
-  ota.begin(fs, &battGate, &board, FIRMWARE_VERSION, getRNG());
-  ota.setSender(otaSend, this);
-  wifiOps.begin(&ota);
-  bleOps.begin(&ota);
-#ifdef WITH_MQTT_OBSERVER
-  onlineOtaNet.begin(&mqttObserver);
-  onlineOta.begin(&onlineOtaNet, &ota,
- #if defined(OTA_PIO_ENV)
-                  OTA_PIO_ENV,
- #else
-                  "",
- #endif
-                  ota.slotSize());
-#endif
+  features.begin(*this, _fs);
   // TODO: key_store.begin();
   region_map.load(_fs);
 
@@ -1495,15 +1128,7 @@ void MyMesh::begin(FILESYSTEM *fs) {
 #endif
 
   radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
-  powerApplyRadioProfile(_prefs);
   radio_driver.setTxPower(_prefs.tx_power_dbm);
-  ham.noteRadioPower(_prefs.tx_power_dbm, radio_driver.lastTxPowerOk());
-
-  radio2.setPrimary(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
-  radio2.start(_prefs.rxps.enabled, _prefs.extra_sf[0] != 0);
-  // With radio2 off the radio layer keeps its upstream default behaviour: no
-  // profile controller is installed at all.
-  radio_driver.setProfileControl(radio2.isScanning() ? &radio2 : nullptr);
 
   radio_driver.setRxBoostedGainMode(_prefs.rx_boosted_gain);
   MESH_DEBUG_PRINTLN("RX Boosted Gain Mode: %s",
@@ -1557,38 +1182,14 @@ bool MyMesh::formatFileSystem() {
 
 void MyMesh::sendSelfAdvertisement(int delay_millis, bool flood) {
   mesh::Packet *pkt = createSelfAdvert();
-  if (!pkt) {
-    MESH_DEBUG_PRINTLN("ERROR: unable to create advertisement packet!");
-    return;
-  }
-  // A local advert follows `radio2 advert`, not the preset that triggered it
-  // (a remote `advert` command arrives on one preset, but the node's own
-  // advert is primary by default).
-  pkt->setTxProfile(RADIO_PROFILE_PRIMARY);
-  // One reset for every advert path (scheduled, CLI zero-hop, radio2 both and
-  // the ham ID itself); the ham timer early-returns while ham mode is off.
-  ham.noteAdvertOnAir(millis());
-
-  // Copy before queueing the first packet: the queued packet stays valid, but
-  // copying first keeps the two independent from the start.
-  mesh::Packet* copy = NULL;
-  if (radio2.advertBoth()) {
-    copy = obtainNewPacket();
-    if (copy) *copy = *pkt;
-  }
-
-  if (flood) {
-    sendFloodScoped(default_scope, pkt, delay_millis, _prefs.path_hash_mode + 1);
-    if (copy) {
-      copy->setTxProfile(RADIO_PROFILE_SECONDARY);
-      sendFloodScoped(default_scope, copy, delay_millis, _prefs.path_hash_mode + 1);
+  if (pkt) {
+    if (flood) {
+      sendFloodScoped(default_scope, pkt, delay_millis, _prefs.path_hash_mode + 1);
+    } else {
+      sendZeroHop(pkt, delay_millis);
     }
   } else {
-    sendZeroHop(pkt, delay_millis);
-    if (copy) {
-      copy->setTxProfile(RADIO_PROFILE_SECONDARY);
-      sendZeroHop(copy, delay_millis);
-    }
+    MESH_DEBUG_PRINTLN("ERROR: unable to create advertisement packet!");
   }
 }
 
@@ -1626,11 +1227,6 @@ void MyMesh::dumpLogFile() {
 
 void MyMesh::setTxPower(int8_t power_dbm) {
   radio_driver.setTxPower(power_dbm);
-  ham.noteRadioPower(power_dbm, radio_driver.lastTxPowerOk());
-}
-
-bool MyMesh::onBeforeTransmit(mesh::Packet* pkt) {
-  return ham.prepareTransmit(radio_driver, pkt, hamAdvertName(), _prefs.tx_power_dbm);
 }
 
 bool MyMesh::setRxBoostedGain(bool enable) {
@@ -1749,16 +1345,8 @@ void MyMesh::clearStats() {
   ((SimpleMeshTables *)getTables())->resetStats();
 }
 
-// ISO 8601 UTC ("2026-11-01T14:05:00Z"), the form `clock mesh` reports the
-// node time in; one helper keeps that rendering in a single place.
-static void formatIsoTime(uint32_t epoch, char* out, size_t cap) {
-  DateTime dt(epoch);
-  snprintf(out, cap, "%04d-%02d-%02dT%02d:%02d:%02dZ", dt.year(), dt.month(), dt.day(),
-           dt.hour(), dt.minute(), dt.second());
-}
-
-void MyMesh::handleCommand(uint32_t sender_timestamp, char* command, char* reply,
-                           const ClientInfo* client, Stream* usb) {
+void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply,
+                           const ClientInfo *client, Stream *usb) {
   if (region_load_active) {
     if (StrHelper::isBlank(command)) {  // empty/blank line, signal to terminate 'load' operation
       region_map = temp_map;  // copy over the temp instance as new current map
@@ -1801,15 +1389,7 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char* command, char* reply
     command += 3;
   }
 
-#if WITH_NOC_RECEIVER
-  if (_noc.handleCommand(command, reply, client, usb, false, &_nocFilters)) {
-    filter.setNocChannelHashEnabled(_noc.channelHashEnabled());
-    return;
-  }
-#else
-  (void)client;
-  (void)usb;
-#endif
+  if (features.handleCommand(sender_timestamp, command, reply, client, usb)) return;
 
   // handle ACL related commands
   if (memcmp(command, "setperm ", 8) == 0) {   // format:  setperm {pubkey-hex} {permissions-int8}
@@ -1854,121 +1434,9 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char* command, char* reply
       sendNodeDiscoverReq();
       strcpy(reply, "OK - Discover sent");
     }
-  }
-#ifdef WITH_MQTT_OBSERVER
-  else if (mqttObserver.handleCommand(command, reply)) {
-    // observer configuration and status commands
-  }
-#endif
-  else if (memcmp(command, "filter", 6) == 0 && (command[6] == ' ' || command[6] == 0)) {
-    const char* sub = command + 6;
-    while (*sub == ' ') sub++;
-    filterCLI(filter, sub, reply, &region_map);
-  } else if (memcmp(command, "battery", 7) == 0 && (command[7] == ' ' || command[7] == 0)) {
-    const char* sub = command + 7;
-    while (*sub == ' ') sub++;
-    batteryCLI(battGate, board, sub, reply);
-  } else if (memcmp(command, "ham", 3) == 0 && (command[3] == ' ' || command[3] == 0)) {
-    const char* sub = command + 3;
-    while (*sub == ' ') sub++;
-    hamCLI(ham, hamAdvertName(), sub, reply);
-  } else if (memcmp(command, "fleet", 5) == 0 && (command[5] == ' ' || command[5] == 0)) {
-    const char* sub = command + 5;
-    while (*sub == ' ') sub++;
-    fleetCLI(fleet, sub, reply);
-  } else if (memcmp(command, "bot", 3) == 0 && (command[3] == ' ' || command[3] == 0)) {
-    const char* sub = command + 3;
-    while (*sub == ' ') sub++;
-    botCLI(bot, sub, reply);
-  } else if (memcmp(command, "radio2", 6) == 0 && (command[6] == 0 || command[6] == ' ')) {
-    const char* sub = command + 6;
-    while (*sub == ' ') sub++;
-    // Preset/off changes wait for a temporary primary to revert; read-only and
-    // policy/advert commands are safe at any time.
-    bool changes_rf = (*sub != 0 && strcmp(sub, "off") == 0) || strchr(sub, ',') != NULL;
-    if (changes_rf && (set_radio_at || revert_radio_at)) {
-      strcpy(reply, "Err - tempradio active; wait for it to revert");
-    } else {
-      radio2CLI(radio2, _prefs.rxps.enabled, _prefs.extra_sf[0] != 0, sub, reply);
-    }
-  } else if ((radio2.isEnabled() || radio2.isScanning()) &&
-             cliStartsWith(command, "set radio.rxps ") &&
-             strncmp(command + 15, "off", 3) != 0) {
-    // radio.rxps and radio2 are mutually exclusive; turning RXPS off stays
-    // available so the operator can recover, and `get radio.rxps` is read-only.
-    strcpy(reply, "Err - radio2 is on; set radio2 off first");
-#ifndef WITH_MQTT_OBSERVER
-  } else if ((memcmp(command, "ota fetch", 9) == 0 &&
-              (command[9] == ' ' || command[9] == 0)) ||
-             strcmp(command, "ota net") == 0) {
-    strcpy(reply, "Err - unsupported");
-#endif
-#ifdef WITH_MQTT_OBSERVER
-  } else if ((memcmp(command, "ota fetch", 9) == 0 &&
-              (command[9] == ' ' || command[9] == 0)) ||
-             strcmp(command, "ota net") == 0) {
-    const char* sub = command + 3;
-    while (*sub == ' ') sub++;
-    onlineOtaCLI(onlineOta, sub, reply);
-#endif
-  } else if (memcmp(command, "ota", 3) == 0 && (command[3] == ' ' || command[3] == 0)) {
-    const char* sub = command + 3;
-    while (*sub == ' ') sub++;
-#ifdef WITH_MQTT_OBSERVER
-    // The frozen reply comes from otaCLI; the online job must be dropped too.
-    if (strcmp(sub, "abort") == 0) onlineOta.abort();
-#endif
-    otaCLI(ota, sub, reply);
-    if (strcmp(sub, "abort") == 0 && strcmp(reply, "OK - aborted") == 0) {
-      bleOps.stop();
-    }
-  } else if (memcmp(command, "clock mesh", 10) == 0 && (command[10] == 0 || command[10] == ' ')) {
-    // before the common CLI's bare "clock" prefix match, which would swallow it
-    char now[32];
-    formatIsoTime(getRTCClock()->getCurrentTime(), now, sizeof(now));
-    const char* sub = command + 10;
-    while (*sub == ' ') sub++;
-    meshClockCLI(meshClock, now, sub, reply);
-  } else if (memcmp(command, "set tx ", 7) == 0) {
-    // CommonRadioPrefs writes the radio directly and only updates the prefs
-    // value, so this command never reaches MyMesh::setTxPower(). Sync ham's
-    // applied-power cache here, or the next public packet could be sent at the
-    // new private power.
-    _cli.handleCommand(sender_timestamp, command, reply);
-    ham.noteRadioPower(_prefs.tx_power_dbm, radio_driver.lastTxPowerOk());
-  } else if (strcmp(command, "start ota ble") == 0) {
-#ifdef OTA_HAS_BLE_OTA
-#if defined(ESP32)
-    if (!bleOps.start(_prefs.node_name, reply)) strcpy(reply, "Error");
-#else
-    // NRF52Board::startOTAUpdate owns the board's OTA BLE name.
-    _cli.handleCommand(sender_timestamp, command, reply);
-#endif
-#else
-    strcpy(reply, "Error");
-#endif
-  } else if (strcmp(command, "start ota") == 0) {
-    _cli.handleCommand(sender_timestamp, command, reply);
-    // The common CLI started ElegantOTA and the WiFi address. Start the
-    // LoRa ops server only when that address was reported.
-    if (strncmp(reply, "Started:", 8) == 0) {
-      wifiOps.start();
-    }
   } else{
     _cli.handleCommand(sender_timestamp, command, reply);  // common CLI commands
   }
-}
-
-// Executor for remote CLI scripts queued by the fleet manager (see
-// CliScript.h): each line runs through handleCommand(0, ...) — serial-privilege
-// dispatch, sender_timestamp = 0 — and both the line and its reply are logged
-// in the serial CLI's style, so an operator at the console sees exactly what
-// ran. `key` is the job's !id key string from the queued script itself.
-static void execCliLine(void* ctx, const char* key, char* line, char* reply) {
-  // logged before dispatch: the handlers tokenise the line in place
-  Serial.printf("cli[%s] %s\n", key, line);
-  ((MyMesh*)ctx)->handleCommand(0, line, reply);
-  if (reply[0]) Serial.printf("  -> %s\n", reply);
 }
 
 void MyMesh::loop() {
@@ -1976,64 +1444,31 @@ void MyMesh::loop() {
   bridge.loop();
 #endif
 
-  // Battery FIRST, before any receive can be dispatched: at a sampling boundary
-  // the receive that follows must see this loop's reading, not the previous one.
-  // One sample per interval, not one per packet.
-  battGate.loop(_fs, board);
-  batteryAlerts(battGate, fleet);
-  // OTA boot health check (only active right after a freshly-applied boot)
-  ota.loop();
-  bleOps.loop();
-#ifdef WITH_MQTT_OBSERVER
-  onlineOta.loop();   // one bounded step of a release download, or inert
-#endif
-
   mesh::Mesh::loop();
 
-  if (radio2.needsService()) {
-    radio2.loop(_fs, _mgr->getOutboundTotal() == 0);
-    // Keep the radio layer free of radio2 whenever it is not needed: with
-    // radio2 off and on primary, selectTxProfile() is the upstream default.
-    radio_driver.setProfileControl(
-        (radio2.isScanning() || radio2.currentProfile() != RADIO_PROFILE_PRIMARY)
-            ? &radio2 : nullptr);
-  }
-
-  // Watches the active-state transition (arming the ID timer) and flushes a
-  // pending config save. Runs before the advert branches so the ID decision
-  // below sees this pass's state.
-  ham.loop(millis(), _fs, hamAdvertName());
-
   if (next_flood_advert && millisHasNowPassed(next_flood_advert)) {
-    sendSelfAdvertisement(0, true);
+    mesh::Packet *pkt = createSelfAdvert();
+    uint32_t delay_millis = 0;
+    if (pkt) sendFloodScoped(default_scope, pkt, delay_millis, _prefs.path_hash_mode + 1);
 
     updateFloodAdvertTimer(); // schedule next flood advert
     updateAdvertTimer();      // also schedule local advert (so they don't overlap)
   } else if (next_local_advert && millisHasNowPassed(next_local_advert)) {
-    sendSelfAdvertisement(0, false);
+    mesh::Packet *pkt = createSelfAdvert();
+    if (pkt) sendZeroHop(pkt);
 
     updateAdvertTimer(); // schedule next local advert
-  } else if (ham.idDue(millis())) {
-    // A station ID is an ordinary zero-hop advert. The ID timer is independent
-    // of the normal advert schedule, which is left untouched.
-    sendSelfAdvertisement(HAM_ID_SEND_DELAY_MS, false);
   }
 
   if (set_radio_at && millisHasNowPassed(set_radio_at)) { // apply pending (temporary) radio params
     set_radio_at = 0;                                     // clear timer
-    radio2.pauseForPrimaryChange();
     radio_driver.setParams(pending_freq, pending_bw, pending_sf, pending_cr);
-    powerApplyRadioProfile(_prefs, pending_sf, pending_bw);
-    radio2.setPrimary(pending_freq, pending_bw, pending_sf, pending_cr);
     MESH_DEBUG_PRINTLN("Temp radio params");
   }
 
   if (revert_radio_at && millisHasNowPassed(revert_radio_at)) { // revert radio params to orig
     revert_radio_at = 0;                                        // clear timer
     radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
-    powerApplyRadioProfile(_prefs);
-    radio2.setPrimary(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
-    radio2.resumeAfterPrimaryChange(_prefs.rxps.enabled, _prefs.extra_sf[0] != 0);
     MESH_DEBUG_PRINTLN("Radio params restored");
   }
 
@@ -2086,25 +1521,7 @@ void MyMesh::loop() {
     dirty_contacts_expiry = 0;
   }
 
-  // lazy dirty-flag save for the packet filter config
-  filter.loop(_fs);
-  bot.loop(_fs);
-  // unified fork-store flush (replaces the per-feature saves when managed)
-  fork.loop(_fs);
-#ifdef WITH_MQTT_OBSERVER
-  mqttObserver.setRadio(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
-  mqttObserver.loop();
-#endif
-
-  // lazy dirty-flag save for the mesh clock sync config
-  meshClock.loop(_fs, millis());
-
-  // fleet config save + script drain (one per pass, after mesh::Mesh::loop()
-  // and outside the receive bracket that produced it — never while the filter
-  // is evaluating a packet; handleCommand(0, ...) gives a script line the same
-  // dispatch and privilege as the serial console). Also sends due ack replies.
-  fleet.loop(_fs);
-  fleet.runScripts(execCliLine, this);
+  features.loop(_fs);
 
   // update uptime
   uint32_t now = millis();
@@ -2112,19 +1529,10 @@ void MyMesh::loop() {
   last_millis = now;
 }
 
-uint32_t MyMesh::getSleepMs() {
-  return radio2.getSleepMs();
-}
-
 // To check if there is pending work
 bool MyMesh::hasPendingWork() const {
 #if defined(WITH_BRIDGE)
   if (bridge.isRunning()) return true;  // bridge needs WiFi radio, can't sleep
 #endif
-#ifdef WITH_MQTT_OBSERVER
-  if (mqttObserver.needsAwake()) return true;
-  if (onlineOta.needsAwake()) return true;
-#endif
-  if (bleOps.needsAwake()) return true;
   return _mgr->getOutboundTotal() > 0;
 }

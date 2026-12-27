@@ -1,268 +1,91 @@
-# MeshCore: Remote-Configurable Repeater Firmware
+# MeshCore: Remote-Configurable Repeater Firmware (NOC schema 01)
 
 This is a feature fork of [MeshCore](https://github.com/meshcore-dev/MeshCore).
-It tracks upstream `main` releases and adds repeater management, power,
-radio, fleet and update capabilities on top of stock firmware. The packet
-filter is one of them, not the fork's identity. Everything else (supported
-boards, clients, protocols, build system) is identical to upstream;
-see the
-[upstream README](https://github.com/meshcore-dev/MeshCore#readme) for the
-general project, hardware support, and getting-started guide.
+This release, **NOC schema 01**, is stock MeshCore v1.19.0 plus jhuebert's packet filter,
+his mesh clock sync and the NOC receiver, plus two upstream fixes, and nothing more. Everything else
+(clients, protocols, build system) is the same as upstream; see the
+[upstream README](https://github.com/meshcore-dev/MeshCore#readme) for the general
+project, hardware support, and getting-started guide.
 
-## What this fork adds
+**Installing it?** Follow the **[release notes](./RELEASE_NOTES.md)** from the top. They cover saving your
+repeater's identity, choosing the right file, installing it, and what to do afterwards.
 
-### 📡 Packet filter
+**Tested on hardware: Heltec V4 and RAK4631 only.** The Xiao C3 and Tenstar C3 builds haven't been run
+on a real board, so try one within easy reach first.
+
+## What this build adds
+
+### Packet filter
 
 A remote-configurable drop-rule engine for the `simple_repeater` firmware.
-Rules match on packet type, route type, region, hop count, channel, and
-(on decrypted payloads) channel identity and sender/text patterns. Rules are
+Rules match on packet type, route type, region, hop count, length, SNR, channel,
+and (on decrypted payloads) channel identity and sender/text patterns. Rules are
 managed over the repeater CLI, locally via serial or **remotely over the mesh**
 by an authenticated admin. No rebuild, no physical access.
 
 For incident response, the filter can pause transit forwarding for one hour
 and exempt packets authenticated against up to five full public keys.
 See [temporary forwarding pause](FILTER.md#temporary-forwarding-pause).
-The [NOC receiver](docs/noc_receiver.md) applies signed temporary rules and
-can relay trusted NOC updates through a forwarding pause.
 
 Independently of the rules, flood-route adverts can be rate-limited per
 originating node: each node's advert is forwarded at most once per window
 (up to 30 days), taming advert storms on busy channels while still relaying
 each node about once per window.
 
-Also independently of the rules, dead-pair backoff (`filter deadpair on`) learns
-flood request pairs (`REQ` and `ANON_REQ`) whose target never replies. After 8
-unanswered requests spanning at least 2 hours it forwards only one probe per
-hour until a reply from the target revives the pair. The learned table is
-RAM-only and starts empty after a reboot; only the on/off flag is saved. Off by
-default.
+A small on-device behaviour scorer (`filter spam shadow`, then `filter spam drop`
+once it says `warmed up`; off by default) can flag or drop decrypted group-text
+floods from new names, repeated lines, fast resends and hub surges. Learned state is
+RAM-only (under 4 KB of lazily allocated heap) and the weights are fixed at build time.
+Inspired by Dale Ruane's repeater SpamScorer work in PR #41 and PR #54, and by
+Flackrat's openHop SpamGuard (clean-room implementation, no shared code).
 
-Adapted from [ZephCore](https://github.com/liquidraver/ZephCore)'s dead-pair
-filter (ADR 0018, `zephcore/helpers/FwdFilter.*`, MIT); this fork integrates it
-into the filter subsystem and CLI.
+Full guides: **[FILTER.md](./FILTER.md)** and **[SPAM.md](./SPAM.md)**.
 
-A small on-device behaviour scorer (`filter spam shadow|drop`, off by default)
-can flag or drop decrypted group-text floods from new names, repeated lines,
-fast resends and hub surges. Learned state is RAM-only (about 4 KB of lazily
-allocated heap) and the coefficient weights are fixed at build time. Inspired
-by Dale Ruane's repeater SpamScorer work in PR #41 and PR #54, and by
-Flackrat's openHop SpamGuard (clean-room implementation, no shared code). See
-[SPAM.md](./SPAM.md).
+### NOC receiver
 
-→ Full guide, including the complete predicate reference and CLI commands:
-**[FILTER.md](./FILTER.md)**, **[DEADPAIR.md](./DEADPAIR.md)** and
-**[SPAM.md](./SPAM.md)**
+The repeater can receive signed rules from a network operations centre (NOC) on a
+public hashtag channel, and apply them as temporary filter rules. It trusts no
+publisher until you enroll one with `noc trust`, and it applies rules only while the
+repeater's clock is set. Local rules always run first, and the NOC never overrides an
+admin's setting, including "off".
+Guide: **[docs/noc_receiver.md](./docs/noc_receiver.md)**.
 
-### 🔋 Battery gate
+### Mesh clock sync
 
-A configurable low-battery cut-off: below a set voltage the repeater stops
-forwarding (but stays reachable and keeps advertising); when the battery
-recovers it resumes automatically. Debounce + hysteresis keep it from
-flapping, and the admin can check voltage and tune thresholds over the mesh.
+A repeater with no GPS and no battery-backed RTC can estimate UTC from signed adverts it
+hears (`clock mesh on`; off by default). With the NOC, use `clock mesh mode trusted`
+and pin up to 3 of your own nodes' keys with `clock mesh trusted add`.
+Guide: **[MESHCLOCK.md](./MESHCLOCK.md)**.
 
-→ Full guide: **[BATTERY.md](./BATTERY.md)**
+### The `settings` command
 
-### ⚡ Power profile
-
-Three runtime knobs take an idle repeater from ~54 mA to ~4 mA: ESP32 light
-sleep (`powersaving`), the radio's receive duty cycle (`radio.rxps`) and the CPU
-clock (`cpu.freq`). All are persisted and revertible from the CLI. The
-duty-cycle levels are chosen so the datasheet's preamble-capture guarantee still
-holds, so the savings do not quietly turn into lost packets.
-
-Credit where it is due: `powersaving` is upstream MeshCore, and the RXPS
-duty-cycle subsystem is ported from **EasySkyMesh**
-([IoTThinks/MeshCore](https://github.com/IoTThinks/MeshCore),
-`PowerSaving-v18` + the SX1262 post-preamble-timer fix from `Dev-PS18`,
-PR #27 by Dom4n); this fork added the `cpu.freq` setting, the port and the
-guide.
-
-→ Full guide: **[POWER.md](./POWER.md)**
-
-### 📻 Second radio preset
-
-One transceiver, two LoRa presets. While radio2 is on, the repeater alternates
-between its normal preset and a second preset in equal, clamped visits, so it
-can repeat adverts and group flood traffic between two nearby networks, or
-simply listen to a second preset. The normal preset is the fallback again
-whenever radio2 is off. Direct messages, ACKs, path returns and traces never
-cross, replies go back on the preset the request arrived on, and the existing
-packet filter applies to both. Off by default: with radio2 off the node behaves
-like stock firmware.
-
-→ Full guide, including the policy recipes, CLI reference and tradeoffs:
-**[RADIO2.md](./RADIO2.md)**
-
-### 📢 Ham mode (licensed amateur operators)
-
-For licensed operators who want more range on traffic anyone can read. With
-ham mode on, publicly readable traffic (the Public channel, the #hashtag
-channels you list, adverts, ACKs and traces) goes out at the power you set
-with `ham tx`, while encrypted traffic keeps using the normal `set tx` power.
-The node schedules a zero-hop callsign advert if it has not scheduled a local
-advert in the last 10 minutes. Actual air time depends on the radio and queue.
-Packets themselves are unchanged, so stock nodes and apps are unaffected.
-Off by default: with ham mode off the node behaves like stock firmware.
-
-Adapted from [NebraskaMesh/MeshCore-Ham](https://github.com/NebraskaMesh/MeshCore-Ham)
-by KF0WXX for the Nebraska Mesh community; see the Acknowledgements in HAM.md.
-
-→ Full guide, including the classification table, setup and the legal notes:
-**[HAM.md](./HAM.md)**
-
-### 🕒 Mesh clock sync
-
-A repeater with no GPS, NTP, or battery-backed RTC can estimate UTC from signed
-adverts it hears. When enabled (`clock mesh on`), it waits for a batch of distinct
-sources to agree on the median before stepping the RTC; it is off by default.
-Advert timestamps earlier than the firmware build timestamp are rejected and
-never enter the batch. Public adverts are not a root of trust, so this is for
-plausible time on clockless nodes, not authoritative timekeeping. Operators who
-run GPS or NTP-backed nodes can instead pin up to 3 of their public keys
-(`clock mesh trusted add`, `clock mesh mode trusted|auto`) and take time from
-those adverts as truth, like selecting an NTP server: `auto` uses trusted time
-while it is heard and falls back to the mesh median after a configurable timeout
-in hours, with `clock mesh stats` showing the last mesh batch for diagnosis.
-
-→ Full guide: **[MESHCLOCK.md](./MESHCLOCK.md)**
-
-### 🛰️ Fleet management (remote CLI scripts)
-
-Broadcast CLI jobs to a whole fleet of repeaters through one private keyed
-channel. Set once per repeater (`fleet chan set` + tags + `fleet on`), a group
-text message on that channel executes as a small script (deferred, and at
-most once per job key per boot) on every repeater whose tags the job targets.
-Every admin command works remotely: radio settings, filter rules, node names,
-reboots. Re-send jobs freely to catch nodes that were offline; duplicates are
-ignored automatically; tags address sub-fleets (by location, board type, or
-rollout stage) and `!ack` makes nodes answer in-channel.
-
-The channel key is the credential: holding the PSK is equivalent to
-serial-console access on every member, so PSK hygiene is the whole security
-model. The feature supersedes the battery gate: fleet jobs run, and
-fleet-channel traffic relays, even while a low battery has suspended
-forwarding.
-
-→ Full guide, including recipes, the two-phase and scheduled-cutover
-patterns, and the security model: **[FLEET.md](./FLEET.md)**
-
-### 📶 MQTT observer
-
-An optional firmware build that publishes the traffic a repeater hears to one
-or two MQTT brokers, turning the node into a live feed for map, coverage, and
-packet-analysis tools, no computer or companion app attached to it. It
-captures **before** the packet filter and battery gate, so it observes packets
-the node will not forward, and it uplinks its own adverts by default so the
-node appears in the feed. ESP32 boards only; two broker slots with
-Ed25519-signed JWT or username/password auth, TLS with a valid clock, and a
-bounded best-effort queue that rides out broker outages.
-
-→ Full guide, including the build targets, broker setup, CLI reference, and the
-message schema: **[MQTT_OBSERVER.md](./MQTT_OBSERVER.md)**
-
-### 📲 LoRa OTA
-
-ESP32 repeaters are updated over the mesh with the
-**[MeshCoreRepeaterManager](https://github.com/jhuebert/MeshCoreRepeaterManager)** app, the supported
-way to run an update. It talks to a stock companion over Bluetooth or TCP,
-stages the image in the inactive A/B slot, verifies it before applying, and
-boots it only when you confirm. If the new image cannot start its radio, the
-repeater flips back on its own. ESP32 fork builds also serve the same op
-stream over WiFi HTTP after `start ota` (ElegantOTA stays on port 80, the
-ops server is on port 8080), so a nearby phone can run the verified pipeline
-without LoRa airtime; the app prefers that when the firmware advertises it
-and falls back to the update page otherwise. Newer firmware adds a read-only
-query endpoint so the app can diff the running image and compress the stream
-before sending. ESP32 repeater and observer builds also serve the same op
-stream over BLE GATT after `start ota ble`, without touching WiFi or MQTT.
-
-nRF52 repeaters are also supported through `*_repeater_ota` builds: external
-QSPI staging on boards with external flash, and a stripped dual slot on boards
-without it. Boards without a supported slot report the feature unsupported.
-`start ota` (or `start ota ble`) on these builds serves the same verified op
-stream over BLE GATT instead of the old seed-incompatible DFU service, so a
-nearby phone can update without LoRa airtime; plain non-OTA nRF52 repeaters
-keep DFU. The `ota status`, `ota abort` and `ota rollback` CLI commands are
-for diagnostics.
-
-→ Full guide: **[OTA.md](./OTA.md)** and
-**[BLE_OTA.md](./BLE_OTA.md)** for BLE updates on nRF52 and ESP32.
-
-> **Partition change:** the 28 ESP32 repeaters still using `default.csv`, and
-> the other roles on those boards, need a full erase and merged reflash for OTA
-> headroom: 20 move to `min_spiffs.csv`, 8 16 MB boards to `default_16MB.csv`.
-> See [OTA.md](./OTA.md#action-required-esp32-repeater-partition-change) for the
-> affected targets and the backup procedure.
-
-### 🌐 Online OTA (observer builds)
-
-Observer repeaters can update straight from a GitHub release over WiFi. Set
-the version and the expected SHA-256 with `ota fetch ver` and `ota fetch sha`,
-then `ota fetch start` downloads the board's image in the background; `ota
-status` shows progress and `ota apply` reboots into the verified image. No
-manifest, GitHub API call or phone is needed, and the usual SHA-256 gate and
-rollback still apply.
-
-→ Full guide: **[ONLINE_OTA.md](./ONLINE_OTA.md)**
-
-### 🤖 Chat bot
-
-An opt-in responder that answers `test`/`ping`/`help` chatter on one keyed
-channel with the sender tagged and the path it arrived on, no companion, no
-internet, no contact table. **Most meshes do not need a bot:** every reply costs
-airtime for everyone, so enable it only with a reason, and then give it its own
-channel with no other bots on it. Off by default; no rebuild needed.
-
-→ Full guide: **[BOT.md](./BOT.md)**
-
-## Why run this instead of stock repeater firmware?
-
-Stock repeaters forward everything they hear, until the battery dies. This
-fork is for operators who want policy and resilience at the node:
-
-- **Shared / community nodes**: mute noisy senders or channels that eat your
-  airtime, without asking anyone to change their setup.
-- **OpenHop-style policy, nothing extra to run**: the rule engine is modelled
-  after the policy filters in [OpenHop](https://github.com/openhop-dev) and
-  lives entirely in the repeater firmware, so you get about the same
-  functionality with just the node itself, no computer, companion app, or
-  other hardware needed.
-- **Solar / off-grid sites**: the node goes quiet *while it can still answer
-  you*, instead of disappearing dark, and wakes itself when there's sun again.
-- **Fleet operators**: run several repeaters (a region, a club's network, a
-  set of towers) and push settings to all of them with one broadcast message
-  instead of one admin session each: radio preset cutovers, advert hygiene,
-  filter policy, rollouts and rollbacks.
-- **Licensed amateur operators**: send publicly readable traffic at amateur
-  power while encrypted traffic stays at unlicensed power, with the callsign
-  included in adverts on a 10-minute ID timer.
+`settings` tells you whether the repeater's saved settings are safe: `> saved`,
+`> saving soon` or `> NOT SAVED ...`, and what happened to the settings file at the
+last start. It changes nothing. See
+[FILTER.md](./FILTER.md#checking-that-your-settings-are-saved).
 
 ## Getting the firmware
 
-Prebuilt firmware for each release is on the
-[Releases page](https://github.com/ElectroMW/MeshCore/releases). Boards that
-standard MeshCore supports but this build can't run are listed under
-[Boards this build doesn't support](#boards-this-build-doesnt-support), and
-have no file in the release.
+Download it from the [Releases page](https://github.com/ElectroMW/MeshCore/releases). For a new board, use
+the [web flasher](https://meshcore-flasher.thebuzzard.uk), which works over USB.
+
+**Moving an ESP32 repeater from standard MeshCore? Update it over Wi-Fi.** On some boards, flashing over
+USB wipes the repeater's identity and settings. [PARTITIONS.md](./PARTITIONS.md) lists them. nRF52 boards,
+such as the RAK4631, update over Bluetooth. The steps are in the
+[release notes](./RELEASE_NOTES.md#how-to-install).
+
+Some boards that standard MeshCore supports have no file here. See
+[Boards this build doesn't support](#boards-this-build-doesnt-support).
+
 There are three releases, each built from its own branch:
 
 | Release | What it is | Branch | Tags |
 |---|---|---|---|
 | BBN Brew | Everything in this fork | `bbn-brew` | `bbn-brew-v*` |
 | NOC schema 01 | jhuebert's packet filtering and the NOC feed, nothing more | `repeater-filter-noc-schema-01` | `noc-schema-01-v*` |
-| NOC schema 02 | Schema 01 plus Dale's spam scoring | `repeater-filter-noc-schema-02` | `noc-schema-02-v*` |
+| NOC schema 02 | Schema 01 plus Dale's spam model | `repeater-filter-noc-schema-02` | `noc-schema-02-v*` |
 
-Flash as you would stock firmware, then follow
-[FILTER.md](./FILTER.md) to set your first rules over the CLI,
-[DEADPAIR.md](./DEADPAIR.md) if you want automatic backoff for unanswered
-flood requests,
-[FLEET.md](./FLEET.md) if you are running a fleet,
-[POWER.md](./POWER.md) if the node runs on solar or battery,
-[RADIO2.md](./RADIO2.md) if it should listen on a second preset,
-[HAM.md](./HAM.md) if you are a licensed operator using dual TX power,
-[MQTT_OBSERVER.md](./MQTT_OBSERVER.md) if you flashed an observer build, or
-[ONLINE_OTA.md](./ONLINE_OTA.md) to update one over WiFi.
-Releases don't include observer builds. Build one yourself if you need it.
+This README describes NOC schema 01.
 
 <!-- unsupported-boards:start -->
 ## Boards this build doesn't support
@@ -280,12 +103,6 @@ These boards use the STM32WL chip, which has 256 KB of program space. The repeat
 - **Seeed Wio-E5 mini** (`wio-e5-mini_repeater`): no repeater firmware (about 66 KB too big). Still in the release as companion radio firmware.
 - **ST NUCLEO-WL55JC dev board** (`nucleo_wl55jc_repeater`): no repeater firmware (about 56 KB too big). Still in the release as companion radio and room server firmware.
 - **Tiny Relay** (`Tiny_Relay_repeater`): no repeater firmware (about 59 KB too big). Still in the release as companion radio firmware.
-
-### Boards whose firmware slot is too small
-
-The ESP32 on this board is set up with a 1.875 MB slot for the firmware, to leave room for storage on its 4 MB flash. The repeater firmware in this build is bigger than that slot.
-
-- **LilyGo T-LoRa V2.1-1.6** (`LilyGo_TLora_V2_1_1_6_repeater`): no repeater firmware (about 10 KB too big). Still in the release as companion radio and room server firmware.
 
 This build only makes repeater, room server and companion radio (USB and Bluetooth) firmware. Other kinds of firmware that standard MeshCore offers for some boards, such as KISS modem, sensor, terminal chat and Wi-Fi, Ethernet or serial companions, aren't built here.
 

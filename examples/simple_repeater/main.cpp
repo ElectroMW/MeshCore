@@ -2,9 +2,6 @@
 #include <Mesh.h>
 
 #include "MyMesh.h"
-#if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
-#include "NrfOtaLayout.h"
-#endif
 
 #ifdef ETHERNET_ENABLED
   #define ETHERNET_CLI_BANNER "MeshCore Repeater CLI"
@@ -58,26 +55,8 @@ void setup() {
   }
 #endif
 
-#if defined(ESP32)
-  // The OTA boot verdict has to run before radio_init(): a broken radio config
-  // halts setup, so a freshly-applied image that cannot start its radio would
-  // otherwise loop forever. The pending-apply marker lives in SPIFFS, which the
-  // identity store below mounts again (a second begin() is a no-op).
-  SPIFFS.begin(true);
-  the_mesh.otaEarlyBootCheck(&SPIFFS, &board);
-#elif defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
-  // Same verdict before radio_init for the swap loader: the marker lives in
-  // InternalFS, which the store below mounts again as a no-op.
-  InternalFS.begin();
-  the_mesh.otaEarlyBootCheck(&InternalFS, &board);
-#endif
-
   if (!radio_init()) {
     MESH_DEBUG_PRINTLN("Radio init failed!");
-    // A freshly-applied image that cannot start its radio has failed its
-    // verdict: flip back now rather than halt (which would need someone to
-    // power-cycle the node repeatedly).
-    the_mesh.otaRadioInitFailed();
     halt();
   }
 
@@ -139,12 +118,6 @@ void setup() {
 }
 
 void loop() {
-#if defined(NRF52_OTA) || defined(NRF52_OTA_QSPI)
-  // Stage0 starts the watchdog for a job or trial boot; it stays running after
-  // the jump and survives a soft reset. A cold boot with no OTA work has none,
-  // so this is a no-op there.
-  nrf_ota::wdtFeed();
-#endif
   // Handle Serial CLI
   int len = strlen(command);
   // `command` must stay NUL-terminated within its bounds. If it ever isn't,
@@ -174,9 +147,12 @@ void loop() {
     char reply[160];
     reply[0] = 0;
 #ifdef ETHERNET_ENABLED
-    if (!ethernet_handle_command(command, reply))
-#endif
+    if (!ethernet_handle_command(command, reply)) {
       the_mesh.handleCommand(0, command, reply, nullptr, &Serial);
+    }
+#else
+    the_mesh.handleCommand(0, command, reply, nullptr, &Serial);  // NOTE: there is no sender_timestamp via serial!
+#endif
     if (reply[0]) {
       Serial.print("  -> "); Serial.println(reply);
     }
@@ -225,14 +201,11 @@ void loop() {
   external_watchdog.loop();
 #endif
   if (the_mesh.getNodePrefs()->powersaving_enabled && !the_mesh.hasPendingWork()) {
-    uint32_t sleep_ms = the_mesh.getSleepMs();
 #if defined(NRF52_PLATFORM)
-    if (sleep_ms) board.sleepMs(sleep_ms);
-    else board.sleep(0); // nrf ignores seconds param, sleeps whenever possible
+    board.sleep(0); // nrf ignores seconds param, sleeps whenever possible
 #else
     if (the_mesh.millisHasNowPassed(POWERSAVING_FIRSTSLEEP_SECS * 1000)) { // To check if it is time to sleep
-      if (sleep_ms) board.sleepMs(sleep_ms);
-      else board.sleep(30); // Sleep. Wake up after a while or when receiving a LoRa packet
+      board.sleep(30); // Sleep. Wake up after a while or when receiving a LoRa packet
     }
 #endif
   }

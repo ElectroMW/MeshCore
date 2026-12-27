@@ -1,7 +1,7 @@
 #pragma once
 
 #include "PacketFilter.h"
-#include <helpers/NocReceiver.h>
+#include "NocFeedRules.h"
 
 struct NocRuleMatch {
   char channel[FILTER_CHAN_NAME_LEN] = {};
@@ -17,12 +17,18 @@ struct NocRuleMatch {
   uint8_t maxUnits = 0;
 };
 
-class NocFilterSchema final : public mesh::noc::Handler, public FilterRuleOverlay {
+class NocFilterSchema final : public NocFeedRules, public FilterRuleOverlay {
 public:
   static constexpr size_t MaxRules = 8;
   explicit NocFilterSchema(FilterRules& filter) : _filter(filter) {}
   void begin();
-  void formatRuleStatus(const char* arg, char* reply);
+  // Highest rule field this build understands; a rule with a higher one is skipped whole.
+  static uint8_t lastRuleField();
+  uint8_t highestRuleField() const override { return lastRuleField(); }
+  // Rules left out of the latest applied update, over all its parts: fields this
+  // build lacks, or channel-tag rules while chanhash is off. Stops at 99.
+  unsigned skippedRules() const override { return _skipped; }
+  void formatRuleStatus(const char* arg, char* reply) override;
   bool contentOnly(int index) const override;
   bool customSender(int index) const override;
   bool customText(int index) const override;
@@ -64,6 +70,9 @@ private:
   uint8_t _ordered[MaxRules];
   uint16_t _publisherBits[MaxRules];
   AdvertBudget _advertBudgets[16];
+  uint32_t _skipRevision = 0;
+  uint8_t _skipPublisher[mesh::noc::PublicKeySize] = {};
+  uint8_t _skipped = 0;
 
   void clearAdvertBudgets(size_t slot);
 

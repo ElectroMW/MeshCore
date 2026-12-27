@@ -1,10 +1,9 @@
 // MeshClockSync.h, mesh clock sync for the simple_repeater firmware: estimate
 // UTC from the signed adverts the repeater already hears, so features that need
-// a plausible clock (notably the fleet feature's !at scheduling) work on a node
-// with no GPS, no NTP and no battery-backed RTC. Personal fork feature; all
-// fork-owned code lives in this file pair plus minimal hook lines in
-// MyMesh.h/MyMesh.cpp (same footprint as the packet filter). No changes to
-// MeshCore core sources. See MESHCLOCK.md for the user manual.
+// a plausible clock (notably the NOC receiver, which refuses rules when the
+// clock is wrong) work on a node with no GPS, no NTP and no battery-backed RTC.
+// By Jason Huebert. It plugs in as a RepeaterFeature (ClockFeature.cpp, see
+// docs/repeater_features.md); no core file is edited.
 //
 // Off by default. When enabled, each distinct source contributes one vote per
 // batch (a 4-byte fingerprint of its advert key); when the batch fills, the
@@ -41,6 +40,7 @@
 #include <helpers/IdentityStore.h>   // FILESYSTEM typedef
 #include "MeshClockSyncConfig.h"
 #include "PersistUtil.h"
+#include "ForkConfig.h"
 
 // One source's vote: the fingerprint sampled from its advert key, and the
 // modular difference between its signed advert timestamp and this node's clock
@@ -98,6 +98,8 @@ public:
   bool forkDirty() const { return save_flag.isDirty(); }
   void forkClearDirty() { save_flag.reset(); }
   void setForkManaged(bool managed) { fork_managed = managed; }
+  void forkImportLegacy(FILESYSTEM* fs) { if (forkLegacyExists(fs, MESHCLOCK_CFG_FILE)) begin(fs); }
+  void forkRemoveLegacy(FILESYSTEM* fs) { forkLegacyRemove(fs, MESHCLOCK_CFG_FILE); }
 
   // Injected device service, so the unit is host-testable without MyMesh: called
   // with a chosen UTC epoch once a batch agrees. Wiring, not state.

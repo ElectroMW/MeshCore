@@ -30,30 +30,47 @@ readable at the repeater and pass through untouched.
 
 ## Quick start
 
+Turn it on in two steps. On the first day, use `shadow`:
+
 ```text
 filter on
-filter spam shadow
-filter spam
-filter spam threshold 80
-filter spam drop
+filter spam shadow       # scores and counts flags, drops nothing
+filter spam              # repeat now and then
 ```
 
-Start in `shadow`, watch `flagged` against `scored` for a while, then switch to
-`drop`. The counters are totals only: `scored`, `flagged` and `dropped`.
+`filter spam` answers like this while it is learning, then once it is ready:
+
+```text
+spam shadow; threshold 80; scored 12; flagged 0; dropped 0; warming up 6h
+spam shadow; threshold 80; scored 310; flagged 2; dropped 0; warmed up
+```
+
+Wait for `warmed up`. Learning takes **6 hours, or 128 different sender names**,
+whichever comes first. Look at `flagged` against `scored`, and only then:
+
+```text
+filter spam drop         # flagged messages are now dropped
+filter spam threshold 80 # optional: 1 to 100, default 80
+```
+
+Going from `shadow` to `drop` keeps everything learned and does not start the
+warm-up again. Dropping only begins once it says `warmed up`; before that, `drop`
+mode still drops nothing. The counters are totals only: `scored`, `flagged`
+and `dropped`.
 
 ## Commands
 
 | Command | Effect |
 |---|---|
-| `filter spam` | Status: mode, threshold, scored/flagged/dropped totals, and while enabled `warming up Nh` or `warmed up` |
-| `filter spam off` / `shadow` / `drop` | Set the mode (saved in `/fork_cfg`) |
+| `filter spam` | Status: mode, threshold, scored/flagged/dropped totals, and while the scorer is on `warming up Nh` or `warmed up` |
+| `filter spam off` / `shadow` / `drop` | Set the mode (saved). `off` also forgets what was learned |
 | `filter spam threshold <1-100>` | Set the flag/drop threshold (saved; default 80) |
 | `filter spam reset` | Zero the three counters only; learned state and convicted lines stay |
 
-Mode and threshold survive reboots. All learned state and counters are
+Mode and threshold survive reboots, but they are only saved about 3 seconds after you set them: `settings` says when it is `saved`. All learned state and counters are
 RAM-only: a reboot starts with an empty name memory and restarts the warm-up.
-Switching the scorer off releases its heap state; enabling it again starts a
-fresh warm-up.
+Switching the scorer off releases its heap state; turning it on again starts a
+fresh warm-up. Moving between `shadow` and `drop` does not.
 
 ## How it scores
 
@@ -135,7 +152,7 @@ is at or above the threshold (default 80).
 
 ## Memory and tables
 
-The scorer state is one lazily allocated heap object of **4,048 bytes**. Only a
+The scorer state is one lazily allocated heap object of just under **4 KB**. Only a
 small handle (about 20 bytes on 32-bit targets) sits in `FilterRules`, so
 classic ESP32 boards keep their static DRAM for the rest of the firmware. If
 allocation fails, the scorer fails open: it scores 0 and never drops.
@@ -150,7 +167,7 @@ Fixed table sizes:
 | Lines | 32 | 20 B |
 | Convicted lines | 32 | 8 B |
 
-The tables total 4,032 B; the remaining 16 B is the fixed state header.
+The tables total 4,032 B; the rest is a small fixed state header.
 
 ## Limits and good to know
 
@@ -164,7 +181,7 @@ The tables total 4,032 B; the remaining 16 B is the fixed state header.
   reduce sensitivity, and in a long-lived mesh may increase false new-name
   signals slightly.
 - **Short text is mostly ignored** by the line and score paths to protect
-  radio tests and bot commands. Short-text floods must trip the hub or rate
+  radio tests. Short-text floods must trip the hub or rate
   floors.
 - **Slow drip campaigns** spaced more than 6 hours apart can outrun the line
   table, and heavily varied wording relies on rate, hub and name signals.
@@ -183,17 +200,17 @@ AGPL-3.0; this implementation shares no code with it.
 ## Verification
 
 Host-native suites cover the scorer vectors, warm-up gate, modes and CLI
-integration, plus the fork config round trip. A deterministic labelled
-benchmark (`test/test_spam_scorer/spam_bench.cpp`) runs three seeded synthetic
+integration, plus the settings round trip. A deterministic labelled
+benchmark (`test/repeater/test_spam_scorer/spam_bench.cpp`) runs three seeded synthetic
 corpora covering 14 attack families, ordinary repeater traffic, newcomers and
 a cold-boot attack, prints per-seed, aggregate and per-family metrics, and
 fails if spam capture falls below a minimum, false holds exceed a maximum, a
 genuine message gets too close to the threshold, or warm-up fails to suppress
-cold-boot drops. Run `pio test -e native_spam_scorer` to enforce the bounds, or
-`.pio/build/native_spam_scorer/program --gtest_filter='SpamBench.*'` to print
-the metrics table for comparing changes. Update the constants at the top of
+cold-boot drops. Run `pio test -e native_spam_scorer` to enforce the bounds, with the
+gtest filter `SpamBench.*` to print the metrics table for comparing changes.
+Update the constants at the top of
 `spam_bench.cpp` only when a deliberate scoring change moves the baseline.
 The threshold and weight choices were also tuned against synthetic attacks and
-replays of two real RemoteTerm captures (zero flags on both meshes after
+replays of recordings from two real meshes (zero flags on both meshes after
 warm-up). On-air validation in `shadow` followed by `drop` is still the right
 rollout path for a new mesh.
