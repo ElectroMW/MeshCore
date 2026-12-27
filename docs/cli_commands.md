@@ -511,6 +511,29 @@ Refer to the node's manual for the correct settings to use.
 
 ---
 
+#### Sign an owner-proof challenge with this node's identity
+**Usage:** `identity sign <data_hex>`
+
+**Parameters:**
+- `data_hex`: 1-64 bytes encoded as hex
+
+**Returns:** Ed25519 signature encoded as hex
+
+**Only from the USB serial console.** Over the radio, from a fleet job or from the Ethernet console it
+answers `Error: identity sign works only from the USB serial console`. Repeaters only.
+
+Verify against the node's public key and this exact 128-byte message.
+
+1. ASCII `MeshCore owner proof v1` followed by one NUL byte.
+2. One byte containing the challenge length.
+3. The decoded challenge bytes, followed by zero bytes to reach 128 bytes.
+
+This uses ordinary Ed25519 over the entire message. The message is always 128
+bytes, and the signed bytes of a MeshCore advert are at most 68, so a signature
+from this command is never one that a MeshCore packet accepts.
+
+---
+
 #### View this node's firmware version
 **Usage:** `ver`
 

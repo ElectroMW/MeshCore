@@ -46,4 +46,6 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
 
   // --- Other features of this fork ---
 
+  RepeaterFeature& identitySignFeature(); features.add(identitySignFeature());
+
 }
