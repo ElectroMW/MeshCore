@@ -54,6 +54,9 @@ jobs:
 
       - name: Run the NOC and filter tests, and require them to run in full
         run: |
+          # A pipe ends with the status of its last command, which is tee. Without
+          # pipefail, a failed test or a leak found by the sanitizer would pass.
+          set -o pipefail
           if [ ! -f examples/simple_repeater/FilterFeature.h ]; then
             echo "No packet filter in this branch: nothing to require."; exit 0
           fi
