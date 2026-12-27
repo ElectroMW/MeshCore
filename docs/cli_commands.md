@@ -253,7 +253,7 @@ Refer to the node's manual for the correct settings to use.
 - `set tx <dbm>`
 
 **Parameters:**
-- `dbm`: Power level in dBm (1-22)
+- `dbm`: Power level in dBm (1-22). A power the radio or the board can't do is refused, and the old one stays.
 
 **Set by build flag:** `LORA_TX_POWER`
 
