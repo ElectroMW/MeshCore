@@ -124,8 +124,9 @@ struct Node {
   bool has(const Bytes& what) const { return std::search(chip.mem.begin(), chip.mem.end(), what.begin(), what.end()) != chip.mem.end(); }
 };
 
-static const uint32_t REPEATER_4MB = 0x20000;   // our repeaters' settings area on 4 MB boards
-static const uint32_t DEFAULT = 0x160000;       // stock's, room servers', companions'
+// Stock MeshCore's settings areas. Every board here has the same one as with stock.
+static const uint32_t SMALL = 0x20000;    // min_spiffs.csv: the T-Beam, the Heltec CT62 and others
+static const uint32_t STOCK = 0x160000;   // default.csv: most boards
 
 // `use()` for these gives an area that's about half, three quarters and nearly full.
 static const int FILLS[] = { 20, 45, 65 };
@@ -141,13 +142,13 @@ static Bytes read(const char* name) {
 // Cuts every save at every operation in three ways, then starts the node, and
 // then saves some more without a cut. For either firmware.
 struct Count { int stride = 1; long saves = 0, cleanups = 0, cuts = 0, lost = 0, later = 0, checked = 0; double ms = 0, lost_ms = 0; };
-static Count sweep(bool ours, int fill, int boards, int saves, int stride, int more) {
+static Count sweep(bool ours, int fill, int boards, int saves, int stride, int more, uint32_t size = SMALL) {
   Count n;
   n.stride = stride;
   for (int seed = 0; seed < boards; seed++) {
-    Node b(REPEATER_4MB, seed);
+    Node b(size, seed);
     const Key k = b.start(ours);
-    b.use(fill, 1000);
+    b.use(fill, size == SMALL ? 1000 : 2500);   // enough to go round the whole area
     EXPECT_TRUE(b.start(ours) == k);
     for (int i = 0; i < saves; i++) {
       const File1 f = b.nextSave();
@@ -242,6 +243,16 @@ TEST(TheFix, NorDoesALaterSave) {
   }
 }
 
+// The same on the area that most boards have.
+TEST(TheFix, NoCutLosesTheIdentityInStocksBiggerAreaEither) {
+  for (int fill : { 0, 600 }) {
+    const Count n = sweep(true, fill, 2 * LONG, 6, 3, 10, STOCK);
+    print("ours", fill, n);
+    EXPECT_GT(n.cleanups, 0) << fill;   // or this doesn't reach what it's about
+    EXPECT_EQ(n.lost + n.later, 0) << fill;
+  }
+}
+
 // ------------------------------------------------ cuts while the files are written
 
 // Cuts `act` at every operation, in three ways, then starts the node with a cut
@@ -289,7 +300,7 @@ static long cutsIn(Node& b, Act act, Ok ok, int second_stride) {
 TEST(PowerCut, WhileTheCopyIsMade) {
   long cuts = 0;
   for (int seed = 0; seed < 3 * LONG; seed++) {
-    Node b(REPEATER_4MB, seed);
+    Node b(SMALL, seed);
     const Key k = b.stock();
     b.use(FILLS[seed % 3], 600 + seed * 7);
     cuts += cutsIn(b, [&] { mesh::LocalIdentity id; IdentityStore(SPIFFS, "/identity").load("_main", id); },
@@ -303,7 +314,7 @@ TEST(PowerCut, WhileTheCopyIsMade) {
 TEST(PowerCut, WhileTheMainFileIsRepaired) {
   long cuts = 0, damaged = 0;
   for (int seed = 0; seed < 60 * LONG && damaged < 3 * LONG; seed++) {
-    Node b(REPEATER_4MB, seed);
+    Node b(SMALL, seed);
     const Key k = b.start();
     b.use(FILLS[seed % 3], 600);
     const File1 f = b.nextSave();
@@ -336,7 +347,7 @@ TEST(PowerCut, WhileANewKeyIsSet) {
   long cuts = 0;
   std::map<bool, long> which;
   for (int seed = 0; seed < 3 * LONG; seed++) {
-    Node b(REPEATER_4MB, seed);
+    Node b(SMALL, seed);
     const Key old = b.start();
     b.use(FILLS[seed % 3], 600 + seed * 7);
     ASSERT_TRUE(b.start() == old);
@@ -365,7 +376,7 @@ static long opsInStart(Node& b, const Key& k) {
 }
 
 TEST(Rules, ANormalStartWritesNothing) {
-  for (uint32_t size : { REPEATER_4MB, DEFAULT }) {
+  for (uint32_t size : { SMALL, STOCK }) {
     Node b(size, 1);
     const Key k = b.stock();
     b.use(20, 300);
@@ -379,7 +390,7 @@ TEST(Rules, ANormalStartWritesNothing) {
 
 // SPIFFS can't use all of its space. Then the key stays in NVS instead.
 TEST(Rules, OnAFullFileSystemItIsKeptAndWrittenOnce) {
-  Node b(REPEATER_4MB, 1);
+  Node b(SMALL, 1);
   const Key k = b.stock();
   for (int i = 0; i < 200; i++) b.put({ "/f" + std::to_string(i), noise(b.r, 900) });   // the last ones don't fit
   EXPECT_GT(opsInStart(b, k), 0);
@@ -409,7 +420,7 @@ TEST(Rules, OnAFullFileSystemItIsKeptAndWrittenOnce) {
 }
 
 TEST(Rules, StockReadsTheMainFileUnchanged) {
-  Node b(REPEATER_4MB, 1);
+  Node b(SMALL, 1);
   const Key k = b.stock();
   EXPECT_TRUE(read(MAIN) == k);
   b.start();
@@ -423,7 +434,7 @@ TEST(Rules, StockReadsTheMainFileUnchanged) {
 }
 
 TEST(Rules, ANewKeyReplacesBothFilesAndLeavesNoStash) {
-  Node b(REPEATER_4MB, 1);
+  Node b(SMALL, 1);
   const Key old = b.start(), k = newKey(b.r);
   ASSERT_TRUE(b.setKey(k));
   const Bytes private_part(k.begin() + 32, k.end());
@@ -435,7 +446,7 @@ TEST(Rules, ANewKeyReplacesBothFilesAndLeavesNoStash) {
 }
 
 TEST(Rules, EraseLeavesNothing) {
-  Node b(REPEATER_4MB, 1);
+  Node b(SMALL, 1);
   const Key k = b.start();
   b.use(20, 100);
   g_nvs.key = Bytes(96, 1);
@@ -453,7 +464,7 @@ TEST(Rules, EraseLeavesNothing) {
 TEST(Rules, AnOldCopyNeverBringsBackAPreviousIdentity) {
   for (int how = 0; how < 3; how++) {
     for (bool damaged : { false, true }) {
-      Node b(REPEATER_4MB, how);
+      Node b(SMALL, how);
       const Key old = b.start();
       b.live(50);
       EXPECT_TRUE(b.stock() == old);
@@ -481,7 +492,7 @@ TEST(Rules, AnOldCopyNeverBringsBackAPreviousIdentity) {
 }
 
 TEST(Rules, OneWrongReadingIsNotDamage) {
-  Node b(REPEATER_4MB, 1);
+  Node b(SMALL, 1);
   const Key k = b.start();
   b.live(50);
   b.start();
@@ -504,7 +515,7 @@ TEST(Rules, OneWrongReadingIsNotDamage) {
 }
 
 TEST(Rules, WithoutNvsItWorksAsBefore) {
-  Node b(REPEATER_4MB, 1);
+  Node b(SMALL, 1);
   g_nvs.broken = true;
   const Key k = b.start(), k2 = newKey(b.r);
   EXPECT_TRUE(b.start() == k);
@@ -516,60 +527,40 @@ TEST(Rules, WithoutNvsItWorksAsBefore) {
 
 // Neither file, nor a stash: only then a new one. And that's kept.
 TEST(Rules, ANewNodeMakesOneIdentity) {
-  Node b(DEFAULT, 1);
+  Node b(STOCK, 1);
   const Key k = b.start();
   for (int i = 0; i < 3; i++) EXPECT_TRUE(b.start() == k);
   EXPECT_EQ(b.made_new, 1);
 }
 
-// A 4 MB board that had our build, then stock with a key of its own, and then
-// our build by USB: the move brings stock's key, and nothing of the old one.
-TEST(Rules, TheMoveFromStockLeavesNoStaleCopy) {
-  struct RealKeys : Board {
-    using Board::Board;
-    bool identityOk(const uint8_t id[96]) override {
-      uint8_t pub[32];
-      ed25519_derive_pub(pub, id + 32);
-      return memcmp(pub, id, 32) == 0;
+// The merged image that owners flash by USB fills the gaps between its parts, and
+// NVS is in one. The file system is further on, so it isn't touched.
+TEST(Rules, AUsbFlashWithoutAnEraseKeepsIt) {
+  for (uint32_t size : { SMALL, STOCK }) {
+    for (bool full : { false, true }) {   // full: the key is in NVS instead of the copy
+      Node b(size, 1);
+      const auto usb = [&] { g_nvs = Nvs(); };
+      const Key k = b.stock();
+      if (full) for (int i = 0; i < (int)(size / 600); i++) b.put({ "/f" + std::to_string(i), noise(b.r, 900) });
+      const Bytes main = read(MAIN);
+      for (int i = 0; i < 3; i++) {
+        usb();
+        EXPECT_TRUE(b.start() == k) << size << full;
+        EXPECT_NE(g_nvs.key.empty(), full);
+        usb();
+        EXPECT_TRUE(b.start() == k) << size << full;   // our build again
+        usb();
+        EXPECT_TRUE(b.stock() == k) << size << full;   // and back to stock
+        EXPECT_TRUE(read(MAIN) == main);
+      }
+      EXPECT_EQ(b.made_new, 1);
     }
-  };
-  const StockLayout layout = { 0x1F0000, 0x3D0000, 0x20000 };
-  for (bool in_nvs : { false, true }) {
-    Node b(0x400000, in_nvs);
-    auto area = [&](uint32_t base, uint32_t size) { b.off(); SPIFFS.base = base; SPIFFS.size = size; };
-    area(layout.new_addr, layout.new_size);
-    const Key old = b.start();
-    b.live(20);
-    const Nvs kept = [&] {   // as on a full file system
-      Bytes c = read(COPY);
-      c[100] = 1;
-      Nvs n;
-      n.key = c;
-      return n;
-    }();
-    if (in_nvs) g_nvs = kept;
-    area(STOCK_FS_ADDR, STOCK_FS_SIZE);
-    SPIFFS.begin(true);
-    SPIFFS.format();
-    const Key k = b.stock();
-    b.live(200);
-    b.off();
-    b.on();
-    { RealKeys board(b.chip, layout); ASSERT_EQ(moveStockSettings(board, layout), STOCK_MOVED); }
-    { RealKeys board(b.chip, layout); ASSERT_EQ(moveStockSettings(board, layout), STOCK_FINISHED); }
-    area(layout.new_addr, layout.new_size);
-    EXPECT_TRUE(b.start() == k);
-    EXPECT_TRUE(read(MAIN) == k);
-    EXPECT_TRUE(std::equal(k.begin() + 32, k.end(), read(COPY).begin()));
-    EXPECT_TRUE(g_nvs.key.empty());
-    EXPECT_FALSE(b.has(Bytes(old.begin() + 32, old.end())));
-    EXPECT_EQ(opsInStart(b, k), 0);
   }
 }
 
-// Other identities, and a repeater that runs from memory, use the plain code.
+// Other identities, and other file systems, use the plain code.
 TEST(Rules, OnlyTheMainIdentityHasACopy) {
-  Node b(REPEATER_4MB, 1);
+  Node b(SMALL, 1);
   b.start();
   const Bytes copy = read(COPY);
   EXPECT_TRUE(IdentityStore(SPIFFS, "/identity").save("other", toIdentity(newKey(b.r))));

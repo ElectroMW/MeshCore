@@ -1,5 +1,5 @@
-// A flash chip that can lose power at any write or erase, a SPIFFS file system
-// on it, and the board that StockSettings.cpp sees.
+// A flash chip that can lose power at any write or erase, and a SPIFFS file
+// system on it.
 #pragma once
 
 #include <algorithm>
@@ -12,8 +12,6 @@
 extern "C" {
 #include <spiffs_nucleus.h>   // for the sizes of its buffers
 }
-
-#include "StockSettings.h"
 
 typedef std::vector<uint8_t> Bytes;
 typedef std::map<std::string, Bytes> Files;
@@ -157,49 +155,4 @@ public:
     return true;
   }
   bool remove(const std::string& name) { return SPIFFS_remove(_fs.get(), name.c_str()) == SPIFFS_OK; }
-};
-
-struct Board : StockFlash {
-  Chip& chip;
-  StockLayout layout;
-  Spiffs ours;
-  std::vector<int> steps;
-  std::map<std::string, Bytes> run;   // what a postponed move handed over
-  std::string run_name;
-
-  Board(Chip& c, const StockLayout& l) : chip(c), layout(l), ours(c, l.new_addr, l.new_size) { }
-
-  bool inSpare(uint32_t offset, uint32_t len) const {
-    return offset + len <= (layout.overlaps() ? layout.new_addr : 0xC90000u) - layout.spare_addr;
-  }
-  bool read(uint32_t addr, void* d, uint32_t n) override { return chip.read(addr, d, n); }
-  bool writeSpare(uint32_t o, const void* s, uint32_t n) override { return inSpare(o, n) && chip.write(layout.spare_addr + o, s, n); }
-  bool eraseSpare(uint32_t o, uint32_t n) override { return inSpare(o, n) && chip.erase(layout.spare_addr + o, n); }
-  bool newFormat() override { return ours.format(); }
-  bool newMount() override { return ours.mounted() || ours.mount(); }
-  bool newRead(const char* name, void* d, uint32_t n) override {
-    Bytes b;
-    if (!ours.get(name, b) || b.size() < n) return false;
-    memcpy(d, b.data(), n);
-    return true;
-  }
-  void newClose() override { ours.end(); }
-  bool newWrite(const char* name, uint32_t src, uint32_t len) override {
-    Bytes b(len);
-    return chip.read(src, b.data(), len) && ours.put(name, b);
-  }
-  bool newMatches(const char* name, uint32_t src, uint32_t len) override {
-    Bytes want(len), got;
-    return chip.read(src, want.data(), len) && ours.get(name, got) && got == want;
-  }
-  bool identityOk(const uint8_t id[96]) override {   // a stand-in for Ed25519
-    for (int i = 0; i < 32; i++) {
-      if (id[i] != (uint8_t)(id[32 + i] ^ id[64 + i] ^ 0x5A)) return false;
-    }
-    return true;
-  }
-  bool runFile(const char* name) override { run_name = name; run[run_name].clear(); return true; }
-  bool runData(const uint8_t* d, uint32_t n) override { run[run_name].insert(run[run_name].end(), d, d + n); return true; }
-  void runDrop() override { run.erase(run_name); }
-  void onStep(StockStep s) override { steps.push_back(s); }
 };

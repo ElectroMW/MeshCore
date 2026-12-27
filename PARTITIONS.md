@@ -1,99 +1,60 @@
-# ESP32 flash layout: moving from stock MeshCore
+# ESP32 boards: Wi-Fi or USB?
 
-**Read this before moving one of the repeaters below from stock MeshCore.** Only
-these 30 ESP32 repeater targets use a different flash layout from stock, to make room
-for bigger firmware. Stock gives them `default.csv`: 1,310,720 bytes for the
-firmware, and saved settings at `0x290000`.
+**Use either.** Every ESP32 build here divides the board's storage exactly as standard
+MeshCore does. So your identity and settings are kept when you move:
 
-| Boards | Layout | Room for firmware | Saved settings |
-|---|---|---|---|
-| 4 MB (22 targets) | `min_spiffs.csv` | 1920 KiB | 128 KiB at `0x3D0000` |
-| 16 MB (8 targets) | `default_16MB.csv` | 6400 KiB | 3456 KiB at `0xC90000` |
+| | Over Wi-Fi | Over USB, without a full erase |
+|---|---|---|
+| From standard MeshCore to this firmware | Kept | Kept |
+| From this firmware back to standard MeshCore | Kept | Kept |
 
-A board that already has this layout needs nothing special. Updates work the
-normal way, with `start ota` and the Wi-Fi page.
+- **Don't choose a full erase.** It deletes the identity and settings, whichever
+  firmware you use.
+- **Save the key first anyway,** in case something goes wrong. Over the USB console,
+  run `get prv.key` and keep the result somewhere private. Anyone who has it can pose
+  as your repeater. Note your settings, admin list and regions too.
+- Over USB, use the **merged** file. Over Wi-Fi, use the one without `merged` in its
+  name.
 
-A board coming from stock is different:
+<!-- bbn-0.3.x:start: only for BBN Brew. No other release needs this section. -->
+## Coming from BBN Brew 0.3.x
 
-- **The Wi-Fi page can't change the layout.** It replaces only the firmware, so
-  the first move has to be made over USB.
-- **Don't erase the board.** On its first start the new firmware copies the
-  identity, settings, admin list and regions from the old place. An erase
-  destroys them first. How it works:
-  [keep_stock_settings.md](docs/keep_stock_settings.md).
+BBN Brew 0.3.2 and 0.3.3 used a different layout on these boards:
 
-## Moving a board from stock
+- Ebyte EoRa-S3
+- Generic ESP32 with an E22 radio
+- LilyGo T3S3 and T-Beam 1W
+- Nibble Screen Connect and Zero Connect
+- Station G2 and Station G3 (ESP32)
+- Tenstar C3
+- ThinkNode M2 and M5
+- Xiao C3
 
-1. Make a backup in case something goes wrong. Over the USB console, run
-   `get prv.key` and keep the key somewhere safe and private. Anyone who has it
-   can pose as your repeater. Note your settings, admin list and regions too.
-2. Flash the **merged** image over USB, **without** erasing. An app-only image
-   isn't enough.
-3. Leave it powered for three minutes. The first start takes longer than usual,
-   above all on 16 MB boards, and then the board restarts once by itself.
-4. Check that the repeater has its old identity before you put it back in
-   service. If it hasn't, put the key back with `set prv.key <hex>`, restart,
-   and enter your settings again.
+**Is yours one of these, and was 0.3.x put on it over USB?** Then it still has that
+layout.
 
-If the serial console says `SETTINGS NOT MOVED FROM STOCK YET`, nothing is lost.
-Unplug the board and plug it in to try again. **Don't update it over Wi-Fi
-until the move has worked:** on a 4 MB board that can destroy the old identity.
+- **Update it over Wi-Fi.** That keeps the identity and settings, now and for every
+  later Wi-Fi update.
+- **USB loses them,** with this firmware or standard MeshCore. If you have to use it,
+  save the key and settings first. Then do a full erase, flash the merged file, put the
+  key back with `set prv.key <hex>`, restart, and enter your settings again. The board
+  then has the standard layout, and the table above applies.
 
-Going back to stock later is a new start on 4 MB boards. On 16 MB boards stock
-finds the settings it had before the move.
+Not sure how 0.3.x was put on? Use Wi-Fi: it's safe either way. A companion radio has
+no Wi-Fi update, so save its identity from the app first.
 
-## Boards affected
+If 0.3.x was only ever put on over Wi-Fi, or your board isn't in the list, there's
+nothing special to do.
+<!-- bbn-0.3.x:end -->
 
-4 MB boards (`min_spiffs.csv`):
+## For people who build their own
 
-```text
-Ebyte_EoRa-S3_Repeater
-Generic_E22_sx1262_repeater
-Generic_E22_sx1262_repeater_bridge_espnow
-Generic_E22_sx1268_repeater
-Generic_E22_sx1268_repeater_bridge_espnow
-LilyGo_T3S3_sx1262_repeater
-LilyGo_T3S3_sx1262_repeater_bridge_espnow
-LilyGo_T3S3_sx1276_repeater
-LilyGo_T3S3_sx1276_repeater_bridge_espnow
-nibble_screen_connect_repeater_
-nibble_screen_connect_repeater_bridge_espnow_
-nibble_zero_connect_repeater_
-nibble_zero_connect_repeater_bridge_espnow_
-Tenstar_C3_sx1262_repeater
-Tenstar_C3_sx1262_repeater_bridge_espnow
-Tenstar_C3_sx1268_repeater
-Tenstar_C3_sx1268_repeater_bridge_espnow
-ThinkNode_M2_Repeater
-ThinkNode_M2_Repeater_bridge_espnow
-ThinkNode_M5_Repeater
-ThinkNode_M5_Repeater_bridge_espnow
-Xiao_C3_repeater
-```
-
-16 MB boards (`default_16MB.csv`):
-
-```text
-LilyGo_TBeam_1W_repeater
-LilyGo_TBeam_1W_repeater_bridge_espnow
-Station_G2_repeater
-Station_G2_repeater_bridge_espnow
-Station_G2_logging_repeater
-Station_G2_logging_repeater_bridge_espnow
-Station_G3_ESP32_repeater
-Station_G3_ESP32_logging_repeater
-```
-
-Everything else keeps stock's layout. Companions, room servers, terminal
-chat, sensors and modems, even on the same boards as the repeaters above, use
-exactly the flash layout stock MeshCore gives them. A move from stock to one of
-those needs no special steps, and identity and settings carry over. Only the
-repeaters listed here use the bigger layouts.
-
-A check on every push (`.github/scripts/check_flash_layout.py`) fails if any
-other target changes layout. The repeaters allowed to differ are listed in
-`.github/layout/repeater-targets.txt`.
-
-On the 4 MB boards the settings area is smaller than stock's, but normal
-settings take only about 10 KiB. A debug build that logs packets to flash fills
-it sooner.
+- On most boards the firmware can be up to 1,310,720 bytes (`default.csv`), and the
+  settings are at `0x290000`.
+- Some boards have a bigger firmware area in standard MeshCore too, such as the Heltec
+  CT62, T-Beam SX1262 and T-LoRa V2.1. They have the same one here.
+- [`check_flash_layout.py`](.github/scripts/check_flash_layout.py) runs on every push. It
+  fails if any target's layout differs from standard MeshCore's.
+- 28 repeater targets come close to the limit. They're listed in
+  [`must-fit-stock-slot.txt`](.github/layout/must-fit-stock-slot.txt), and a build that's
+  too big fails.

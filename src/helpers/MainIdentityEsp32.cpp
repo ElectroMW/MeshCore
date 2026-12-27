@@ -133,7 +133,7 @@ bool writeFiles(mesh::LocalIdentity& id, Copy& c, bool main_too) {
 }  // namespace
 
 bool IdentityStore::isMain(const char* name) const {
-  // Not for a repeater that runs from memory (see docs/keep_stock_settings.md).
+  // Not for any other identity or file system.
   return _fs == &SPIFFS && strcmp(_dir, "/identity") == 0 && strcmp(name, "_main") == 0;
 }
 
