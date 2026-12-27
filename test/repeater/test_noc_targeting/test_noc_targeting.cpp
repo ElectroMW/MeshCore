@@ -1300,6 +1300,66 @@ TEST(NocTargeting, AFeaturesChannelBehindFourStoredTwinsIsReadable) {
   listener.name = "";
 }
 
+// The message check is two bytes, and both are compared.
+TEST(NocTargeting, AKeyFitsOnlyIfBothBytesOfTheCheckDo) {
+  Node r;
+  const uint8_t t = tagOf("#far");
+  ASSERT_EQ(r.feed(record(0xE0, 1, tag(t) + spare({"#far"}))), "applied");
+  const auto good = Node::text("#far", "Ann", "hello");
+  EXPECT_TRUE(r.relays(good));
+  for (int byte : {1, 2}) {
+    auto bad = good;
+    bad.payload[byte] ^= 0x01;
+    EXPECT_FALSE(r.relays(bad)) << "check byte " << byte;
+  }
+}
+
+// Each first repeater's allowance is told apart by its path width too.
+TEST(NocTargeting, TheSameFirstBytesAtAnotherPathWidthHaveTheirOwnAllowance) {
+  Node r;
+  const uint8_t t = tagOf("#far");
+  ASSERT_EQ(r.feed(record(0xE0, 1, tag(t) + spare({}) + Slow + allow(0, 1, 1))), "applied");
+  const auto through = [&](uint8_t width) {
+    auto packet = sealed(t, {{}, {}});
+    auto wide = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, 0, width, 2);
+    memcpy(wide.payload, packet.payload, packet.payload_len);
+    wide.payload_len = packet.payload_len;
+    for (uint8_t i = 0; i < width * 2; i++) wide.path[i] = i < width ? 0x11 * (i + 1) : 0x55;
+    return r.relays(wide);
+  };
+  EXPECT_TRUE(through(2));
+  EXPECT_TRUE(through(1));    // the same first byte, but another repeater
+  EXPECT_FALSE(through(1));
+  EXPECT_FALSE(through(2));
+}
+
+// A message read by a stored key marks that packet only, not the next one in the same place.
+TEST(NocTargeting, TheMarkThatAMessageWasReadEndsWithIt) {
+  Node r;
+  r.add("#far");
+  const uint8_t t = tagOf("#far");
+  ASSERT_EQ(r.feed(record(0xE0, 1, tag(t) + spare({}))), "applied");
+  for (int i = 0; i < 3; i++) {
+    EXPECT_TRUE(r.relays(Node::text("#far", "Ann", "hello"))) << i;
+    EXPECT_FALSE(r.relays(sealed(t, {{}, {}}))) << i;
+  }
+}
+
+// Only a part that passes the clock check is exempt: one too old for it is not, though no
+// newer part has been seen.
+TEST(NocTargeting, AFeedPartTooOldForTheClockIsNotExempt) {
+  Node r;
+  ASSERT_EQ(r.feed(record(0xE3, 1, field(8, {0x40, 0}))), "applied");
+  EXPECT_EQ(r.count(), 0);
+  const uint32_t next = r.revision + 5;
+  r.mesh.clock.now = next + mesh::noc::MaxPartAgeSeconds + 3600;
+  EXPECT_FALSE(r.relays(r.feedPacket(next, {0x12})));
+  EXPECT_EQ(r.caps("last"), "tooold");
+  EXPECT_EQ(r.count(), 1);
+  EXPECT_TRUE(r.relays(r.feedPacket(r.mesh.clock.now, {0x12})));   // a current one
+  EXPECT_EQ(r.caps("last"), "applied");
+}
+
 // `noc rules` says when a rule that learns names has no channel the owner stores to learn on.
 TEST(NocTargeting, ARuleThatLearnsNamesSaysItsChannelIsNotAdded) {
   for (const Bytes& what : {Slow + allow(1, 0, 2), field(0x15, {})}) {
