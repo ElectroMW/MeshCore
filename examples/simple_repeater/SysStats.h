@@ -69,7 +69,12 @@ struct SysStats {
       const uint64_t awake_pm = awake_us * 1000 / elapsed_us;
       return (uint16_t)(awake_pm > 1000 ? 1000 : awake_pm);
     }
-    const uint64_t got_pm = passes * 1000000000ULL / (elapsed_us * peak_rate);
+    // The passes the loop would have made at its best rate, then the share it
+    // got. Multiplying the passes by 10^9 first overflowed 64 bits after two days
+    // of spinning, and made the boot figure read 100%.
+    const uint64_t best = elapsed_us * peak_rate / 1000000ULL;
+    if (!best) return 0;
+    const uint64_t got_pm = passes * 1000ULL / best;
     return got_pm >= 1000 ? 0 : (uint16_t)(1000 - got_pm);
   }
 

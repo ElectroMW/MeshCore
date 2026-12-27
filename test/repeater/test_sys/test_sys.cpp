@@ -134,6 +134,24 @@ TEST(SysStats, SurvivesMicrosWrap) {
   EXPECT_NEAR(s.bootPerMille(t), 95, 8);
 }
 
+// The boot figure after weeks without a restart: the sums of passes and of time
+// get large, and the arithmetic must not wrap.
+TEST(SysStats, BootFigureHoldsAfterThirtyDays) {
+  const uint64_t span = 30ULL * 24 * 3600 * 1000000ULL;   // microseconds
+  SysStats s;
+  s.started = true;
+  s.peak_rate = 11000;                       // idle passes of 80 us plus a 9 us yield
+  s.win_start = 5000;
+  s.boot_total = span;
+  s.boot_passes = span * s.peak_rate / 1000000ULL;   // the loop ran at its best rate all the time
+  EXPECT_LE(s.bootPerMille(5000), 2);
+  s.boot_passes = s.boot_passes * 9 / 10;            // a tenth of the time went to work
+  EXPECT_NEAR(s.bootPerMille(5000), 100, 3);
+  s.peak_rate = 0;                                   // no best rate yet: the awake share
+  s.boot_awake = span / 4;
+  EXPECT_EQ(s.bootPerMille(5000), 250);
+}
+
 int main(int argc, char **argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
