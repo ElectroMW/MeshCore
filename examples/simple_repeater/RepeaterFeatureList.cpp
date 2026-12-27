@@ -28,6 +28,9 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
   RepeaterFeature& fleetBattery(); features.add(fleetBattery());
   RepeaterFeature& batteryFeature(); features.add(batteryFeature());
   RepeaterFeature& powerFeature(); features.add(powerFeature());
+#if __has_include("FilterFeature.h")   // it works through the packet filter
+  RepeaterFeature& deadPairFeature(); features.add(deadPairFeature());
+#endif
 
 
   // --- Relay protection: before any filtering that could delay or stop a relay ---
