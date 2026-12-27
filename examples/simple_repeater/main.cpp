@@ -8,6 +8,10 @@
   #include <helpers/nrf52/EthernetCLI.h>
 #endif
 
+#ifdef KEEP_STOCK_SETTINGS
+  void keepStockSettings();
+#endif
+
 StdRNG fast_rng;
 SimpleMeshTables tables;
 
@@ -68,6 +72,9 @@ void setup() {
   fs = &InternalFS;
   IdentityStore store(InternalFS, "");
 #elif defined(ESP32)
+  #ifdef KEEP_STOCK_SETTINGS
+  keepStockSettings();   // must come before the mount. See docs/keep_stock_settings.md
+  #endif
   SPIFFS.begin(true);
   fs = &SPIFFS;
   IdentityStore store(SPIFFS, "/identity");

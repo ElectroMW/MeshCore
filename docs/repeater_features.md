@@ -7,7 +7,9 @@ a feature plugs in without disturbing the others.
 The shared code has no features of its own. A build with none behaves like
 stock MeshCore, with the same commands, relaying and defaults. The one
 difference is the bigger flash layout on some ESP32 boards: see
-[PARTITIONS.md](../PARTITIONS.md).
+[PARTITIONS.md](../PARTITIONS.md), and
+[keep_stock_settings.md](keep_stock_settings.md) for how their settings move
+with them.
 
 Most of this code is by Jason Huebert, from
 [his MeshCore fork](https://github.com/jhuebert/MeshCore).

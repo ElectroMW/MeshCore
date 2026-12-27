@@ -17,21 +17,25 @@ A board coming from stock is different:
 
 - **The Wi-Fi page can't change the layout.** It replaces only the firmware, so
   the first move has to be made over USB.
-- **Identity and settings don't carry over.** The new firmware looks for them
-  in the new place. Back them up first, or the repeater comes back as a new
-  node.
+- **Don't erase the board.** On its first start the new firmware copies the
+  identity, settings, admin list and regions from the old place. An erase
+  destroys them first. How it works:
+  [keep_stock_settings.md](docs/keep_stock_settings.md).
 
 ## Moving a board from stock
 
-1. Over the USB console, run `get prv.key` and keep the key somewhere safe and
-   private. Anyone who has it can pose as your repeater. Note your settings,
-   admin list and regions too.
-2. Erase the board fully, then flash the **merged** image over USB. An
-   app-only image isn't enough.
-3. Put the key back with `set prv.key <hex>`, restart, and enter your settings
-   again.
+1. Make a backup in case something goes wrong. Over the USB console, run
+   `get prv.key` and keep the key somewhere safe and private. Anyone who has it
+   can pose as your repeater. Note your settings, admin list and regions too.
+2. Flash the **merged** image over USB, **without** erasing. An app-only image
+   isn't enough.
+3. Leave it powered for a minute. The first start takes longer than usual.
 4. Check that the repeater has its old identity before you put it back in
-   service.
+   service. If it hasn't, put the key back with `set prv.key <hex>`, restart,
+   and enter your settings again.
+
+Going back to stock later is a new start on 4 MB boards. On 16 MB boards stock
+finds the settings it had before the move.
 
 ## Boards affected
 
@@ -76,7 +80,8 @@ Station_G3_ESP32_logging_repeater
 ```
 
 Companion, room server and other firmware for the same boards uses the same
-layout, so the same applies. No other boards change.
+layout, but only repeaters copy their settings across. Anything else starts
+empty, so back it up first. No other boards change.
 
 On the 4 MB boards the settings area is smaller than stock's, but normal
 settings take only about 10 KiB. A debug build that logs packets to flash fills
