@@ -18,6 +18,7 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
 
 
   // --- Packet filter ---
+  RepeaterFeature& filterFeature(); features.add(filterFeature());
 
 
   // --- Mesh clock ---
