@@ -15,6 +15,8 @@ class CustomLR2021Wrapper : public RadioLibWrapper {
 public:
   CustomLR2021Wrapper(CustomLR2021& radio, mesh::MainBoard& board) : RadioLibWrapper(radio, board) { }
 
+  bool txPowerNeedsStandby() const override { return true; }   // it takes the setting only there
+
   void setParams(float freq, float bw, uint8_t sf, uint8_t cr) override {
     auto r = (CustomLR2021 *)_radio;
     // LR2021 only accepts RF/modulation config commands while in STANDBY mode.
