@@ -1,7 +1,7 @@
 # ESP32 flash layout: moving from stock MeshCore
 
-**Read this before moving one of the boards below from stock MeshCore.** 30
-ESP32 repeater targets use a different flash layout from stock, to make room
+**Read this before moving one of the repeaters below from stock MeshCore.** Only
+these 30 ESP32 repeater targets use a different flash layout from stock, to make room
 for bigger firmware. Stock gives them `default.csv`: 1,310,720 bytes for the
 firmware, and saved settings at `0x290000`.
 
@@ -75,8 +75,15 @@ Station_G3_ESP32_repeater
 Station_G3_ESP32_logging_repeater
 ```
 
-Companion, room server and other firmware for the same boards uses the same
-layout, so the same applies. No other boards change.
+Everything else keeps stock's layout. Companions, room servers, terminal
+chat, sensors and modems, even on the same boards as the repeaters above, use
+exactly the flash layout stock MeshCore gives them. A move from stock to one of
+those needs no special steps, and identity and settings carry over. Only the
+repeaters listed here use the bigger layouts.
+
+A check on every push (`.github/scripts/check_flash_layout.py`) fails if any
+other target changes layout. The repeaters allowed to differ are listed in
+`.github/layout/repeater-targets.txt`.
 
 On the 4 MB boards the settings area is smaller than stock's, but normal
 settings take only about 10 KiB. A debug build that logs packets to flash fills
