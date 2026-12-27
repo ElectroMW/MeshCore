@@ -137,7 +137,7 @@ TEST_F(BatteryFeatureTest, RefusesThresholdsOutOfRange) {
   EXPECT_TRUE(battery.allowForward(&packet));
 }
 
-// The six bytes BBN Brew 0.3.2 and 0.3.3 save, and today's head on nRF52.
+// The six bytes BBN Brew 0.3.2 and 0.3.3 save.
 TEST_F(BatteryFeatureTest, ReadsTheOldSettingsFileOnce) {
   fs.files["/batt_cfg"] = {1, 1, 0x48, 0x0D, 0x10, 0x0E};   // on, 3400, 3600
   start();

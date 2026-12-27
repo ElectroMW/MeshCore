@@ -123,7 +123,7 @@ TEST_F(FleetFeatureTest, SettingsSurviveARestart) {
   EXPECT_TRUE(fleetManager().isEnabled());
 }
 
-// A /fleet_cfg as BBN Brew 0.3.2 and 0.3.3 write it, and today's head on nRF52:
+// A /fleet_cfg as BBN Brew 0.3.2 and 0.3.3 write it:
 // their save() is still in FleetManager.cpp, unchanged.
 TEST_F(FleetFeatureTest, ReadsTheOldSettingsFileOnce) {
   NativeFS old;

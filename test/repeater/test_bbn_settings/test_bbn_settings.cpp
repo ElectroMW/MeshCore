@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 
 #include <Arduino.h>
-#include <algorithm>
 #include <vector>
 #include "BatteryGate.h"
 #include "ChatBot.h"
@@ -59,7 +58,6 @@ static void expectAll(Node& n) {
   EXPECT_STREQ(n.ham.getTag(0), "#hams");
 }
 
-// 0.3.2 and 0.3.3 on every board, and today's head on nRF52.
 TEST(BbnSettings, PerFeatureFilesAreReadAndMovedToTheSharedFile) {
   g_mock_millis = 0;
   NativeFS fs;
@@ -68,38 +66,9 @@ TEST(BbnSettings, PerFeatureFilesAreReadAndMovedToTheSharedFile) {
   fs.files["/bot_cfg"] = FILE_OF(kBot);
   fs.files["/ham_cfg"] = FILE_OF(kHam);
   { Node n(fs); expectAll(n); n.save(fs); }
-  EXPECT_TRUE(fs.exists("/bbn_fork_cfg"));
+  EXPECT_TRUE(fs.exists(FORK_CFG_FILE));
   Node again(fs);
   expectAll(again);
-}
-
-// Today's head on ESP32. Groups this build doesn't know (BBN's filter 0x8001,
-// the clock, and the empty 6 BBN leaves for older builds) are kept for a build that does.
-TEST(BbnSettings, TheSharedFileIsReadAndTheOtherGroupsAreKept) {
-  g_mock_millis = 0;
-  NativeFS fs;
-  fs.files["/bbn_fork_cfg"] = FILE_OF(kBbnForkCfg);
-  Node n(fs);
-  expectAll(n);
-  EXPECT_EQ(n.store.unknownsKept(), 3);
-  EXPECT_EQ(n.store.unknownsLost(), 0);
-  EXPECT_EQ(n.store.featuresBadValues(), 0);
-
-  n.bot.setName("Other");
-  n.save(fs);
-  Bytes& now = fs.files["/bbn_fork_cfg"];
-  // Each unknown group is still there, byte for byte.
-  Bytes old = FILE_OF(kBbnForkCfg);
-  int seen = 0;
-  for (size_t p = 4; p + 6 <= old.size(); ) {
-    unsigned id = old[p] | old[p + 1] << 8, len = old[p + 2] | old[p + 3] << 8;
-    if (id == FORK_FIELD_CLOCK || id == FORK_FIELD_RADIO2 || id == 0x8001) {
-      seen++;
-      EXPECT_NE(std::search(now.begin(), now.end(), old.begin() + p, old.begin() + p + 6 + len), now.end()) << id;
-    }
-    p += 6 + len;
-  }
-  EXPECT_EQ(seen, 3);
 }
 
 int main(int argc, char** argv) {

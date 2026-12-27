@@ -105,7 +105,7 @@ TEST_F(PowerTest, LeavesOtherCommandsAlone) {
   EXPECT_STREQ(run("powersaving"), "(not ours)");
 }
 
-// The keys BBN Brew 0.3.2, 0.3.3 and today's head write to prefs.json.
+// The keys BBN Brew 0.3.2 and 0.3.3 write to prefs.json.
 TEST_F(PowerTest, ReadsWhatBbnBrewSaved) {
   TextStream in("{name:\"n\",radio:{sf:8,rxps_en:1,rxps_rx_us:25313,rxps_sleep_us:11882,"
                 "rxps_level:7,rxps_preamble:32},power:{adc_mult:0,pwr_sav_en:1,cpu_mhz:80}}");
