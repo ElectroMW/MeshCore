@@ -2,6 +2,7 @@
 #if NOC_HAS_FILTER   // the rules are written in the packet filter's own types
 #include "NocFilterSchema.h"
 #include "CliUtil.h"
+#include "KeyedChannel.h"
 #include <string.h>
 #include <helpers/UTF8Helpers.h>
 
@@ -54,6 +55,18 @@ bool wireName(const uint8_t* bytes, size_t size) {
   return size < sizeof(name) && wireText(name, bytes, size);
 }
 
+// The key of a public # channel, worked out from its name as `filter chan add #name`
+// does. False for any other name: a private channel's key can't come from its name.
+bool hashtagKey(const char* name, uint8_t (&key)[CIPHER_KEY_SIZE], uint8_t& tag) {
+  uint8_t secret[PUB_KEY_SIZE], length;
+  memset(key, 0, sizeof(key));
+  if (name[0] != '#' || !parseChannelSpec(name, secret, &length, &tag)) return false;
+  memcpy(key, secret, sizeof(key));
+  return true;
+}
+
+// Invalid: the bytes can't be told apart, so the whole part is refused. Skip: this build
+// doesn't accept the rule, which is left out while the rest of the part applies.
 Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
                 FilterRule& rule, NocRuleMatch& match) {
   rule = FilterRule{};
@@ -70,76 +83,80 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
   rule.type_mask = packetRule ? 0 : FILTER_TYPE_GRP_TXT;
   if (packetRule) rule.route_mask = FILTER_ROUTE_FLOOD;
   uint32_t seen[8] = {};
-  bool skip = false;
-  bool unknownField = false;
+  for (size_t at = 0; at < size;) {
+    if (size - at < 2) return Decode::Invalid;
+    const uint8_t tag = fields[at];
+    const uint32_t bit = uint32_t(1) << (tag % 32);
+    if (!tag || (seen[tag / 32] & bit) || fields[at + 1] > size - at - 2) return Decode::Invalid;
+    seen[tag / 32] |= bit;
+    at += 2 + fields[at + 1];
+  }
+
+  // The fields can be told apart. Whatever this build doesn't accept in them leaves out
+  // the whole rule, never one field: a rule that lost a field would match more than was signed.
   uint8_t minimumWidth = 0;
-  while (size >= 2) {
+  while (size) {
     const uint8_t tag = fields[0];
     const size_t length = fields[1];
     fields += 2;
     size -= 2;
-    const uint32_t bit = uint32_t(1) << (tag % 32);
-    if (!tag || (seen[tag / 32] & bit) || length > size) return Decode::Invalid;
-    seen[tag / 32] |= bit;
-    if (tag <= LastField) {
-      if (packetRule && (tag < 4 || tag == 7 || tag == 0x12 || (tag >= ShadowFresh && tag <= ExactNames))) return Decode::Invalid;
-      if (!packetRule && ((tag >= 8 && tag <= 10) || tag == 0x13)) return Decode::Invalid;
-    }
+    if (packetRule && (tag < 4 || tag == 7 || tag == 0x12 || (tag >= ShadowFresh && tag <= ExactNames))) return Decode::Skip;
+    if (!packetRule && ((tag >= 8 && tag <= 10) || tag == 0x13)) return Decode::Skip;
 
     switch (tag) {
       case 1:
-        if (!length || length > AliasCount) return Decode::Invalid;
+        if (!length || length > AliasCount) return Decode::Skip;
         for (size_t i = 0; i < length; ++i) {
           const uint8_t alias = fields[i];
-          if (!alias || alias > AliasCount || (rule.chan_mask & (1u << (alias - 1)))) return Decode::Invalid;
+          if (!alias || alias > AliasCount || (rule.chan_mask & (1u << (alias - 1)))) return Decode::Skip;
           rule.chan_mask |= 1u << (alias - 1);
         }
         rule.chan_flags |= FILTER_CHANFLG_MASK_SET;
         break;
       case 2:
-        if (!copyPattern(rule.sender, fields, length)) return Decode::Invalid;
+        if (!copyPattern(rule.sender, fields, length)) return Decode::Skip;
         break;
       case 3:
-        if (!copyPattern(rule.text, fields, length)) return Decode::Invalid;
+        if (!copyPattern(rule.text, fields, length)) return Decode::Skip;
         break;
       case 4:
-        if (length != 2) return Decode::Invalid;
+        if (length != 2) return Decode::Skip;
         rule.throttle = uint16_t(fields[0]) | uint16_t(fields[1]) << 8;
-        if (!rule.throttle) return Decode::Invalid;
+        if (!rule.throttle) return Decode::Skip;
         break;
       case 5:
         if (length != 2 || fields[0] > MAX_PATH_SIZE ||
-            (fields[1] != 0xFF && (fields[1] < fields[0] || fields[1] > MAX_PATH_SIZE))) return Decode::Invalid;
+            (fields[1] != 0xFF && (fields[1] < fields[0] || fields[1] > MAX_PATH_SIZE))) return Decode::Skip;
         rule.hops = {fields[0], fields[1], static_cast<uint8_t>(FILTER_IV_LO_INC |
                     (fields[1] == 0xFF ? FILTER_IV_HI_ANY : FILTER_IV_HI_INC))};
         break;
       case 6:
-        if (length != 1) return Decode::Invalid;
+        if (length != 1) return Decode::Skip;
         rule.chan_hash = fields[0];
         rule.chan_flags |= FILTER_CHANFLG_HASH_SET;
         rule.route_mask = FILTER_ROUTE_FLOOD;
         break;
       case 7:
-        if (!wireText(match.channel, fields, length)) return Decode::Invalid;
+        if (!wireText(match.channel, fields, length)) return Decode::Skip;
         rule.chan_flags |= FILTER_CHANFLG_MASK_SET;
         break;
       case 8:
-        if (length != 2 || !(fields[0] | fields[1])) return Decode::Invalid;
+        if (length != 2 || !(fields[0] | fields[1])) return Decode::Skip;
         rule.type_mask = fields[0];
         rule.type_mask_hi = fields[1];
         break;
       case 9: {
         const uint8_t zero[sizeof(match.origin)] = {};
-        if (length != sizeof(match.origin) || memcmp(fields, zero, sizeof(zero)) == 0) return Decode::Invalid;
+        if (length != sizeof(match.origin) || memcmp(fields, zero, sizeof(zero)) == 0) return Decode::Skip;
         memcpy(match.origin, fields, sizeof(match.origin));
         match.hasOrigin = true;
         break;
       }
       case 10:
-        if (length != 0) return Decode::Invalid;
+        if (length != 0) return Decode::Skip;
         break;
       case EntryRelay:
-        if (length < 1 || length > 3) return Decode::Invalid;
+        if (length < 1 || length > 3) return Decode::Skip;
         memcpy(rule.path.bytes[0], fields, length);
         rule.path.len[0] = length;
         rule.path.count = 1;
@@ -148,22 +165,22 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
         rule.route_mask = FILTER_ROUTE_FLOOD;
         break;
       case 0x0C:
-        if (length != 1) return Decode::Invalid;
+        if (length != 1) return Decode::Skip;
+        if (fields[0] > 1) return Decode::Skip;
         if (fields[0] == 1) rule.action = FILTER_ACT_FORWARD;
-        else if (fields[0] != 0) skip = true;
         break;
       case 0x0D:
-        if (length != 1) return Decode::Invalid;
+        if (length != 1) return Decode::Skip;
         match.order = fields[0];
         break;
       case 0x0E: {
-        if (length < 3 || (fields[0] & ~0x03)) return Decode::Invalid;
+        if (length < 3 || (fields[0] & ~0x03)) return Decode::Skip;
         rule.path.pos = fields[0];
         size_t i = 1;
         while (i < length) {
           const uint8_t n = fields[i++];
           if (rule.path.count == FILTER_PATH_HASH_SLOTS || !n || n > 3 || n > length - i) {
-            return Decode::Invalid;
+            return Decode::Skip;
           }
           const uint8_t entry = rule.path.count++;
           rule.path.len[entry] = n;
@@ -175,39 +192,39 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
         break;
       }
       case 0x0F:
-        if (length != 2 || fields[1] < fields[0]) return Decode::Invalid;
+        if (length != 2 || fields[1] < fields[0]) return Decode::Skip;
         rule.len = {fields[0], fields[1], static_cast<uint8_t>(FILTER_IV_LO_INC |
                     (fields[1] == 0xFF ? FILTER_IV_HI_ANY : FILTER_IV_HI_INC))};
         break;
       case 0x10:
         if (!wireText(rule.regions, fields, length) || fields[0] == ',' || fields[length - 1] == ',' ||
-            strstr(rule.regions, ",,")) return Decode::Invalid;
+            strstr(rule.regions, ",,")) return Decode::Skip;
         break;
       case 0x11:
-        if (length != 1 || !fields[0] || (fields[0] & ~0x07)) return Decode::Invalid;
+        if (length != 1 || !fields[0] || (fields[0] & ~0x07)) return Decode::Skip;
         rule.hash_size_mask = fields[0];
         rule.route_mask = FILTER_ROUTE_FLOOD;
         break;
       case 0x12: {
         char name[32];
-        if (!wireText(name, fields, length)) return Decode::Invalid;
+        if (!wireText(name, fields, length)) return Decode::Skip;
 #ifdef FILTER_EXT_SRCNAME
         const size_t folded = SpamScorer::fold(name, length, rule.sender);
-        if (!folded) return Decode::Invalid;
+        if (!folded) return Decode::Skip;
         rule.sender[folded] = 0;
         rule.ext |= FILTER_EXT_SRCNAME;
 #else
-        skip = true;
+        return Decode::Skip;
 #endif
         break;
       }
       case 0x13: {
-        if (length < 3 || !fields[0] || fields[0] > 3) return Decode::Invalid;
+        if (length < 3 || !fields[0] || fields[0] > 3) return Decode::Skip;
         size_t i = 1;
         uint8_t count = 0;
         while (i < length) {
           const uint8_t n = fields[i++];
-          if (count == 8 || !n || n > 4 || n > length - i) return Decode::Invalid;
+          if (count == 8 || !n || n > 4 || n > length - i) return Decode::Skip;
 #ifdef FILTER_EXT_PEER
           rule.peer[count][0] = n;
           memcpy(rule.peer[count] + 1, fields + i, n);
@@ -219,31 +236,31 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
         rule.peer_n = count;
         rule.ext |= (fields[0] & 1 ? FILTER_EXT_SRC : 0) | (fields[0] & 2 ? FILTER_EXT_DST : 0);
 #else
-        skip = true;
+        return Decode::Skip;
 #endif
         break;
       }
       case 0x14:
-        if (length != 1 || !fields[0] || fields[0] > 0x60) return Decode::Invalid;
+        if (length != 1 || !fields[0] || fields[0] > 0x60) return Decode::Skip;
         match.leaseUnits = fields[0];
         break;
       case ShadowFresh:
-        if (length != 0) return Decode::Invalid;
+        if (length != 0) return Decode::Skip;
         match.shadowFresh = true;
         break;
       case LiteralText:
         if (length < 2 || length > sizeof(rule.text) || fields[0] < 1 ||
-            fields[0] > 2 || memchr(fields + 1, 0, length - 1)) return Decode::Invalid;
+            fields[0] > 2 || memchr(fields + 1, 0, length - 1)) return Decode::Skip;
         match.literalMode = fields[0];
         memcpy(rule.text, fields + 1, length - 1);
         break;
       case ExactNames: {
-        if (!length || length >= sizeof(rule.sender)) return Decode::Invalid;
+        if (!length || length >= sizeof(rule.sender)) return Decode::Skip;
         unsigned names = 0;
         for (size_t offset = 0; offset < length;) {
           const uint8_t n = fields[offset++];
           if (!n || n > length - offset || ++names > 4 ||
-              !wireName(fields + offset, n)) return Decode::Invalid;
+              !wireName(fields + offset, n)) return Decode::Skip;
           offset += n;
         }
         match.nameBytes = length;
@@ -252,13 +269,12 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
       }
       case RenewOnDrop:
         if (length != 2 || !fields[0] || fields[1] > 0x60 ||
-            fields[0] > fields[1]) return Decode::Invalid;
+            fields[0] > fields[1]) return Decode::Skip;
         match.renewUnits = fields[0];
         match.maxUnits = fields[1];
         break;
       default:
-        skip = unknownField = true;
-        break;
+        return Decode::Skip;
     }
     size -= length;
     fields += length;
@@ -266,40 +282,49 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
 
   const uint32_t tags = seen[0];
   const auto has = [tags](unsigned tag) { return (tags & (uint32_t(1) << tag)) != 0; };
-  if (size || (has(EntryRelay) && has(0x0E)) || (has(2) && has(0x12)) ||
+  if ((has(EntryRelay) && has(0x0E)) || (has(2) && has(0x12)) ||
       (has(6) && has(0x13)) || (rule.action == FILTER_ACT_FORWARD && (has(4) || has(10)))) {
-    return Decode::Invalid;
+    return Decode::Skip;
   }
   if ((has(3) && match.literalMode) ||
       ((has(2) || has(0x12)) && match.nameBytes) ||
       (match.shadowFresh && (rule.action != FILTER_ACT_DROP || rule.throttle || rule.prob || match.renewUnits)) ||
       (match.renewUnits && (rule.action != FILTER_ACT_DROP || match.leaseUnits > match.maxUnits))) {
-    return Decode::Invalid;
+    return Decode::Skip;
   }
   if (minimumWidth) {
     // Never let the local path matcher compare only part of a wire prefix.
     const uint8_t wideEnough = (0x0Fu << (minimumWidth - 1)) & 0x0F;
     rule.hash_size_mask = has(0x11) ? rule.hash_size_mask & wideEnough : wideEnough;
-    if (!rule.hash_size_mask) return Decode::Invalid;
+    if (!rule.hash_size_mask) return Decode::Skip;
   }
   const uint16_t types = rule.type_mask | uint16_t(rule.type_mask_hi) << 8;
   const bool hash = (rule.chan_flags & FILTER_CHANFLG_HASH_SET) != 0;
   if (packetRule) {
-    if (!types || (match.hasOrigin && types != FILTER_TYPE_ADVERT)) return Decode::Invalid;
+    if (!types || (match.hasOrigin && types != FILTER_TYPE_ADVERT)) return Decode::Skip;
     if (has(10)) {
-      if (types != FILTER_TYPE_ADVERT || match.hasOrigin || !rule.throttle) return Decode::Invalid;
+      if (types != FILTER_TYPE_ADVERT || match.hasOrigin || !rule.throttle) return Decode::Skip;
       match.originThrottleSeconds = rule.throttle;
       rule.throttle = 0;
     }
-    if (hash && (types & ~(FILTER_TYPE_GRP_TXT | FILTER_TYPE_GRP_DATA))) return Decode::Invalid;
+    if (hash && (types & ~(FILTER_TYPE_GRP_TXT | FILTER_TYPE_GRP_DATA))) return Decode::Skip;
   } else {
     const bool alias = rule.chan_mask != 0, named = match.channel[0] != 0;
-    if ((unsigned)alias + (unsigned)named + (unsigned)hash != 1) return Decode::Invalid;
+    if ((unsigned)alias + (unsigned)named + (unsigned)hash != 1) return Decode::Skip;
     if (!hash && !rule.sender[0] && !rule.text[0] && !rule.throttle && !rule.hops.flags &&
         !rule.path.count && !rule.len.flags && !rule.regions[0] && !has(0x11) &&
-        !has(0x12) && !match.shadowFresh && !unknownField) return Decode::Invalid;
+        !has(0x12) && !match.shadowFresh) return Decode::Skip;
   }
-  return skip ? Decode::Skip : Decode::Apply;
+  return Decode::Apply;
+}
+
+// A let-through narrows a block, so leaving one out would let the block reach further than was
+// signed. Any action but 00 counts, known or not. The fields can already be told apart.
+bool mayLetThrough(const uint8_t* fields, size_t size) {
+  for (size_t at = 0; at < size; at += 2 + fields[at + 1]) {
+    if (fields[at] == 0x0C) return fields[at + 1] != 1 || fields[at + 2] != 0;
+  }
+  return false;
 }
 
 struct Update {
@@ -373,6 +398,7 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
         // of the part still applies.
         const bool tagOff = (decoded.chan_flags & FILTER_CHANFLG_HASH_SET) && !_filter.nocChannelHashEnabled();
         if (result == Decode::Skip || tagOff) {
+          if (mayLetThrough(bytes, fieldCount)) return false;
           operation = ClearRule;
           ++skipped;
         }
@@ -416,10 +442,7 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
 
   for (size_t i = 0; i < count; ++i) {
     const Update& entry = updates[i];
-    if (entry.encoding == ClearRule && entry.slot >= 0) {
-      _slots[entry.slot].expires = 0;
-      clearAdvertBudgets(entry.slot);
-    }
+    if (entry.encoding == ClearRule && entry.slot >= 0) endRule(entry.slot);
   }
   for (size_t i = 0; i < count; ++i) {
     const Update& entry = updates[i];
@@ -443,6 +466,7 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
       clearAdvertBudgets(entry.slot);
       slot.rule = decoded;
       slot.match = match;
+      slot.hasKey = hashtagKey(match.channel, slot.key, slot.keyTag);
     }
     memcpy(slot.publisher, part.publisher, sizeof(slot.publisher));
     slot.schema = part.schema;
@@ -458,15 +482,20 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
 
 uint8_t NocFilterSchema::lastRuleField() { return LastField; }
 
+void NocFilterSchema::endRule(size_t index) {
+  Slot& slot = _slots[index];
+  clearAdvertBudgets(index);
+  slot.expires = 0;
+  slot.hasKey = false;
+  memset(slot.key, 0, sizeof(slot.key));
+}
+
 void NocFilterSchema::updateExpiry(uint64_t now) {
   _nextExpiry = UINT64_MAX;
   _ruleCount = 0;
   for (size_t i = 0; i < MaxRules; ++i) {
     Slot& slot = _slots[i];
-    if (slot.expires && slot.expires <= now) {
-      clearAdvertBudgets(i);
-      slot.expires = 0;
-    }
+    if (slot.expires && slot.expires <= now) endRule(i);
     if (slot.expires) {
       if (slot.expires < _nextExpiry) _nextExpiry = slot.expires;
       _publisherBits[i] = uint16_t(1u << i);
@@ -506,6 +535,11 @@ FilterRule* NocFilterSchema::ruleAt(int index) {
 
 uint16_t NocFilterSchema::publisherBit(int index) const {
   return _publisherBits[_ordered[index]];
+}
+
+// The scorer learns names only on channels the owner stores. Anywhere else every name is new.
+bool NocFilterSchema::storedChannelsOnly(int index) const {
+  return _slots[_ordered[index]].match.shadowFresh;
 }
 
 bool NocFilterSchema::contentOnly(int index) const {
@@ -576,9 +610,10 @@ void NocFilterSchema::formatRuleStatus(const char* arg, char* reply) {
     mesh::Utils::toHex(key, slot.publisher, sizeof(slot.publisher));
     const char* counter = slot.match.shadowFresh ? "shadow" :
                           slot.rule.action == FILTER_ACT_DROP ? "drops" : "forwards";
-    snprintf(reply, CLI_REPLY_MAX, "%ld/%d schema=%02X id=%02X %s=%lu left=%lus key=%s",
+    snprintf(reply, CLI_REPLY_MAX, "%ld/%d schema=%02X id=%02X %s=%lu left=%lus key=%s%s",
              page, count, slot.schema, slot.id, counter, (unsigned long)slot.rule.hits,
-             (unsigned long)((slot.expires - now + 999) / 1000), key);
+             (unsigned long)((slot.expires - now + 999) / 1000), key,
+             lacksChannel(slot) ? " channel=not-added" : "");
   }
 }
 
@@ -615,9 +650,37 @@ bool NocFilterSchema::admitsAdvert(int index, const uint8_t* advertKey, uint64_t
   return true;
 }
 
+// The channel a rule names, while the owner hasn't stored one of that name. Once the
+// owner does, theirs is used.
+bool NocFilterSchema::derivedChannel(const Slot& slot, mesh::GroupChannel& channel) const {
+  if (!slot.hasKey || _filter.findChannel(slot.match.channel)) return false;
+  memset(channel.secret, 0, sizeof(channel.secret));
+  memcpy(channel.secret, slot.key, sizeof(slot.key));
+  channel.hash[0] = slot.keyTag;
+  return true;
+}
+
+bool NocFilterSchema::unstoredChannel(int index, uint8_t tag, mesh::GroupChannel& channel) const {
+  const Slot& slot = _slots[_ordered[index]];
+  return slot.hasKey && slot.keyTag == tag && derivedChannel(slot, channel);
+}
+
+// The rule can't match anything until the owner adds a channel it names.
+bool NocFilterSchema::lacksChannel(const Slot& slot) const {
+  if (!(slot.rule.chan_flags & FILTER_CHANFLG_MASK_SET)) return false;
+  if (slot.match.channel[0]) return !slot.hasKey && !_filter.findChannel(slot.match.channel);
+  for (size_t i = 0; i < AliasCount; ++i) {
+    if ((slot.rule.chan_mask & (1u << i)) && _filter.findChannel(ChannelAliases[i])) return false;
+  }
+  return true;
+}
+
 bool NocFilterSchema::matchesChannel(int index, const mesh::GroupChannel& channel) {
   const Slot& slot = _slots[_ordered[index]];
   if (slot.match.channel[0]) {
+    // Another feature, such as the bot, can hold the key of a channel the owner hasn't stored.
+    mesh::GroupChannel derived;
+    if (derivedChannel(slot, derived)) return memcmp(derived.secret, channel.secret, sizeof(channel.secret)) == 0;
     const auto* local = _filter.findChannel(slot.match.channel);
     return local && memcmp(local->secret, channel.secret, sizeof(channel.secret)) == 0;
   }
@@ -635,10 +698,7 @@ void NocFilterSchema::publisherRemoved(const uint8_t* publisher) {
   if (!memcmp(_skipPublisher, publisher, sizeof(_skipPublisher))) _skipped = 0;
   for (size_t i = 0; i < MaxRules; ++i) {
     Slot& slot = _slots[i];
-    if (slot.expires && memcmp(slot.publisher, publisher, sizeof(slot.publisher)) == 0) {
-      clearAdvertBudgets(i);
-      slot.expires = 0;
-    }
+    if (slot.expires && memcmp(slot.publisher, publisher, sizeof(slot.publisher)) == 0) endRule(i);
   }
   updateExpiry(_filter.uptimeMillis(millis()));
 }
