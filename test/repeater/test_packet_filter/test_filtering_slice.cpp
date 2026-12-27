@@ -11,6 +11,7 @@
 #include <map>
 #include <string>
 #include <vector>
+#include "KeyedChannel.h"
 #include "FilterTestHelpers.h"
 #include "ForkConfig.h"
 #include "../test_fork_config/v1_settings_file.h"
@@ -544,6 +545,152 @@ TEST(FilteringSlice, HooksTheNocAttachesToAreAvailable) {
   auto txt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG);
   EXPECT_EQ(f.checkPacket(&txt, 1000, nullptr), FILTER_ACT_DROP);   // an overlay rule decides
   EXPECT_EQ(overlay.drops, 1);                                      // and is told
+}
+
+// ---------------------- an overlay rule on a channel the owner hasn't stored
+
+namespace {
+// One rule on #far, whose key only the overlay has.
+struct FarOverlay : TestOverlay {
+  mesh::GroupChannel far{};
+  bool offered = true;
+  bool storedOnly = false;
+  bool storedChannelsOnly(int) const override { return storedOnly; }
+  FarOverlay() {
+    deriveChannelKey("#far", far.secret, far.hash);
+    rule.type_mask = FILTER_TYPE_GRP_TXT;
+    rule.chan_flags = FILTER_CHANFLG_MASK_SET;
+  }
+  bool matchesChannel(int, const mesh::GroupChannel& channel) override {
+    return memcmp(channel.secret, far.secret, sizeof(far.secret)) == 0;
+  }
+  bool unstoredChannel(int, uint8_t tag, mesh::GroupChannel& channel) const override {
+    if (!offered || tag != far.hash[0]) return false;
+    channel = far;
+    return true;
+  }
+};
+
+mesh::Packet onAir(const mesh::GroupChannel& channel, const char* sender, const char* text) {
+  auto packet = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, 0, 1, 2);
+  const auto body = makeGroupText(sender, text);
+  packet.payload[0] = channel.hash[0];
+  packet.payload_len = 1 + mesh::Utils::encryptThenMAC(channel.secret, &packet.payload[1], body.data, body.len);
+  return packet;
+}
+}
+
+TEST(FilteringSlice, AnOverlayRuleReadsAChannelTheOwnerHasNotStored) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& f = n.filter;
+  FarOverlay overlay;
+  strcpy(overlay.rule.sender, "^Spam");
+  f.setRuleOverlay(overlay);
+  auto spam = onAir(overlay.far, "Spammer", "hello");
+  auto other = onAir(overlay.far, "Alice", "hello");
+  EXPECT_EQ(f.checkPacket(&spam, 1000, nullptr), FILTER_ACT_DROP);
+  EXPECT_EQ(f.checkPacket(&other, 1000, nullptr), FILTER_ACT_ALLOW);
+  EXPECT_EQ(overlay.drops, 1);
+
+  // Core is never offered the key: nothing else gets to see the message.
+  mesh::GroupChannel found[4];
+  EXPECT_EQ(f.searchChannelsByHash(overlay.far.hash, found, 4), 0);
+
+  auto forged = spam;                      // the tag is right, the key isn't
+  forged.payload[1] ^= 1;
+  EXPECT_EQ(f.checkPacket(&forged, 1000, nullptr), FILTER_ACT_ALLOW);
+  auto direct = spam;                      // core reads floods only, so this does too
+  direct.header = (direct.header & ~PH_ROUTE_MASK) | ROUTE_TYPE_DIRECT;
+  EXPECT_EQ(f.checkPacket(&direct, 1000, nullptr), FILTER_ACT_ALLOW);
+  for (uint16_t len = 0; len < 20; len++) {   // cut short: nothing to read
+    auto cut = spam;
+    cut.payload_len = len;
+    EXPECT_EQ(f.checkPacket(&cut, 1000, nullptr), FILTER_ACT_ALLOW) << len;
+  }
+  overlay.offered = false;
+  EXPECT_EQ(f.checkPacket(&spam, 1000, nullptr), FILTER_ACT_ALLOW);
+  overlay.offered = true;
+  f.setEnabled(false);
+  EXPECT_EQ(f.checkPacket(&spam, 1000, nullptr), FILTER_ACT_ALLOW);
+}
+
+TEST(FilteringSlice, TheOwnersRulesAndScorerDoNotSeeAChannelReadForTheOverlay) {
+  // The same traffic with and without the overlay's key gives the owner the same results.
+  std::string stats[2], rules[2];
+  for (int with = 0; with < 2; with++) {
+    NativeFS fs;
+    Node n(fs);
+    FilterRules& f = n.filter;
+    f.setSpamMode(2);
+    ASSERT_EQ(run(f, "add action=drop text=hello").substr(0, 2), "OK");
+    ASSERT_EQ(run(f, "add action=drop sender=^Bob").substr(0, 2), "OK");
+    ASSERT_EQ(run(f, "add action=drop type=txt hops=5").substr(0, 2), "OK");
+    FarOverlay overlay;
+    overlay.offered = with != 0;
+    strcpy(overlay.rule.sender, "^Nobody");
+    f.setRuleOverlay(overlay);
+    for (int i = 0; i < 40; i++) {
+      g_mock_millis += 1000;
+      auto packet = onAir(overlay.far, i % 2 ? "Bob" : "Alice", "hello hello hello");
+      EXPECT_EQ(f.checkPacket(&packet, millis(), nullptr, 100), FILTER_ACT_ALLOW);
+    }
+    EXPECT_EQ(f.getSpamScored(), 0u);
+    stats[with] = run(f, "stats") + run(f, "spam") + run(f, "");
+    for (int i = 0; i < 3; i++) rules[with] += run(f, ("get " + std::to_string(i)).c_str());
+    EXPECT_EQ(f.getAirSavedMs(), 0u);
+    EXPECT_EQ(f.getAirEvaluatedMs(), 4000u);
+  }
+  EXPECT_EQ(stats[0], stats[1]);
+  EXPECT_EQ(rules[0], rules[1]);
+}
+
+TEST(FilteringSlice, AnOwnersPacketRuleComesBeforeAnOverlayRuleOnAnUnstoredChannel) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& f = n.filter;
+  FarOverlay overlay;
+  f.setRuleOverlay(overlay);
+  auto packet = onAir(overlay.far, "Alice", "hello");
+  ASSERT_EQ(run(f, "add action=forward type=txt").substr(0, 2), "OK");
+  EXPECT_EQ(f.checkPacket(&packet, 1000, nullptr), FILTER_ACT_FORWARD);
+  EXPECT_EQ(overlay.drops, 0);
+  run(f, "clear");
+  EXPECT_EQ(f.checkPacket(&packet, 1000, nullptr), FILTER_ACT_DROP);
+}
+
+// Another feature, such as the bot, can have core read a channel the owner hasn't stored.
+TEST(FilteringSlice, OnlyAnOverlayDropOnAnUnstoredChannelIsLeftForOtherFeatures) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& f = n.filter;
+  FarOverlay overlay;
+  f.setRuleOverlay(overlay);
+  auto packet = onAir(overlay.far, "Alice", "hello");
+  const auto body = makeGroupText("Alice", "hello");
+  const auto check = [&] { return f.checkContent(&packet, PAYLOAD_TYPE_GRP_TXT, overlay.far, body.data, body.len, nullptr); };
+
+  EXPECT_FALSE(f.storesChannel(overlay.far));
+  EXPECT_EQ(check(), FILTER_ACT_DROP);
+  EXPECT_TRUE(f.droppedForOverlayOnly());
+
+  overlay.storedOnly = true;   // a rule that only makes sense where the owner stores the channel
+  EXPECT_EQ(check(), FILTER_ACT_ALLOW);
+  EXPECT_FALSE(f.droppedForOverlayOnly());
+  EXPECT_EQ(f.checkPacket(&packet, 1000, nullptr), FILTER_ACT_ALLOW);
+  f.clearContentVerdict();
+  EXPECT_EQ(f.checkPacket(&packet, 1000, nullptr), FILTER_ACT_ALLOW);   // nor when read for the overlay
+
+  ASSERT_EQ(run(f, "chan add #far").substr(0, 2), "OK");
+  EXPECT_TRUE(f.storesChannel(overlay.far));
+  EXPECT_EQ(check(), FILTER_ACT_DROP);
+  EXPECT_FALSE(f.droppedForOverlayOnly());
+
+  ASSERT_EQ(run(f, "chan del #far").substr(0, 2), "OK");
+  overlay.storedOnly = false;
+  ASSERT_EQ(run(f, "add action=drop text=hello").substr(0, 2), "OK");
+  EXPECT_EQ(check(), FILTER_ACT_DROP);   // the owner's rule
+  EXPECT_FALSE(f.droppedForOverlayOnly());
 }
 
 // ------------------------------- what dead-pair backoff and rssi= attach to

@@ -285,6 +285,11 @@ public:
   virtual FilterRule* ruleAt(int index) = 0;
   virtual uint16_t publisherBit(int index) const = 0;
   virtual bool matchesChannel(int index, const mesh::GroupChannel& channel) = 0;
+  // The key of a channel the rule names and the owner hasn't stored, if its on-air
+  // tag is `tag`. The filter reads such a message for the overlay's rules only.
+  virtual bool unstoredChannel(int, uint8_t /*tag*/, mesh::GroupChannel&) const { return false; }
+  // The rule only makes sense on a channel the owner stores: it matches nothing elsewhere.
+  virtual bool storedChannelsOnly(int) const { return false; }
   virtual bool contentOnly(int) const { return false; }
   virtual bool customSender(int) const { return false; }
   virtual bool customText(int) const { return false; }
@@ -519,6 +524,12 @@ public:
 
   // supply keyed-channel candidates for core's group decryption
   int searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel dest[], int max_matches);
+  // Is this channel, by its key, one the owner has stored? The scorer learns names on those.
+  bool storesChannel(const mesh::GroupChannel& channel) const;
+  // checkContent() just dropped a message on a channel the owner hasn't stored, and only an
+  // overlay rule wanted that. It isn't relayed, but the feature whose key read it still gets
+  // to see it: a feed mustn't silence the owner's bot.
+  bool droppedForOverlayOnly() const { return overlay_only_drop; }
 
   // Spam scorer. Scores every decrypted group text while its mode isn't off (and
   // the filter is on), so its history is complete; it decides a packet only when
@@ -627,6 +638,13 @@ private:
   // Feed the flow guard one heard packet; true when it holds the packet (airtime billed).
   bool flowHolds(const mesh::Packet* pkt, uint64_t now_millis, uint32_t est_air_ms, bool may_hold);
   bool channelMatchesStore(const FilterRule* r, const mesh::GroupChannel& channel) const;
+  bool overlay_only_drop = false;   // see droppedForOverlayOnly()
+  // The content half of a rule, on a message that has been read: channel, sender
+  // and text (NULL = the message has none). `overlay` < 0 for an owner's rule.
+  bool ruleMatchesContent(const FilterRule* r, int overlay, const mesh::GroupChannel& channel,
+                          const char* sender, const char* text, uint64_t now);
+  bool decideUnstoredChannel(const mesh::Packet* pkt, PacketHashCache& pkt_hash, uint64_t now,
+                             const RegionEntry* region, uint32_t est_air_ms, int count, uint8_t& action);
   // match gates + commit, shared by checkPacket()/checkContent(): run the prob
   // roll and the throttle gate; when the rule decides, record the hit, bill
   // the saved airtime, and store its action in `out`. Returns false when a
