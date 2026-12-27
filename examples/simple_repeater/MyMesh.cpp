@@ -1,4 +1,5 @@
 #include "MyMesh.h"
+#include "IdentitySign.h"
 #include <algorithm>
 #include <helpers/sensors/LPPDataHelpers.h>
 #include <helpers/UTF8Helpers.h>
@@ -1441,8 +1442,8 @@ void MyMesh::clearStats() {
   ((SimpleMeshTables *)getTables())->resetStats();
 }
 
-bool MyMesh::adminPasswordIsDefault() const {
-  return strncmp(_prefs.password, ADMIN_PASSWORD, sizeof(_prefs.password) - 1) == 0;
+bool MyMesh::adminPasswordIsWeak() const {   // the default, or empty
+  return identitySignWeakPassword(_prefs.password, ADMIN_PASSWORD, sizeof(_prefs.password));
 }
 
 void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply,
