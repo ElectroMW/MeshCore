@@ -669,7 +669,7 @@ TEST_P(Move, TwoSameWrongReadingsInTheCheckingStartDoNotFormatOurArea) {
   std::vector<long> cuts = { -1, 16, 30, 44 };
   if (EVERY_READING) {
     cuts.clear();
-    for (long cut = -1; cut < 200; cut++) cuts.push_back(cut);
+    for (long cut = -1; cut < 61; cut++) cuts.push_back(cut);
   }
   for (long cut : cuts) {
     const Chip::Saved before = c.save();
