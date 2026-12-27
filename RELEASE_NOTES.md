@@ -14,8 +14,11 @@ airtime control, request limits, clock sync and NOC receiver are the same as in
 - **Out of Hours** adverts, also on room servers. It's **on by default if your repeater has a saved position**: regular
   adverts wait for midnight to 06:00 local time, apart from the first of each type after a restart. Messages are relayed at all
   hours ([OUT_OF_HOURS.md](./OUT_OF_HOURS.md))
-- **MQTT observer** builds for some Wi-Fi boards, `sys`, `identity sign` over USB, and a way back in for an admin whose
-  commands are refused because of a wrong clock
+- **MQTT observer** builds for some Wi-Fi boards, and `sys`
+- `identity sign`, which proves you control a repeater. It works over USB, and over the mesh for an admin once the
+  default admin password has been changed. A proof made over the mesh says so, and shows an admin, not the owner.
+- a **way back in for an admin** whose commands are refused because of a wrong clock: send `admin prepare`, then
+  `admin confirm <code> <command>`. In 0.3 the command went in `admin prepare`; that form now gives an error.
 
 A power cut while settings are being saved is now far less likely to lose them. When a save fails, the reply
 says `NOT SAVED`.
