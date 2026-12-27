@@ -241,8 +241,8 @@ public:
   void clearStats() override;
 
   void handleCommand(uint32_t sender_timestamp, char* command, char* reply);
-  void handleAdminRecovery(AdminRecovery::Action action, const uint8_t* owner,
-                           uint32_t sender_timestamp, const char* arg, char* reply);
+  bool handleAdminRecovery(const uint8_t* owner, const char* text, char* reply, const char*& run);
+  void runRecovered(uint32_t sender_timestamp, char* text, const char* run, char* reply);
   void loop();
 
 #if defined(WITH_BRIDGE)

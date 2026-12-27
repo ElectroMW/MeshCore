@@ -794,41 +794,28 @@ void MyMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32
   }
 }
 
-void MyMesh::handleAdminRecovery(AdminRecovery::Action action, const uint8_t* owner,
-                                 uint32_t sender_timestamp, const char* arg, char* reply) {
-  if (region_load_active) {
-    strcpy(reply, "Error: finish region loading before admin recovery");
-    return;
-  }
+// `text` is a remote admin's `admin prepare` or `admin confirm`. Nothing else gets here: not USB, not a
+// guest. False means stay silent. `run` is the command to run, if any. See AdminRecovery.h.
+bool MyMesh::handleAdminRecovery(const uint8_t* owner, const char* text, char* reply, const char*& run) {
+  // The boot seed and a counter make each code new, whatever either device's clock says.
+  uint8_t fresh[AdminRecovery::CODE_SIZE];
+  ++_admin_recovery_counter;
+  mesh::Utils::sha256(fresh, sizeof(fresh), _admin_recovery_seed, sizeof(_admin_recovery_seed),
+                      reinterpret_cast<const uint8_t*>(&_admin_recovery_counter), sizeof(_admin_recovery_counter));
+  return _admin_recovery.handle(text, owner, uptime_millis, fresh, region_load_active, reply, run);
+}
 
-  uint8_t token[AdminRecovery::TOKEN_SIZE];
-  if (action == AdminRecovery::Action::Prepare) {
-    // A fresh boot seed and monotonically increasing counter make each code independent
-    // of both devices' wall clocks, including after reboot.
-    ++_admin_recovery_counter;
-    mesh::Utils::sha256(token, sizeof(token), _admin_recovery_seed, sizeof(_admin_recovery_seed),
-                       reinterpret_cast<const uint8_t*>(&_admin_recovery_counter), sizeof(_admin_recovery_counter));
-    const uint8_t* stored = _admin_recovery.prepare(owner, arg, uptime_millis, token);
-    if (stored) {
-      strcpy(reply, "Confirm with admin confirm ");
-      mesh::Utils::toHex(reply + strlen(reply), stored, sizeof(token));
-    } else {
-      strcpy(reply, "Error: invalid command or recovery queue full");
-    }
-    return;
-  }
-
-  char command[AdminRecovery::COMMAND_SIZE];
-  if (strlen(arg) != 2 * sizeof(token) ||
-      !std::all_of(arg, arg + 2 * sizeof(token), mesh::Utils::isHexChar) ||
-      !mesh::Utils::fromHex(token, sizeof(token), arg) ||
-      !_admin_recovery.consume(owner, token, uptime_millis, command)) {
-    strcpy(reply, "Error: invalid, expired or used recovery code");
-    return;
-  }
-
+// Runs the command of a confirm. `text` is the whole message, and `run` points into it.
+void MyMesh::runRecovered(uint32_t sender_timestamp, char* text, const char* run, char* reply) {
+  const size_t prefix = AdminRecovery::prefixLength(text);
+  char* command = text + (run - text) - prefix;   // move the app's xx| next to it, over the used code
+  memcpy(command, text, prefix);
   // Timestamp zero selects serial-only commands. Recovery always runs as remote CLI.
   handleCommand(sender_timestamp ? sender_timestamp : 1, command, reply);
+  if (region_load_active) {   // its next lines would be refused, and it would block other commands
+    region_load_active = false;
+    strcpy(reply + prefix, "Error: region load can't be used with admin confirm");
+  }
 }
 
 void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, const uint8_t *secret,
@@ -889,10 +876,16 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
 
     data[len] = 0; // restore the string terminator after validated text and padding
     char* command = (char*)&data[5];
-    const auto recovery = AdminRecovery::classify(command);
-    if (recovery != AdminRecovery::Action::Normal || sender_timestamp >= client->last_timestamp) {
+    const bool recovery = AdminRecovery::isRecovery(command);
+    if (recovery || sender_timestamp >= client->last_timestamp) { // prevent replay attacks
+      // 5-byte datagram header + 3-byte reflected CLI prefix + 160-byte reply text + NUL
+      uint8_t temp[169];
+      char *reply = (char *)&temp[5];
+      const char* recovered = nullptr;
+      if (recovery && !handleAdminRecovery(client->id.pub_key, command, reply, recovered)) return;
+
       bool is_retry = (sender_timestamp == client->last_timestamp);
-      if (recovery == AdminRecovery::Action::Normal) client->last_timestamp = sender_timestamp;
+      if (!recovery) client->last_timestamp = sender_timestamp;
       client->last_activity = getRTCClock()->getCurrentTime();
 
       if (flags == TXT_TYPE_PLAIN) { // for legacy CLI, send Acks
@@ -911,11 +904,8 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
         }
       }
 
-      // 5-byte datagram header + 3-byte reflected CLI prefix + 160-byte reply text + NUL
-      uint8_t temp[169];
-      char *reply = (char *)&temp[5];
-      if (recovery != AdminRecovery::Action::Normal) {
-        handleAdminRecovery(recovery, client->id.pub_key, sender_timestamp, command + 14, reply);
+      if (recovery) {
+        if (recovered) runRecovered(sender_timestamp, command, recovered, reply);
       } else if (is_retry) {
         *reply = 0;
       } else {
