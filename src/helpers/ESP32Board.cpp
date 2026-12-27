@@ -17,6 +17,7 @@ RTC_NOINIT_ATTR uint32_t _rtc_backup_magic;
 
 bool ESP32Board::startOTAUpdate(const char* id, char reply[]) {
   inhibit_sleep = true;   // prevent sleep during OTA
+  if (getCpuFrequencyMhz() < 80) setCpuFrequencyMhz(80);   // Wi-Fi doesn't work any slower (`cpu.freq 40`)
   WiFi.softAP("MeshCore-OTA", NULL);
 
   sprintf(reply, "Started: http://%s/update", WiFi.softAPIP().toString().c_str());
