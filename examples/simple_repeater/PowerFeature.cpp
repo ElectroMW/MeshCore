@@ -74,8 +74,9 @@ class PowerFeature : public RepeaterFeature {
     }
     _mesh->getNodePrefs()->cpu_freq_mhz = (uint16_t)mhz;
     applyCpuFreq();
-    _mesh->savePrefs();
-    if (mhz != 0 && mhz < 80 && buildNeeds80Mhz()) {
+    if (!_mesh->trySavePrefs()) {
+      strcpy(reply, CLI_ERR_NOT_SAVED);
+    } else if (mhz != 0 && mhz < 80 && buildNeeds80Mhz()) {
       strcpy(reply, "OK - 80 MHz (this build needs at least 80)");
     } else if (mhz) snprintf(reply, CLI_REPLY_MAX, "OK - %u MHz", (unsigned)mhz);
     else strcpy(reply, "OK - default");

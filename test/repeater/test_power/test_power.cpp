@@ -87,6 +87,18 @@ TEST_F(PowerTest, ObserverAndBridgeBuildsCountAnythingUnder80As80) {
   EXPECT_EQ(g_cpu_mhz, 80u);
 }
 
+// The clock is in use, but a restart would bring the old one back: say so.
+TEST_F(PowerTest, AFailedSaveIsReported) {
+  mesh.save_fails = true;
+  EXPECT_STREQ(run("set cpu.freq 80"), CLI_ERR_NOT_SAVED);
+  EXPECT_EQ(g_cpu_mhz, 80u);
+  g_power_build_needs_80 = true;
+  EXPECT_STREQ(run("set cpu.freq 40"), CLI_ERR_NOT_SAVED);
+  EXPECT_STREQ(run("set cpu.freq 0"), CLI_ERR_NOT_SAVED);
+  mesh.save_fails = false;
+  EXPECT_STREQ(run("set cpu.freq 160"), "OK - 160 MHz");
+}
+
 TEST_F(PowerTest, PlainBuildsStillAllow40) {
   EXPECT_STREQ(run("set cpu.freq 40"), "OK - 40 MHz");
   EXPECT_EQ(g_cpu_mhz, 40u);
