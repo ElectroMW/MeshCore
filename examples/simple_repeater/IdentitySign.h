@@ -6,7 +6,8 @@
 // - The USB serial console: `usb` set, no `client`. It signs a v1 message.
 // - A logged-in admin over the mesh: `client` set, and an admin. It signs a v2 message, which says
 //   it was asked over the mesh and by which admin, and the reply ends with that admin's key prefix.
-//   Refused while the admin password is still the default, because then anyone can be that admin.
+//   Refused while the admin password is still the default or empty, because then anyone can be
+//   that admin.
 // - Nobody else: not a guest, a read-only or a read-write client, and nothing that has neither
 //   `usb` nor `client`, which is the Ethernet console, a fleet job or a script.
 //
@@ -24,6 +25,11 @@
 #include <helpers/ClientACL.h>
 #include <helpers/OwnerProof.h>
 
+// `size` is that of the buffer the password is kept in, which may have cut the default short.
+inline bool identitySignWeakPassword(const char* password, const char* default_password, size_t size) {
+  return password[0] == 0 || strncmp(password, default_password, size - 1) == 0;
+}
+
 inline char* identitySignHex(char* out, const uint8_t* data, size_t length) {   // lower case
   static const char digits[] = "0123456789abcdef";
   for (size_t i = 0; i < length; i++) {
@@ -39,7 +45,7 @@ inline char* identitySignHex(char* out, const uint8_t* data, size_t length) {   
 // sign(uint8_t* signature, const uint8_t* message, int length), as mesh::LocalIdentity does.
 template <class Id>
 bool identitySignCommand(const char* command, char* reply, bool usb, const ClientInfo* client,
-                         bool default_password, Id& id) {
+                         bool weak_password, Id& id) {
   if (strncmp(command, "identity sign", 13) != 0 || (command[13] && command[13] != ' ')) return false;
   const char* hex = command + 13;
   while (*hex == ' ') hex++;
@@ -48,8 +54,8 @@ bool identitySignCommand(const char* command, char* reply, bool usb, const Clien
     strcpy(reply, "Error: identity sign is only for the USB serial console or an admin over the mesh");
     return true;
   }
-  if (client && default_password) {
-    strcpy(reply, "Error: the admin password is still the default. Change it first: password <new password>");
+  if (client && weak_password) {
+    strcpy(reply, "Error: the admin password is still the default or empty. Change it first: password <new password>");
     return true;
   }
   if (*hex == 0) {
