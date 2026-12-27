@@ -1,12 +1,21 @@
 # ESP32 boards: Wi-Fi or USB?
 
-**Use either.** Every ESP32 build here divides the board's storage exactly as standard MeshCore does. So your
-identity and settings are kept when you move:
+**Use either, on most boards.** Every ESP32 build here divides the board's storage exactly as today's standard
+MeshCore does. So your identity and settings are kept when you move, apart from the boards listed below:
 
 | | Over Wi-Fi | Over USB, without a full erase |
 |---|---|---|
 | From standard MeshCore to this firmware | Kept | Kept |
 | From this firmware back to standard MeshCore | Kept | Kept |
+
+**USB doesn't keep them on these boards. Save the key and settings first, then put them back afterwards:**
+
+- **Heltec CT62, and the Xiao C3 Bluetooth companion,** if standard MeshCore v1.17.1 or older was the last thing
+  flashed over USB. The CT62's Wi-Fi update doesn't fit either, so USB is the only way.
+- **T-Beam S3 Supreme,** if standard MeshCore v1.13.0 or older was the last thing flashed over USB. Wi-Fi keeps
+  them.
+
+Standard MeshCore changed how it divides the storage on these boards after those versions.
 
 - **Don't choose a full erase.** It deletes the identity and settings, whichever firmware you use.
 - **[Save the key and settings](./RELEASE_NOTES.md#before-you-start) first anyway,** in case something goes
