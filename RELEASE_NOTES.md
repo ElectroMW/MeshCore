@@ -156,8 +156,9 @@ To write your own rules, start with [FILTER.md](./FILTER.md#quick-start).
 - **Many boards forget the time.** nRF52 and RP2040 boards with no clock chip or GPS lose it at every
   restart, including the one after an update. ESP32 boards lose it in a power cut. NOC rules do nothing until
   the clock is set again.
-- **Coming from schema 01:** your spam mode and threshold are kept, and learning starts again. If you never set
-  them, send `filter spam default` for this scorer's own threshold (90, not 80).
+- **Coming from schema 01:** your spam mode and threshold are kept, and learning starts again. This scorer is
+  meant to run at a threshold of 90, not schema 01's 80. **Using `drop` or `shadow`? Send `filter spam threshold 90`.**
+  If you never set either, send `filter spam default` instead.
 - **If you fill the filter completely on a RAK4631**, it may not all save. `settings` then says `NOT SAVED`.
 
 ## How to go back
