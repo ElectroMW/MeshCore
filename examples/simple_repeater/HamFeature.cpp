@@ -46,6 +46,9 @@ public:
     if (_ham.idDue(millis())) _mesh->sendSelfAdvertisement(HAM_ID_SEND_DELAY_MS, false);
   }
 
+  int savedKeys(uint8_t tag, mesh::GroupChannel channels[], int max, int count) const override {
+    return count + _ham.savedKeys(tag, channels, max, count);
+  }
   void onSelfAdvert() override { _ham.noteAdvertOnAir(millis()); }
   void onTxPower(int8_t dbm) override {
     _ham.noteRadioPower(dbm, radio_driver.lastTxPowerOk());

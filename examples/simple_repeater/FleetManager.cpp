@@ -581,6 +581,11 @@ int FleetManager::appendChannelByHash(const uint8_t* hash, mesh::GroupChannel de
   return appendKeyedChannel(hash, psk, chan_hash, dest, max_matches, filled);
 }
 
+int FleetManager::savedKeys(uint8_t tag, mesh::GroupChannel dest[], int max_matches, int filled) const {
+  if (psk_len == 0) return 0;
+  return appendKeyedChannel(&tag, psk, chan_hash, dest, max_matches, filled);
+}
+
 // ---------------------------------------------------------------- persistence
 
 // Validate a record without touching the live manager: format-level checks
