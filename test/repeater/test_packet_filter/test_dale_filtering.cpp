@@ -1315,4 +1315,3 @@ TEST_F(FilterTest, AllowlistRecipeEndToEnd) {
   EXPECT_EQ(check(rebooted, makeDatagram(FLOOD, PAYLOAD_TYPE_TXT_MSG, B, 0x77)), FILTER_ACT_DROP);
   EXPECT_EQ(check(rebooted, makePacket(DIRECT, PAYLOAD_TYPE_ACK, 6, 1, 1)), FILTER_ACT_FORWARD);
 }
-

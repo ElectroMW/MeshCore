@@ -237,7 +237,8 @@ void FilterRules::loopLearned(FILESYSTEM* fs) {
 
 bool FilterRules::dropLearned(FILESYSTEM* fs) {
   bool any = false;
-  for (const char* name : { SPAM_NAMES_FILE, SPAM_LINES_FILE }) {
+  static const char* const files[] = { SPAM_NAMES_FILE, SPAM_LINES_FILE };
+  for (const char* name : files) {
     if (fs->exists(name) && fs->remove(name)) any = true;
   }
   if (any) {   // leave the space free for a good while
