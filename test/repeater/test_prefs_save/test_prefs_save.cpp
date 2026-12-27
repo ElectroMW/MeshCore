@@ -1,6 +1,6 @@
 // prefs.json survives a power cut or full storage at any point of a save. Runs
-// the real CommonCLI, on the real LittleFS for the nRF52 and on a stand-in for
-// the ESP32's SPIFFS.
+// the real CommonCLI, on the real LittleFS for the nRF52 and on the real SPIFFS
+// library for the ESP32.
 
 #include <gtest/gtest.h>
 #if defined(NRF52_PLATFORM)
@@ -210,79 +210,190 @@ TEST(PrefsSave, FullStorageKeepsTheOldSettingsAndSaysSo) {
 }
 
 // ------------------------------------------------------------------ ESP32
+// The real SPIFFS library (the commit ESP-IDF 4.4.7 uses) on a simulated flash
+// chip that can lose power at any write or erase. SPIFFS renames a file by
+// writing a new index page and then deleting the old one, so a cut between the
+// two leaves two names for the same data: the reason a save here never renames.
 #else
 
-static void fill(fs::FS& fs) {
+static const uint32_t SZ = 0x20000;
+static const uint8_t ID[96] = { 'i' };
+
+// A repeater's chip: identity, prefs.json, and `churn` rewrites of another file,
+// which age the blocks so that the next saves land in different places.
+static Chip make(int churn, int fill_files = 0) {
+  Chip chip(SZ);
+  { Spiffs s(chip, 0, SZ); s.format(); }
+  fs::FS fs(chip, SZ);
   put(fs, "/identity/_main.id", std::string(96, 'i'));
   put(fs, "/prefs.json", kBbnPrefs);
-  fs.ops = 0;
+  for (int i = 0; i < churn; i++) put(fs, "/s_contacts", std::string(700 + i % 9 * 40, 'a'));
+  for (int i = 0; i < fill_files; i++) put(fs, ("/log" + std::to_string(i)).c_str(), std::string(1000, 'l'));
+  fs.s.end();
+  chip.ops = 0;
+  return chip;
+}
+static bool identityOk(fs::FS& fs) {
+  Bytes b;
+  return fs.s.get("/identity/_main.id", b) && b == Bytes(96, 'i');
+}
+static bool restIntact(const NodePrefs& p) {
+  return !strcmp(p.password, "s3cret}{\\\"") && !strcmp(p.guest_password, "guest") && p.sf == 8 && p.tx_power_dbm == 14 &&
+         p.disable_fwd == 1 && p.flood_max == 32;
 }
 
 TEST(PrefsSave, BbnSettingsLoadAndAreKeptBySaves) {
-  fs::FS fs;
-  fill(fs);
-  { Node n(&fs); expectRest(n.prefs, "loaded"); EXPECT_STREQ(n.prefs.owner_info, "line one\nline {two}");
-    for (const char* c : COMMANDS) { EXPECT_EQ(n.run(c), "OK"); } }
+  Chip chip = make(0);
+  { fs::FS fs(chip, SZ);
+    Node n(&fs);
+    expectRest(n.prefs, "loaded");
+    EXPECT_STREQ(n.prefs.owner_info, "line one\nline {two}");
+    for (const char* c : COMMANDS) EXPECT_EQ(n.run(c), "OK"); }
+  fs::FS fs(chip, SZ);
   Node n(&fs);
   expectRest(n.prefs, "saved");
   EXPECT_EQ(changing(n.prefs), "Hill 2|x");
-  EXPECT_EQ(fs.files.size(), 2u);   // no copy left behind
+  EXPECT_FALSE(fs.exists("/prefs.tmp"));   // no copy left behind
 }
 
+// Power goes at every write and erase of a save, and the last of them is lost
+// whole, half, or arrives complete just before the cut. Then the next save.
 TEST(PrefsSave, APowerCutLeavesTheOldSettingsOrTheNew) {
-  for (const char* command : COMMANDS) {
+  long cuts = 0, lost = 0;
+  for (int tear = 0; tear < 3; tear++) for (int churn : { 0, 60, 150, 220 }) for (const char* command : COMMANDS) {
     for (long k = 0;; k++) {
-      fs::FS fs;
-      fill(fs);
+      Chip chip = make(churn);
       std::string before, after;
-      bool cut = false;
-      { Node n(&fs);
+      { fs::FS fs(chip, SZ);
+        Node n(&fs);
         before = changing(n.prefs);
-        fs.cut_at = k;
-        try { n.run(command); } catch (PowerCut&) { cut = true; }
+        chip.ops = 0; chip.cut_at = k; chip.tear = (Tear)tear;
+        n.run(command);
         after = changing(n.prefs); }
-      fs.cut_at = -1;
+      const bool cut = chip.dead;
+      chip.powerOn();
+      if (!cut) break;
+      cuts++;
+      const std::string at = std::string(command) + ", cut at op " + std::to_string(k) + ", tear " + std::to_string(tear) + ", churn " + std::to_string(churn);
+      fs::FS fs(chip, SZ);
+      ASSERT_TRUE(fs.ok) << at;
+      EXPECT_TRUE(identityOk(fs)) << at;
       Node n(&fs);
-      const std::string at = std::string(command) + ", cut at step " + std::to_string(k);
-      expectRest(n.prefs, at);
-      EXPECT_TRUE(changing(n.prefs) == before || changing(n.prefs) == after) << at;
-      if (!cut) { EXPECT_GT(k, 10); break; }
+      const std::string got = changing(n.prefs);
+      if (!restIntact(n.prefs) || (got != before && got != after)) { lost++; ADD_FAILURE() << "SETTINGS LOST: " << at << ", prefs.json " << fs.exists("/prefs.json") << ", prefs.tmp " << fs.exists("/prefs.tmp"); continue; }
+      // and the next save works and is kept
+      EXPECT_EQ(n.run("set name Again"), "OK") << at;
+      fs::FS again(chip, SZ);
+      Node m(&again);
+      EXPECT_STREQ(m.prefs.node_name, "Again") << at;
+      EXPECT_TRUE(restIntact(m.prefs)) << at;
     }
   }
+  printf("[ info ] %ld cuts, %ld lost settings\n", cuts, lost);
+  EXPECT_GE(cuts, 400);
+}
+
+// One cut in a save, and one more while the next start-up puts things right.
+TEST(PrefsSave, ASecondCutDuringRecoveryLosesNothingEither) {
+  long cases = 0, lost = 0;
+  for (const char* command : COMMANDS) for (long k = 0; k < 60; k++) for (long j = 0; j < 60; j++) {
+    Chip chip = make(0);
+    std::string before, after;
+    { fs::FS fs(chip, SZ);
+      Node n(&fs);
+      before = changing(n.prefs);
+      chip.ops = 0; chip.cut_at = k;
+      n.run(command);
+      after = changing(n.prefs); }
+    if (!chip.dead) break;
+    chip.powerOn();
+    chip.cut_at = j;
+    { fs::FS fs(chip, SZ);
+      if (fs.ok) Node n(&fs); }
+    const bool again = chip.dead;
+    chip.powerOn();
+    if (!again) break;
+    cases++;
+    fs::FS fs(chip, SZ);
+    Node n(&fs);
+    const std::string got = changing(n.prefs);
+    if (!restIntact(n.prefs) || (got != before && got != after)) {
+      lost++;
+      ADD_FAILURE() << "SETTINGS LOST: " << command << ", cut at " << k << " then " << j << ", prefs.json " << fs.exists("/prefs.json") << ", prefs.tmp " << fs.exists("/prefs.tmp");
+    }
+  }
+  printf("[ info ] %ld double cuts, %ld lost settings\n", cases, lost);
+  EXPECT_GE(cases, 50);
+}
+
+// Writes and erases that fail from some point on, reported or silently lost.
+TEST(PrefsSave, FailingWritesNeverLoseSettingsOrClaimASaveThatIsNotThere) {
+  long hits = 0, notsaved = 0;
+  for (int mode = 0; mode < 4; mode++) for (int churn : { 0, 60, 150 }) for (const char* command : COMMANDS) {
+    for (long k = 0; k < 200; k++) {
+      Chip chip = make(churn);
+      std::string before, after, reply;
+      bool hit;
+      { fs::FS fs(chip, SZ);
+        Node n(&fs);
+        before = changing(n.prefs);
+        chip.ops = 0;
+        chip.fail_from = k;
+        chip.silent = mode & 1;
+        chip.fail_what = (mode & 2) ? Chip::FAIL_ERASES : Chip::FAIL_ALL;
+        reply = n.run(command);
+        after = changing(n.prefs);
+        hit = chip.ops > k; }
+      if (!hit) break;
+      hits++;
+      chip.repair();
+      chip.powerOn();
+      const std::string at = std::string(command) + ", failing from op " + std::to_string(k) + ", mode " + std::to_string(mode) + ", churn " + std::to_string(churn);
+      fs::FS fs(chip, SZ);
+      EXPECT_TRUE(identityOk(fs)) << at;
+      Node n(&fs);
+      const std::string got = changing(n.prefs);
+      if (!restIntact(n.prefs) || (got != before && got != after)) { ADD_FAILURE() << "SETTINGS LOST: " << at; continue; }
+      if (reply == "OK") EXPECT_EQ(got, after) << "said OK, but after a restart: " << at;
+      else { notsaved++; EXPECT_EQ(reply.find("Err - NOT SAVED"), 0u) << at << ": " << reply; }
+    }
+  }
+  printf("[ info ] %ld failing-write cases, %ld said NOT SAVED\n", hits, notsaved);
+  EXPECT_GT(hits, 300);
+  EXPECT_GT(notsaved, 0);
 }
 
 TEST(PrefsSave, FullStorageKeepsTheOldSettingsAndSaysSo) {
-  const size_t used = 96 + strlen(kBbnPrefs);
-  int failed = 0, worked = 0;
-  for (size_t room = 0; room < 1100; room += 37) {
-    fs::FS fs;
-    fill(fs);
-    fs.capacity = used + room;
-    std::string reply, before, after;
-    { Node n(&fs); before = changing(n.prefs); reply = n.run(LONG_OWNER); after = changing(n.prefs); }
+  int saved = 0, failed = 0;
+  for (int files = 60; files < 100; files++) for (const char* command : COMMANDS) {
+    Chip chip = make(0, files);
+    std::string before, after, reply;
+    { fs::FS fs(chip, SZ);
+      Node n(&fs);
+      before = changing(n.prefs);
+      reply = n.run(command);
+      after = changing(n.prefs); }
+    fs::FS fs(chip, SZ);
+    const std::string at = std::string(command) + ", " + std::to_string(files) + " files";
+    EXPECT_TRUE(identityOk(fs)) << at;
     Node n(&fs);
-    expectRest(n.prefs, std::to_string(room));
-    if (reply == "OK") { worked++; EXPECT_EQ(changing(n.prefs), after) << room; }
-    else { failed++; EXPECT_EQ(reply.find("Err - NOT SAVED"), 0u) << room << reply; EXPECT_EQ(changing(n.prefs), before) << room; }
+    EXPECT_TRUE(restIntact(n.prefs)) << at;
+    if (reply == "OK") { saved++; EXPECT_EQ(changing(n.prefs), after) << at; }
+    else { failed++; EXPECT_EQ(reply.find("Err - NOT SAVED"), 0u) << at << ": " << reply; EXPECT_EQ(changing(n.prefs), before) << at; }
   }
+  EXPECT_GT(saved, 0);
   EXPECT_GT(failed, 0);
-  EXPECT_GT(worked, 0);
 }
 
-TEST(PrefsSave, ARenameThatFailsNeverCostsTheOnlyGoodCopy) {
-  fs::FS fs;
-  fill(fs);
-  { Node n(&fs);
-    fs.fail_rename = true;
-    EXPECT_EQ(n.run("set name Hill 2").find("Err - NOT SAVED"), 0u);
-    n.run("set name Hill 3");                   // must not write over the only copy
-    fs.capacity = fs.used();
-    n.run("set name Hill 4"); }
-  { Node n(&fs); }                              // a start while it still fails
-  fs.fail_rename = false;
+// Flash writes and erases of fifty saves: the wear a save causes.
+TEST(PrefsSave, ASaveWearsTheFlashLittle) {
+  Chip chip = make(0);
+  fs::FS fs(chip, SZ);
   Node n(&fs);
-  expectRest(n.prefs, "after the failed renames");
-  EXPECT_STREQ(n.prefs.node_name, "Hill 2");
+  chip.ops = 0;
+  for (int i = 0; i < 50; i++) EXPECT_EQ(n.run(i % 2 ? "set name Hill 2" : "set name Hill 3"), "OK");
+  printf("[ info ] 50 saves: %ld flash writes and erases, %.1f a save\n", chip.ops, chip.ops / 50.0);
+  EXPECT_LE(chip.ops, 50 * 38);   // no more than the rename-based save needed
 }
 
 #endif
