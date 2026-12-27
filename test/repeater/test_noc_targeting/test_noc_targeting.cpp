@@ -905,9 +905,15 @@ TEST(NocTargeting, ACurrentFeedPartIsExemptFromEveryKindOfRuleAndSoIsARepeat) {
 // ---------------------------------------------------------------- nothing else notices
 
 std::string ownersView(Node& r) {
-  std::string all;
+  // What the relay guard protected is counted from the start of the program: the figure since the last look.
+  static long before = 0;
+  const std::string guard = r.run("relay protection");
+  const size_t at = guard.find("noc protected ");
+  const long now = at == std::string::npos ? 0 : atol(guard.c_str() + at + 14);
+  std::string all = std::to_string(now - before) + "\n";
+  before = now;
   for (const char* c : {"filter", "filter stats", "filter list", "filter get 0", "filter get 1", "filter get 2", "filter spam",
-                        "filter spam last", "filter flow", "filter flow last", "filter chan list", "relay protection"}) {
+                        "filter spam last", "filter flow", "filter flow last", "filter chan list"}) {
     all += r.run(c) + "\n";
   }
   return all + std::to_string(r.filter.getSpamScored()) + " " + std::to_string(r.filter.getSpamFlagged()) + " " +
@@ -933,15 +939,16 @@ TEST(NocTargeting, TheOwnersFiltersScorerAndCountersNeverNotice) {
       g_mock_millis += 3600 * 1000;
       for (int i = 0; i < 10; i++) r.relays(Node::text("#near", "Ann", "good morning"));
     }
-    if (with) {
-      // Every new field, each looking at all of the traffic and stopping none of it.
-      ASSERT_EQ(r.feed(record(0xE0, 1, tag(t) + spare({"#far", twins[5]}) + CountOnly)), "applied");
-      ASSERT_EQ(r.feed(record(0xE3, 2, GroupKinds + field(0x0B, {0x10}) + spare({"#far", "#near"}) + CountOnly)), "applied");
-      ASSERT_EQ(r.feed(record(0xE0, 3, tag(t) + field(0x19, {4, 1, 2, 3, 4}))), "applied");
-      ASSERT_EQ(r.feed(record(0xE0, 4, field(7, str("#near")) + Slow + allow(1, 1, 1) + CountOnly)), "applied");
-      ASSERT_EQ(r.feed(record(0xE3, 5, field(8, {4, 0}) + Slow + CountOnly + field(0x1C, {3}))), "applied");
-      ASSERT_EQ(r.held(), 5);
-    }
+    ownersView(r);
+    // Every new field, each looking at all of the traffic and stopping none of it. The other time
+    // round, parts of the same size whose rules have nothing to do with this traffic.
+    const uint8_t on = with ? t : t ^ 1;
+    r.feed(record(0xE0, 1, tag(on) + spare({"#far", twins[5]}) + CountOnly));
+    r.feed(record(0xE3, 2, GroupKinds + field(0x0B, {uint8_t(with ? 0x10 : 0x99)}) + spare({"#far", "#near"}) + CountOnly));
+    r.feed(record(0xE0, 3, tag(on) + field(0x19, {4, 1, 2, 3, 4})));
+    r.feed(record(0xE0, 4, field(7, str(with ? "#near" : "#neat")) + Slow + allow(1, 1, 1) + CountOnly));
+    r.feed(record(0xE3, 5, field(8, {uint8_t(with ? 4 : 0), uint8_t(with ? 0 : 2)}) + Slow + CountOnly + field(0x1C, {3})));
+    ASSERT_EQ(r.held(), with ? 5 : 4);   // the names of rule 1 don't fit the other tag
     r.reads = 0;
     r.run("filter stats reset");
     for (int i = 0; i < 300; i++) {
