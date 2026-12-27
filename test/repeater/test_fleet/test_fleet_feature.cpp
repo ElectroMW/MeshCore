@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 #include "FakeMesh.h"
 #include "FleetFeature.h"
+#include "BuildEpoch.h"
 #include "FleetManager.h"
 #include "ForkConfig.h"
 
@@ -54,6 +55,14 @@ struct FleetFeatureTest : public ::testing::Test {
     fleet.onGroupData(&packet, PAYLOAD_TYPE_GRP_TXT, chan, data, 5 + body.size());
   }
   void passes(int n) { for (int i = 0; i < n; i++) fleet.loop(&fs); }
+  // The manager is shared between tests: let what an earlier one left finish.
+  void settle() {
+    run("fleet off");   // cancels anything queued
+    for (int i = 0; i < 12; i++) {
+      g_mock_millis += 30000;
+      passes(1);
+    }
+  }
 };
 
 TEST_F(FleetFeatureTest, OffUntilTheOwnerTurnsItOn) {
@@ -75,6 +84,31 @@ TEST_F(FleetFeatureTest, RunsAJobOnceItsDateIsSaved) {
   EXPECT_TRUE(fs.exists("/fleet_seen"));
   EXPECT_EQ(mesh.ran, (std::vector<std::string>{"set a", "get b"}));
   EXPECT_EQ(mesh.sent, (std::vector<std::string>{"hill: j1\nran 2 ok"}));
+}
+
+// The clock can't be used to judge a job's date until it's later than this
+// firmware's build.
+TEST_F(FleetFeatureTest, AClockBeforeTheBuildJudgesNothing) {
+  turnOn();
+  const uint32_t built = meshclock::buildEpoch();
+  const uint32_t year = 86400UL * 365;
+  mesh.rtc.now = built - 1000;
+  deliver("!id c1\nset a", built + year);
+  EXPECT_EQ(fleetManager().getJobFloor(), built + year);   // the floor, as before
+  EXPECT_EQ(fleetManager().getJobAhead(), 0u);
+  mesh.rtc.now = built + 1000;                              // set
+  deliver("!id c2\nset a", built + 1000 + year);
+  EXPECT_EQ(fleetManager().getJobAhead(), built + 1000 + year);
+}
+
+TEST_F(FleetFeatureTest, TheFloorIsWrittenBeforeARebootJobRestartsTheNode) {
+  settle();
+  turnOn();
+  deliver("!id rb\nreboot", mesh.rtc.now);
+  EXPECT_FALSE(fs.exists("/fleet_seen"));   // still waiting for its few seconds
+  fleet.beforeReboot(&fs);
+  EXPECT_TRUE(fs.exists("/fleet_seen"));
+  settle();
 }
 
 TEST_F(FleetFeatureTest, AFullQueueDoesNotWait) {
