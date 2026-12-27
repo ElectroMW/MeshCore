@@ -9,7 +9,10 @@
 #include "CliUtil.h"
 #include "SysStats.h"
 
-#if !defined(NRF52_PLATFORM)
+#if defined(NRF52_PLATFORM)
+  #include <malloc.h>
+extern "C" unsigned char __HeapBase[], __HeapLimit[];   // the linker script's
+#else
 extern unsigned long POWERSAVING_FIRSTSLEEP_SECS;   // main.cpp: no sleep before this
 #endif
 
@@ -31,7 +34,9 @@ class SysFeature : public RepeaterFeature {
   void reply(char* out) const {
     CliBuf b(out, CLI_REPLY_MAX);
 #if defined(NRF52_PLATFORM)
-    b.add("heap %d free of %d; stack %u free; ", dbgHeapTotal() - dbgHeapUsed(), dbgHeapTotal(),
+    // Not dbgHeapTotal(): its file has a HardFault_Handler too, and ResetGuard has its own.
+    const int total = (int)(__HeapLimit - __HeapBase);
+    b.add("heap %d free of %d; stack %u free; ", total - (int)mallinfo().uordblks, total,
           (unsigned)(uxTaskGetStackHighWaterMark(NULL) * sizeof(StackType_t)));
 #elif defined(ESP32) || defined(SYS_TEST_ESP32)
     b.add("heap %u free (min %u) of %u; stack %u free; ", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(),

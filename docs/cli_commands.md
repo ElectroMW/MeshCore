@@ -183,6 +183,15 @@ Flags stay set until the node reboots or `clear stats` is run.
 
 ---
 
+### Resets - How often the node restarted itself (repeater)
+**Usage:**
+- `resets`
+- `resets clear`
+
+**Note:** Only in test builds with the watchdog. It restarts a node whose main loop has stopped (nRF52 after 60 seconds, ESP32 after 120), and one whose program has crashed. The reply says why the node last started, and counts restarts by the watchdog, by a crash (`fault`) and by a processor lock-up. Each count stops at 99.
+
+---
+
 ### Radio Stats - Noise floor, Last RSSI/SNR, Airtime, Receive errors
 **Usage:** `stats-radio`
 
