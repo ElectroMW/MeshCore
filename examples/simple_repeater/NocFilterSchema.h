@@ -18,6 +18,7 @@ struct NocRuleMatch {
   uint8_t shadowFresh = 0;             // 15
   uint8_t renewUnits = 0;              // 18
   uint8_t maxUnits = 0;
+  uint8_t countOnly = 0;               // 1D
   uint8_t order = 0x80;                // 0D. From here on a change doesn't start the rule afresh
   uint8_t leaseUnits = 4;              // 14
 
@@ -28,7 +29,7 @@ struct NocRuleMatch {
     return memcmp(this, &other, offsetof(NocRuleMatch, order)) == 0;
   }
 };
-static_assert(offsetof(NocRuleMatch, order) == 64 + 2 + 7, "NocRuleMatch::sameAs() compares padding");
+static_assert(offsetof(NocRuleMatch, order) == 64 + 2 + 8, "NocRuleMatch::sameAs() compares padding");
 
 class NocFilterSchema final : public NocFeedRules, public FilterRuleOverlay {
 public:
@@ -49,6 +50,7 @@ public:
                       uint64_t now) const override;
   bool shadowMatch(int index) override;
   void recordDrop(int index, uint64_t now) override;
+  bool skips(int index, PacketHashCache& hash, uint64_t now) override;
   bool supports(uint8_t schema, uint8_t version) const override;
   bool apply(const mesh::noc::Part& part) override;
   void publisherRemoved(const uint8_t* publisher) override;

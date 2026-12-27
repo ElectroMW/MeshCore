@@ -17,6 +17,7 @@ constexpr uint8_t ShadowFresh = 0x15;
 constexpr uint8_t LiteralText = 0x16;
 constexpr uint8_t ExactNames = 0x17;
 constexpr uint8_t RenewOnDrop = 0x18;
+constexpr uint8_t CountOnly = 0x1D;
 constexpr uint8_t LastField = RenewOnDrop;
 constexpr uint32_t LeaseUnitMillis = 15 * 60 * 1000;
 constexpr size_t MaxUpdates =
@@ -277,6 +278,10 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
         match.renewUnits = fields[0];
         match.maxUnits = fields[1];
         break;
+      case CountOnly:
+        if (length != 0) return Decode::Skip;
+        match.countOnly = true;
+        break;
       default:
         return Decode::Skip;
     }
@@ -286,6 +291,8 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
 
   const uint32_t tags = seen[0];
   const auto has = [tags](unsigned tag) { return (tags & (uint32_t(1) << tag)) != 0; };
+  const bool stops = rule.action == FILTER_ACT_DROP;
+  if (has(CountOnly) && (!stops || has(ShadowFresh) || has(RenewOnDrop))) return Decode::Skip;
   if ((has(EntryRelay) && has(0x0E)) || (has(2) && has(0x12)) ||
       (has(6) && has(0x13)) || (rule.action == FILTER_ACT_FORWARD && (has(4) || has(10)))) {
     return Decode::Skip;
@@ -317,7 +324,7 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
     if ((unsigned)alias + (unsigned)named + (unsigned)hash != 1) return Decode::Skip;
     if (!hash && !rule.sender[0] && !rule.text[0] && !rule.throttle && !rule.hops.flags &&
         !rule.path.count && !rule.len.flags && !rule.regions[0] && !has(0x11) &&
-        !has(0x12) && !match.shadowFresh) return Decode::Skip;
+        !has(0x12) && !match.shadowFresh && !match.countOnly) return Decode::Skip;
   }
   return Decode::Apply;
 }
@@ -576,6 +583,14 @@ void NocFilterSchema::recordDrop(int index, uint64_t now) {
   if (extended > slot.expires) slot.expires = extended;
 }
 
+// The rest of a rule fits the packet. Is there a reason to leave the packet alone after all?
+bool NocFilterSchema::skips(int index, PacketHashCache& hash, uint64_t now) {
+  Slot& slot = _slots[_ordered[index]];
+  if (!slot.match.countOnly) return false;
+  slot.rule.hits++;   // what it would have stopped
+  return true;
+}
+
 void NocFilterSchema::formatRuleStatus(const char* arg, char* reply) {
   const uint64_t now = _filter.uptimeMillis(millis());
   const int count = ruleCount(now);
@@ -588,7 +603,7 @@ void NocFilterSchema::formatRuleStatus(const char* arg, char* reply) {
     const Slot& slot = _slots[_ordered[page - 1]];
     char key[2 * mesh::noc::PublicKeySize + 1];
     mesh::Utils::toHex(key, slot.publisher, sizeof(slot.publisher));
-    const char* counter = slot.match.shadowFresh ? "shadow" :
+    const char* counter = slot.match.shadowFresh || slot.match.countOnly ? "shadow" :
                           slot.rule.action == FILTER_ACT_DROP ? "drops" : "forwards";
     snprintf(reply, CLI_REPLY_MAX, "%ld/%d schema=%02X id=%02X %s=%lu left=%lus key=%s%s",
              page, count, slot.schema, slot.id, counter, (unsigned long)slot.rule.hits,
