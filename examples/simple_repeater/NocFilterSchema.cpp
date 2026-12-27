@@ -23,6 +23,7 @@ constexpr uint8_t LiteralText = 0x16;
 constexpr uint8_t ExactNames = 0x17;
 constexpr uint8_t RenewOnDrop = 0x18;
 constexpr uint8_t Allowance = 0x1B;
+constexpr uint8_t Route = 0x1C;
 constexpr uint8_t CountOnly = 0x1D;
 constexpr uint8_t LastField = RenewOnDrop;
 constexpr uint32_t LeaseUnitMillis = 15 * 60 * 1000;
@@ -109,7 +110,7 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
     fields += 2;
     size -= 2;
     if (packetRule && (tag < 4 || tag == 7 || tag == 0x12 || (tag >= ShadowFresh && tag <= ExactNames))) return Decode::Skip;
-    if (!packetRule && ((tag >= 8 && tag <= 10) || tag == 0x13)) return Decode::Skip;
+    if (!packetRule && ((tag >= 8 && tag <= 10) || tag == 0x13 || tag == Route)) return Decode::Skip;
 
     switch (tag) {
       case 1:
@@ -290,6 +291,10 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
         match.perRepeater = fields[1];
         match.allowance = fields[2];
         break;
+      case Route:
+        if (length != 1 || !fields[0] || fields[0] > 3) return Decode::Skip;
+        match.route = fields[0];
+        break;
       case CountOnly:
         if (length != 0) return Decode::Skip;
         match.countOnly = true;
@@ -320,7 +325,9 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
       (match.renewUnits && (rule.action != FILTER_ACT_DROP || match.leaseUnits > match.maxUnits))) {
     return Decode::Skip;
   }
-  if (rule.throttle && !has(10) && (has(Allowance) || match.countOnly)) {
+  const bool routed = match.route & FILTER_ROUTE_DIRECT;
+  if (match.route) rule.route_mask = match.route;
+  if (rule.throttle && !has(10) && (has(Allowance) || match.countOnly || routed)) {
     // The filter's own throttle can't do this. Without 1B it's the same as an allowance of one.
     if (!match.allowance) match.allowance = 1;
     match.slowSeconds = rule.throttle;
@@ -341,6 +348,11 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
       match.originThrottleSeconds = rule.throttle;
       rule.throttle = 0;
     }
+    // Routed text and traces only, slowed or counted but never blocked. A routed packet's path
+    // is the road ahead, so nothing here may look at who relayed it.
+    if (routed && ((types & ~(FILTER_TYPE_TXT_MSG | FILTER_TYPE_TRACE)) || !(has(4) || has(CountOnly)) ||
+                   any(these(5, 6, 9, 10, EntryRelay, 0x0E, 0x10, 0x11, RenewOnDrop)) || !stops ||
+                   match.perRepeater || (has(0x13) && types != FILTER_TYPE_TXT_MSG))) return Decode::Skip;
     if (hash && (types & ~(FILTER_TYPE_GRP_TXT | FILTER_TYPE_GRP_DATA))) return Decode::Skip;
   } else {
     const bool alias = rule.chan_mask != 0, named = match.hasName;
@@ -629,21 +641,50 @@ uint64_t& NocFilterSchema::allowanceFor(size_t slot, const mesh::Packet& packet,
   return unused->full;
 }
 
+bool NocFilterSchema::passedBefore(size_t slot, PacketHashCache& hash, uint64_t now) const {
+  for (const Passed& entry : _passed) {
+    if ((entry.slots >> slot & 1) && uint32_t(now / 1000) - entry.at < PassedSeconds &&
+        memcmp(entry.hash, hash.get(), MAX_HASH_SIZE) == 0) return true;
+  }
+  return false;
+}
+
+void NocFilterSchema::notePassed(size_t slot, PacketHashCache& hash, uint64_t now) {
+  const uint32_t at = now / 1000;
+  Passed* entry = nullptr;
+  for (Passed& other : _passed) {   // another rule has just let this packet through
+    if (other.slots && other.at == at && memcmp(other.hash, hash.get(), MAX_HASH_SIZE) == 0) entry = &other;
+  }
+  if (!entry) {
+    entry = &_passed[_nextPassed];
+    _nextPassed = (_nextPassed + 1) % (sizeof(_passed) / sizeof(_passed[0]));
+    memcpy(entry->hash, hash.get(), MAX_HASH_SIZE);
+    entry->at = at;
+    entry->slots = 0;
+  }
+  entry->slots |= 1u << slot;
+}
+
 // The rest of a rule fits the packet. Is there a reason to leave the packet alone after all?
 bool NocFilterSchema::skips(int index, PacketHashCache& hash, uint64_t now) {
-  Slot& slot = _slots[_ordered[index]];
+  const size_t number = _ordered[index];
+  Slot& slot = _slots[number];
   const NocRuleMatch& match = slot.match;
+  const bool routed = match.route & FILTER_ROUTE_DIRECT;
+  if (routed && passedBefore(number, hash, now)) return true;
   if (match.allowance) {
     const uint64_t step = uint64_t(match.slowSeconds) * 1000;
-    uint64_t& full = allowanceFor(_ordered[index], hash.packet(), now);
+    uint64_t& full = allowanceFor(number, hash.packet(), now);
     if (full < now) full = now;
     if (full - now <= step * (match.allowance - 1)) {
       full += step;
+      if (routed) notePassed(number, hash, now);
       return true;
     }
   }
   if (!match.countOnly) return false;
   slot.rule.hits++;   // what it would have stopped
+  if (routed) notePassed(number, hash, now);
   return true;
 }
 
@@ -681,6 +722,7 @@ void NocFilterSchema::clearCounts(size_t slot) {
     if (entry.until && entry.slot == slot) entry.until = 0;
   }
   for (RepeaterAllowance& entry : _repeaters) if (entry.slot == slot) entry.full = 0;
+  for (Passed& entry : _passed) entry.slots &= ~(1u << slot);
   _slots[slot].allowanceFull = 0;
 }
 

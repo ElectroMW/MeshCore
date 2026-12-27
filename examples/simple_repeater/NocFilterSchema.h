@@ -22,6 +22,7 @@ struct NocRuleMatch {
   uint8_t shadowFresh = 0;             // 15
   uint8_t renewUnits = 0;              // 18
   uint8_t maxUnits = 0;
+  uint8_t route = 0;                   // 1C: 1 flooded, 2 routed, 3 both. The same bits as FILTER_ROUTE_*
   uint8_t countOnly = 0;               // 1D
   uint8_t order = 0x80;                // 0D. From here on a change doesn't start the rule afresh
   uint8_t leaseUnits = 4;              // 14
@@ -33,7 +34,7 @@ struct NocRuleMatch {
     return memcmp(this, &other, offsetof(NocRuleMatch, order)) == 0;
   }
 };
-static_assert(offsetof(NocRuleMatch, order) == 64 + 2 * 2 + 11, "NocRuleMatch::sameAs() compares padding");
+static_assert(offsetof(NocRuleMatch, order) == 64 + 2 * 2 + 12, "NocRuleMatch::sameAs() compares padding");
 
 class NocFilterSchema final : public NocFeedRules, public FilterRuleOverlay {
 public:
@@ -96,6 +97,17 @@ private:
     uint8_t slot;
   };
 
+  // A routed packet that rules have let through. The filter sees routed packets before the
+  // mesh knows them for repeats, so an identical one sent again must not count twice. One
+  // that was stopped isn't kept: the mesh hasn't noted it as seen either, and it may get
+  // through the next time.
+  struct Passed {
+    uint8_t hash[MAX_HASH_SIZE] = {};
+    uint32_t at = 0;          // uptime in seconds
+    uint16_t slots = 0;       // the rules that let it through
+  };
+  static constexpr uint32_t PassedSeconds = 60;
+
   FilterRules& _filter;
   uint64_t _nextExpiry = UINT64_MAX;
   Slot _slots[MaxRules];
@@ -104,11 +116,15 @@ private:
   uint16_t _publisherBits[MaxRules];
   AdvertBudget _advertBudgets[16];
   RepeaterAllowance _repeaters[16];
+  Passed _passed[16];
+  uint8_t _nextPassed = 0;
   uint32_t _skipRevision = 0;
   uint8_t _skipPublisher[mesh::noc::PublicKeySize] = {};
   uint8_t _skipped = 0;
 
   void clearCounts(size_t slot);
+  bool passedBefore(size_t slot, PacketHashCache& hash, uint64_t now) const;
+  void notePassed(size_t slot, PacketHashCache& hash, uint64_t now);
   uint64_t& allowanceFor(size_t slot, const mesh::Packet& packet, uint64_t now);
   void endRule(size_t index);
   bool derivedChannel(const Slot& slot, mesh::GroupChannel& channel) const;
