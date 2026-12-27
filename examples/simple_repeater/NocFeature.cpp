@@ -47,6 +47,8 @@ public:
     }
     return true;
   }
+  void beforeReceive(mesh::Packet*) override { if (_rules) _rules->receiving(true); }
+  void afterReceive(mesh::Packet*) override { if (_rules) _rules->receiving(false); }
 };
 #else
 class NocFeature : public RepeaterFeature {};

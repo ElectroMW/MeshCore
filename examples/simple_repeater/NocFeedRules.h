@@ -11,5 +11,7 @@ public:
   virtual uint8_t highestRuleField() const = 0;
   // Rules left out of the latest applied update.
   virtual unsigned skippedRules() const = 0;
+  // The repeater starts (true) or has finished (false) handling a received packet.
+  virtual void receiving(bool on) = 0;
   virtual void formatRuleStatus(const char* arg, char* reply) = 0;
 };

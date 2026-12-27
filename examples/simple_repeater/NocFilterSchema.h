@@ -59,6 +59,8 @@ public:
   bool supports(uint8_t schema, uint8_t version) const override;
   bool apply(const mesh::noc::Part& part) override;
   void publisherRemoved(const uint8_t* publisher) override;
+  void partIsCurrent() override { _partIsCurrent = _receiving; }
+  void receiving(bool on) override { _receiving = on; _partIsCurrent = false; }
   int ruleCount(uint64_t now) override;
   FilterRule* ruleAt(int index) override;
   uint16_t publisherBit(int index) const override;
@@ -118,6 +120,8 @@ private:
   RepeaterAllowance _repeaters[16];
   Passed _passed[16];
   uint8_t _nextPassed = 0;
+  bool _receiving = false;
+  bool _partIsCurrent = false;   // the packet being received is a current part of a trusted feed
   uint32_t _skipRevision = 0;
   uint8_t _skipPublisher[mesh::noc::PublicKeySize] = {};
   uint8_t _skipped = 0;

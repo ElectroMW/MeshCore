@@ -670,11 +670,13 @@ bool NocFilterSchema::skips(int index, PacketHashCache& hash, uint64_t now) {
   const size_t number = _ordered[index];
   Slot& slot = _slots[number];
   const NocRuleMatch& match = slot.match;
+  if (_partIsCurrent) return true;   // the feed itself always gets through
+  const mesh::Packet& packet = hash.packet();
   const bool routed = match.route & FILTER_ROUTE_DIRECT;
   if (routed && passedBefore(number, hash, now)) return true;
   if (match.allowance) {
     const uint64_t step = uint64_t(match.slowSeconds) * 1000;
-    uint64_t& full = allowanceFor(number, hash.packet(), now);
+    uint64_t& full = allowanceFor(number, packet, now);
     if (full < now) full = now;
     if (full - now <= step * (match.allowance - 1)) {
       full += step;
