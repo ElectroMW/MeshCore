@@ -45,6 +45,17 @@ static bool validKey(const char* key) {
   return cliValidToken(key, FLEET_CLI_KEY_LEN);
 }
 
+// Commands that change how the lines after them are read. `region load` makes
+// the next lines region data until a blank line; a script that ends without
+// one leaves the repeater swallowing the owner's own commands.
+static bool changesHowLaterLinesAreRead(const char* line) {
+  if (strncmp(line, "region", 6) != 0) return false;
+  line += 6;
+  if (*line != ' ' && *line != '\t' && *line != 0) return false;   // "regions..." is not it either way
+  while (*line == ' ' || *line == '\t') line++;
+  return strncmp(line, "load", 4) == 0 && (line[4] == 0 || line[4] == ' ' || line[4] == '\t');
+}
+
 bool cliScriptLineDenied(const char* line) {
   while (*line == ' ') line++;
   if (strlen(line) > 4 && line[2] == '|') line += 3;   // companion "xx|" prefix
@@ -56,7 +67,7 @@ bool cliScriptLineDenied(const char* line) {
   for (size_t i = 0; i < sizeof(kDenied) / sizeof(kDenied[0]); i++) {
     if (strncmp(line, kDenied[i], strlen(kDenied[i])) == 0) return true;
   }
-  return false;
+  return changesHowLaterLinesAreRead(line);
 }
 
 // ---------------------------------------------------------------- directives

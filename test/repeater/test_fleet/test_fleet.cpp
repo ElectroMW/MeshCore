@@ -2850,6 +2850,16 @@ TEST(FleetDenyTest, DeniedCommands) {
   EXPECT_TRUE(cliScriptLineDenied("setperm 0011 0"));
   EXPECT_TRUE(cliScriptLineDenied("poweroff"));
   EXPECT_TRUE(cliScriptLineDenied("shutdown"));
+  // `region load` turns the following lines into region data.
+  EXPECT_TRUE(cliScriptLineDenied("region load"));
+  EXPECT_TRUE(cliScriptLineDenied("  region load"));
+  EXPECT_TRUE(cliScriptLineDenied("01|region load"));
+  EXPECT_TRUE(cliScriptLineDenied("region   load"));
+  EXPECT_TRUE(cliScriptLineDenied("region\tload"));
+  EXPECT_FALSE(cliScriptLineDenied("region"));
+  EXPECT_FALSE(cliScriptLineDenied("region save"));
+  EXPECT_FALSE(cliScriptLineDenied("region get load"));
+  EXPECT_FALSE(cliScriptLineDenied("region put loader"));
   EXPECT_FALSE(cliScriptLineDenied("reboot"));
   EXPECT_FALSE(cliScriptLineDenied("get name"));
   EXPECT_FALSE(cliScriptLineDenied("set name erase"));
