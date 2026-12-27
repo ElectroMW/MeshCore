@@ -19,6 +19,9 @@ struct Probe : public RepeaterFeature {
   bool handleCommand(uint32_t, char*, char*, const ClientInfo*, Stream*) override { note("cmd"); return !answer; }
   int addChannels(const uint8_t*, mesh::GroupChannel[], int max, int count) override { note("chan"); return count + 1; }
   bool onGroupData(mesh::Packet*, uint8_t, const mesh::GroupChannel&, uint8_t*, size_t) override { note("group"); return answer; }
+  void onHeardRaw(float, float, const uint8_t*, int) override { note("raw"); }
+  void onHeard(mesh::Packet*, float) override { note("heard"); }
+  void onSent(mesh::Packet*) override { note("sent"); }
   void beforeReceive(mesh::Packet*) override { note("before"); }
   void afterReceive(mesh::Packet*) override { note("after"); }
   bool allowForward(const mesh::Packet*) override { note("allow"); return answer; }
@@ -98,6 +101,20 @@ TEST_F(RepeaterFeaturesTest, ChannelsStopWhenFull) {
   take();
   EXPECT_EQ(f.addChannels(&hash, channels, 1), 1);
   EXPECT_EQ(take(), "achan ");
+}
+
+TEST_F(RepeaterFeaturesTest, EveryFeatureSeesPacketsHeardAndSent) {
+  Probe a('a'), b('b');
+  a.answer = false;   // these hooks can't stop the rest
+  installed[0] = &a; installed[1] = &b;
+  RepeaterFeatures f;
+  f.begin(mesh, &fs);
+  take();
+  const uint8_t raw[1] = { 0 };
+  f.onHeardRaw(1.0f, -90.0f, raw, 1);
+  f.onHeard(&packet, 0.5f);
+  f.onSent(&packet);
+  EXPECT_EQ(take(), "araw braw aheard bheard asent bsent ");
 }
 
 TEST_F(RepeaterFeaturesTest, ExampleFeatureSavesItsSetting) {

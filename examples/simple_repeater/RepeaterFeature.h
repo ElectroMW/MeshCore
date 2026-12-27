@@ -51,6 +51,15 @@ public:
   // An advert whose signature has been checked.
   virtual void onAdvert(mesh::Packet* packet, const mesh::Identity& id, uint32_t timestamp) { }
 
+  // Every packet the radio received, before the duplicate check and any receive
+  // delay. onHeardRaw() gets the bytes first, then onHeard() the same packet
+  // once it has been read. `score` is 0 to 1.
+  virtual void onHeardRaw(float snr, float rssi, const uint8_t* raw, int len) { }
+  virtual void onHeard(mesh::Packet* packet, float score) { }
+
+  // Every packet this node finished sending.
+  virtual void onSent(mesh::Packet* packet) { }
+
   // Around the handling of one received packet.
   virtual void beforeReceive(mesh::Packet* packet) { }
   virtual void afterReceive(mesh::Packet* packet) { }
