@@ -544,6 +544,21 @@ void MyMesh::onSignedMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uin
 
 void MyMesh::onChannelMessageRecv(const mesh::GroupChannel &channel, mesh::Packet *pkt, uint32_t timestamp,
                                   const char *text) {
+#ifdef WITH_CHANNEL_SPAM
+  // Hidden messages never reach the app. Marked ones carry SPAM_TAG.
+  char tagged[MAX_FRAME_SIZE + 1];
+  if (spam_filter.spam.getMode() != CSPAM_OFF) {
+    const uint8_t idx = findChannelIdx(channel);
+    ChannelDetails details;
+    if (ChannelSpam::scores(channel.secret, getChannel(idx, details) ? details.name : "")) {
+      const uint8_t hops = pkt->getPathHashCount();
+      const uint8_t first_hop = (pkt->isRouteFlood() && hops > 0) ? pkt->path[0] : 0;
+      const uint8_t v = spam_filter.spam.check(millis(), first_hop, pkt->payload[0], hops, pkt->payload_len, idx, text);
+      if (v == CSPAM_HELD) return;
+      if (v == CSPAM_TAG && ChannelSpam::tagBody(text, tagged, sizeof(tagged))) text = tagged;
+    }
+  }
+#endif
   int i = 0;
   if (app_target_ver >= 3) {
     out_frame[i++] = RESP_CODE_CHANNEL_MSG_RECV_V3;
@@ -990,6 +1005,9 @@ void MyMesh::begin() {
   bootstrapRTCfromContacts();
   addChannel("Public", PUBLIC_GROUP_PSK); // pre-configure public channel
   _store->loadChannels(this);
+#ifdef WITH_CHANNEL_SPAM
+  spam_filter.begin(_store->getPrimaryFS(), _store->getSecondaryFS(), millis());
+#endif
 
   radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
   radio_driver.setTxPower(_prefs.tx_power_dbm);
@@ -2093,6 +2111,15 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
     return true;
   }
 
+#ifdef WITH_CHANNEL_SPAM
+  if (strncmp(command, "spam", 4) == 0 && (command[4] == ' ' || command[4] == 0)) {
+    const char* sub = command + 4;
+    while (*sub == ' ') sub++;
+    spam_filter.command(sub, reply, millis());
+    return true;
+  }
+#endif
+
   if (strcmp(command, "reboot") == 0) {
     board.reboot(); // doesn't return
     return true;
@@ -2610,6 +2637,10 @@ void MyMesh::loop() {
     saveContacts();
     dirty_contacts_expiry = 0;
   }
+
+#ifdef WITH_CHANNEL_SPAM
+  spam_filter.service(millis());
+#endif
 }
 
 // To check if there is pending work
