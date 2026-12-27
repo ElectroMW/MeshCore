@@ -69,6 +69,7 @@
 #include <helpers/BaseChatMesh.h>
 #include <helpers/TransportKeyStore.h>
 #include <helpers/MeshEventListener.h>
+#include "ChannelSpamService.h"
 
 /* -------------------------------------------------------------------------------------- */
 
@@ -237,6 +238,9 @@ private:
   uint8_t *sign_data;
   uint32_t sign_data_len;
   unsigned long dirty_contacts_expiry;
+#ifdef WITH_CHANNEL_SPAM
+  ChannelSpamService spam_filter;
+#endif
 
   TransportKey send_scope;
 
