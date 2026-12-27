@@ -26,6 +26,12 @@ threshold, `qos`, `req`, clock sync, battery, fleet, ham, bot and MQTT. The firs
 and Wi-Fi (ESP32) replace them, and both need someone nearby. Follow [How to install](#how-to-install): the steps from
 standard MeshCore are the same ones.
 
+**On an ESP32 board, don't use USB.** On the boards listed in
+[PARTITIONS.md](./PARTITIONS.md#coming-from-bbn-brew-03x), 0.3.x put over USB used a different storage layout. Installing this
+version over USB moves it back, and **the board loses its identity and settings**. That includes companion radios and room
+servers on those boards. Wi-Fi keeps everything. If you have to use USB, save the key and settings first: a companion
+radio, which has no Wi-Fi update, from its app, and anything else [like this](#before-you-start).
+
 **What has gone**
 
 - The second radio (`radio2`).
@@ -34,9 +40,10 @@ standard MeshCore are the same ones.
 
 **What may work differently**
 
-- **Transmit power has a limit on some boards.** Station G2: 19 dBm. Meshnology W12: 13 dBm. E22P boards: 20 dBm. A higher
-  saved power becomes the limit. These are the settings of the radio chip; the board's amplifier adds to them.
-- **An SX1276 radio saved at 18 or 19 dBm sends at 17.** The chip can't do 18 or 19. Set 20 if you want more and your licence allows it.
+- **Transmit power has a limit on some boards.** Station G2: 19 dBm. E22P boards: 20 dBm. More can damage the board's
+  amplifier. Meshnology W12: 13 dBm, standard MeshCore's limit for it, which gives about 28 dBm. A higher saved power
+  becomes the limit. These are the settings of the radio chip; the amplifier adds to them. They aren't legal limits. Those vary by country, so check your local rules.
+- **An SX1276 radio saved at 18 or 19 dBm sends at 17.** The chip can't do 18 or 19. Set 20 if you want more, and check your local rules.
 - **Listening in bursts:** a power-saving level you saved as a plain number (`radio.rxps`) now listens longer each time, so that it
   hears every standard sender. It uses more power than before.
 - **Amplifier power saving is off** unless you turn it on.
@@ -104,8 +111,7 @@ for it to start, and longer after a full erase.
 
 ### From standard MeshCore over Wi-Fi (ESP32)
 
-This keeps your repeater's identity and settings. On some boards, USB is less simple:
-[PARTITIONS.md](./PARTITIONS.md) lists them.
+This keeps your repeater's identity and settings.
 
 1. Download the `--esp32-wifi-update.bin` file to a phone or laptop. You need to be close enough to the
    repeater to join its Wi-Fi.
@@ -144,8 +150,9 @@ a USB drive: copy the `--nrf52.uf2` file to it. If no drive appears, press **RES
 
 ### Over USB
 
-**ESP32 repeater already in service?** Look for it in [PARTITIONS.md](./PARTITIONS.md) first. If it's
-listed there, update it over Wi-Fi if you can. If you use USB, don't erase it, and leave it on for three minutes afterwards.
+**Board already in service?** Never choose a full erase: it wipes the identity and settings. Without one, a move from
+standard MeshCore keeps them. **Coming from BBN Brew 0.3.x on an ESP32 board?** Read
+[PARTITIONS.md](./PARTITIONS.md#coming-from-bbn-brew-03x) first.
 
 1. Open the [flasher](https://meshcore-flasher.thebuzzard.uk) in Chrome or Edge. For **Firmware type**, choose
    the BBN Brew entry. Then choose this release and your board, connect the board, and follow the page.
@@ -204,6 +211,7 @@ saved by this one. The settings of everything BBN Brew adds stop working.
 
 - **ESP32 over Wi-Fi:** this keeps the identity and settings, on every board. Use the same steps as above, with
   the standard file that does **not** have `merged` in its name.
-- **ESP32 over USB:** this can wipe the identity and settings. See
-  [PARTITIONS.md](./PARTITIONS.md#going-back-to-standard-meshcore).
+- **ESP32 over USB:** this keeps them too, with the standard file that has `merged` in its name and **no full erase**.
+  The exception is a board that got BBN Brew 0.3.x over USB and has been updated over Wi-Fi since: USB wipes that one. See
+  [PARTITIONS.md](./PARTITIONS.md#coming-from-bbn-brew-03x).
 - **nRF52, over Bluetooth or USB:** this keeps the identity and settings.
