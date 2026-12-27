@@ -347,7 +347,7 @@ either level.
 It steps down one level after 5 minutes below 25%.
 
 **`req`** scores requests flooded by one sender again and again, and gives each sender an hourly budget:
-30 by default, half at level 1 and a quarter at level 2 of `qos`.
+30 by default, half at level 1 and a quarter at level 2 of `qos active`, but always at least 1.
 
 | Command | Effect |
 |---|---|
