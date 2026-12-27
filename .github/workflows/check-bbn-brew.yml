@@ -1,0 +1,21 @@
+name: Check BBN Brew rules
+
+# What BBN Brew must always be: schema-02's packet filter, file for file, plus the
+# dead-pair and rssi= add-ons, and no watchdog. Plain bash and git, no build.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  rules:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the filter is compared with schema-02's own commit
+      - name: The packet filter is schema-02's
+        run: .github/scripts/check_same_filter.sh
+      - name: Nothing starts a watchdog
+        if: always()
+        run: .github/scripts/check_no_watchdog.sh
