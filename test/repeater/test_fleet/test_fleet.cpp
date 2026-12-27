@@ -2747,6 +2747,51 @@ TEST_F(FleetReplayTest, FloorIsWrittenBeforeARestart) {
   EXPECT_EQ(fs.write_open_attempts, writes);
 }
 
+// The floor file was emptied before the new one was written, so a failed write
+// or a power cut part-way left no floor, and every recorded job could run again.
+TEST_F(FleetReplayTest, ACutOrFailedFloorWriteKeepsTheOldFloor) {
+  flushSave();
+  deliverTs("!id k1\nset a", env.clock_now - 100);
+  flushSave();
+  ASSERT_TRUE(fs.exists("/fleet_seen"));
+  const std::vector<uint8_t> before = fs.files["/fleet_seen"];
+
+  deliverTs("!id k2\nset a", env.clock_now - 50);   // moves the floor on
+  fs.fail_write = true;                               // nothing can be written
+  flushSave();
+  fs.fail_write = false;
+  EXPECT_EQ(fs.files["/fleet_seen"], before);
+
+  deliverTs("!id k3\nset a", env.clock_now - 40);
+  fs.truncate_to = 0;                                 // power lost: an empty file
+  flushSave();
+  fs.truncate_to = SIZE_MAX;
+  EXPECT_EQ(fs.files["/fleet_seen"], before);
+  EXPECT_FALSE(fs.exists("/fleet_seen.tmp"));
+
+  FleetManager next;
+  rebootInto(next);
+  EXPECT_EQ(next.getJobFloor(), env.clock_now - 100);   // not lost
+  deliverTo(next, "!id k1\nset a", env.clock_now - 100);
+  EXPECT_EQ(next.getScripts().getPendingCount(), 0);
+
+  for (int i = 0; i < 5; i++) flushSave();   // and it is tried again, and then written
+  FleetManager later;
+  rebootInto(later);
+  EXPECT_EQ(later.getJobFloor(), env.clock_now - 40);
+}
+
+TEST_F(FleetReplayTest, AFloorWrittenButNotYetRenamedIsStillUsed) {
+  flushSave();
+  deliverTs("!id k1\nset a", env.clock_now - 100);
+  flushSave();
+  fs.files["/fleet_seen.tmp"] = fs.files["/fleet_seen"];   // the new file, whole
+  fs.files.erase("/fleet_seen");                            // restart before the swap
+  FleetManager next;
+  rebootInto(next);
+  EXPECT_EQ(next.getJobFloor(), env.clock_now - 100);
+}
+
 // ---------------------------------------------------------------- jobs dated ahead
 
 static const uint32_t YEAR = 86400UL * 365;

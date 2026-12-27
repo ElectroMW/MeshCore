@@ -782,22 +782,36 @@ static uint32_t getU32le(const uint8_t* src) { return getU16le(src) | (uint32_t)
 // with every accepted job and must not pay for a staged config save each time.
 // A missing or corrupt file means no floor, which is the state of a node that
 // never ran a job.
+// Read and check one floor file. False when it is missing, the wrong size or
+// fails its CRC; `rec` and `n` are only meaningful after true.
+static bool readFloorFile(FILESYSTEM* fs, const char* name, uint8_t* rec, size_t* n) {
+  if (!fs->exists(name)) return false;
+  File f = fsOpenRead(fs, name);
+  if (!f) return false;
+  *n = f.read(rec, FLEET_SEEN2_BYTES);
+  f.close();
+  if (*n < FLEET_SEEN_BYTES || rec[0] != 'F' || rec[1] != 'S') return false;
+  const bool two = rec[2] == FLEET_SEEN2_VERSION;
+  if (two ? *n != FLEET_SEEN2_BYTES : (rec[2] != FLEET_SEEN_VERSION || *n != FLEET_SEEN_BYTES)) return false;
+  return crc16_ccitt(rec, *n - 2) == getU16le(&rec[*n - 2]);
+}
+
 void FleetManager::loadFloor(FILESYSTEM* fs) {
   floor_ts = 0;
   floor_valid = false;
   boot_floor = 0;
   ahead_ts = boot_ahead = 0;
   floor_flag.reset();
-  if (!fs->exists(FLEET_SEEN_FILE)) return;
-  File f = fsOpenRead(fs, FLEET_SEEN_FILE);
-  if (!f) return;
   uint8_t rec[FLEET_SEEN2_BYTES];
-  size_t n = f.read(rec, sizeof(rec));
-  f.close();
-  if (n < FLEET_SEEN_BYTES || rec[0] != 'F' || rec[1] != 'S') return;
+  size_t n = 0;
+  if (!readFloorFile(fs, FLEET_SEEN_FILE, rec, &n)) {
+    // A restart between the new file being whole and it taking the old one's
+    // place leaves only the new one.
+    char tmp[64];
+    persistPath(tmp, sizeof(tmp), FLEET_SEEN_FILE, PERSIST_TMP_SUFFIX);
+    if (!readFloorFile(fs, tmp, rec, &n)) return;
+  }
   const bool two = rec[2] == FLEET_SEEN2_VERSION;
-  if (two ? n != FLEET_SEEN2_BYTES : (rec[2] != FLEET_SEEN_VERSION || n != FLEET_SEEN_BYTES)) return;
-  if (crc16_ccitt(rec, n - 2) != getU16le(&rec[n - 2])) return;
   floor_ts = getU32le(&rec[3]);
   floor_valid = floor_ts != 0;
   boot_floor = floor_ts;
@@ -807,7 +821,7 @@ void FleetManager::loadFloor(FILESYSTEM* fs) {
 // Open a small file to write `bytes` over it. On nRF52 that costs one write to
 // the flash page that holds the folder, where removing and making the file
 // again costs three, and a power cut leaves the old copy whole.
-static File openToRewrite(FILESYSTEM* fs, const char* name, size_t bytes) {
+static inline File openToRewrite(FILESYSTEM* fs, const char* name, size_t bytes) {
 #if defined(NRF52_PLATFORM)
   File f = fs->open(name, FILE_O_WRITE);   // existing or new, positioned at its end
   if (f && f.size() <= bytes && f.seek(0)) return f;
@@ -832,12 +846,37 @@ bool FleetManager::saveFloor(FILESYSTEM* fs) {
   putU32le(&rec[3], floor_ts);
   putU32le(&rec[7], ahead_ts);
   putU16le(&rec[bytes - 2], crc16_ccitt(rec, bytes - 2));
+#if defined(NRF52_PLATFORM)
+  // Rewritten in place (see openToRewrite()).
   File f = openToRewrite(fs, FLEET_SEEN_FILE, bytes);
   if (!f) return false;
   size_t n = f.write(rec, bytes);
   f.flush();
   f.close();
   return n == bytes;
+#else
+  // Writing over the file empties it first, and a failed write or a power cut
+  // then loses the floor. Write a new file, check it, and only then let it take
+  // the old one's place.
+  char tmp[64];
+  persistPath(tmp, sizeof(tmp), FLEET_SEEN_FILE, PERSIST_TMP_SUFFIX);
+  File f = fsOpenWrite(fs, tmp);
+  if (!f) return false;
+  size_t n = f.write(rec, bytes);
+  f.flush();
+  f.close();
+  uint8_t back[FLEET_SEEN2_BYTES];
+  size_t got = 0;
+  if (n != bytes || !readFloorFile(fs, tmp, back, &got) || got != bytes || memcmp(back, rec, bytes) != 0) {
+    fs->remove(tmp);
+    return false;   // the old file, and the floor in it, is untouched
+  }
+  if (!fs->rename(tmp, FLEET_SEEN_FILE)) {
+    // Some filesystems will not rename over a file that is there.
+    if (!fs->remove(FLEET_SEEN_FILE) || !fs->rename(tmp, FLEET_SEEN_FILE)) return false;
+  }
+  return true;
+#endif
 }
 
 // ---------------------------------------------------------------- CLI
