@@ -53,6 +53,20 @@ TEST_F(OldCopies, NothingIsWrittenWhenThereIsNothingToFree) {
   EXPECT_EQ(flash.writes, 0);
 }
 
+// A spare copy is deleted only when the main file can be read.
+TEST_F(OldCopies, ACopyIsKeptWhenItsMainFileIsMissingOrEmpty) {
+  put(fs, "/spam_names.bak", 300);        // no main file
+  put(fs, "/spam_names.tmp", 300);
+  put(fs, "/spam_lines", 0);              // an empty main file
+  put(fs, "/spam_lines.bak", 300);
+  put(fs, "/spam_lines.tmp", 300);
+  put(fs, "/spam_model", 400);            // a good one: its copies go
+  put(fs, "/spam_model.bak", 400);
+  oldCopiesFeature().begin(&fs);
+  for (const char* f : { "/spam_names.bak", "/spam_names.tmp", "/spam_lines.bak", "/spam_lines.tmp" }) EXPECT_TRUE(fs.exists(f)) << f;
+  EXPECT_FALSE(fs.exists("/spam_model.bak"));
+}
+
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
