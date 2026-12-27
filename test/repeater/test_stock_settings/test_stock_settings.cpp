@@ -43,17 +43,29 @@ static Files filesIn(Spiffs& fs) {
 // One start of a repeater build. Every build does the same, apart from where
 // its settings are and whether it has our code: mount, load or make an
 // identity, carry on.
-static StockResult start(Chip& chip, const StockLayout& l, Rng& r, Files& files, bool our_code = true) {
+static StockResult start(Chip& chip, const StockLayout& l, Rng& r, Files& files, bool our_code = true,
+                         StockMode mode = STOCK_TRY) {
   StockResult res = STOCK_NONE;
   if (our_code) {
     Board b(chip, l);
-    res = moveStockSettings(b, l);
+    res = moveStockSettings(b, l, mode);
+    if (res == STOCK_POSTPONED) {   // it runs from memory, and our area isn't mounted
+      files = b.run;
+      return res;
+    }
   }
   Spiffs fs(chip, l.new_addr, l.new_size);
   fs.begin();
   Bytes id;
   if (!fs.get(ID, id) || id.size() < 96) fs.put(ID, newIdentity(r));
   files = filesIn(fs);
+  return res;
+}
+
+static StockResult tryMove(Chip& c, const StockLayout& l, StockMode mode = STOCK_TRY, Files* run = nullptr) {
+  Board b(c, l);
+  const StockResult res = moveStockSettings(b, l, mode);
+  if (run) *run = b.run;
   return res;
 }
 
@@ -149,6 +161,25 @@ protected:
     return c;
   }
 };
+// 4 MB: a stock board whose identity is in the part of stock's area that's now
+// ours, where formatting destroys it.
+static Chip boardWithSharedIdentity(const StockLayout& l, Rng& r, Files& stock, bool only_identity) {
+  Chip c(chipSize(l));
+  stock.clear();
+  {
+    Spiffs fs(c, STOCK_FS_ADDR, STOCK_FS_SIZE);
+    fs.begin();
+    if (!only_identity) stock = randomSettings(r);
+    for (auto& kv : stock) fs.put(kv.first, kv.second);
+    do {
+      stock[ID] = newIdentity(r);
+      fs.put(ID, stock[ID]);
+    } while (!contains(c, l.new_addr + 0x4000, l.new_addr + l.new_size, stock[ID]));
+  }
+  flashOurs(c, r);
+  c.powerOn();
+  return c;
+}
 INSTANTIATE_TEST_SUITE_P(Layouts, Move, ::testing::Values(&FOUR_MB, &SIXTEEN_MB),
   [](const ::testing::TestParamInfo<const StockLayout*>& i) { return i.param->overlaps() ? "4MB" : "16MB"; });
 
@@ -212,6 +243,20 @@ TEST_P(Move, LeavesNoCopyOfTheKeyInTheSpareSlot) {
   const Bytes key(stock[ID].begin() + 32, stock[ID].end());
   ASSERT_EQ(start(c, l, r, got), STOCK_MOVED);
   EXPECT_FALSE(contains(c, l.spare_addr, l.new_addr, key));
+
+  // Nor after a power cut anywhere, once the next start is through.
+  const Chip before = stockBoard(50);
+  const Bytes key2(stock[ID].begin() + 32, stock[ID].end());
+  for (long n = 0; ; n += l.overlaps() ? 1 : 41) {
+    Chip d = before;
+    d.cut_at = n;
+    d.tear = (Tear)(n % 3);
+    tryMove(d, l);
+    if (!d.dead) break;
+    d.powerOn();
+    tryMove(d, l);
+    ASSERT_FALSE(contains(d, l.spare_addr, l.new_addr, key2)) << n;
+  }
 }
 
 // ------------------------------------------------ power cuts
@@ -257,34 +302,300 @@ TEST_P(Move, SeveralPowerCutsInARow) {
   }
 }
 
-TEST_P(Move, EndlessPowerCutsOrCrashesEndInACleanStart) {
-  const Chip before = stockBoard(20);
-  for (long n : { 3, 20, 60, 100, 200 }) {
-    Chip c = before;
-    int starts = 0;
-    for (; starts < 50; starts++) {
-      c.powerOn();
-      c.cut_at = n;
-      Board b(c, l);
-      moveStockSettings(b, l);
-      if (!c.dead) break;
+// ------------------------------------------------ nothing may lose the identity
+
+// Where a whole copy of this identity can be read from. Our area and stock's
+// are read by the real SPIFFS.
+static bool fsHas(Chip& c, uint32_t base, uint32_t size, const Bytes& id) {
+  const Chip::Saved before = c.save();
+  c.dead = false;
+  c.cut_at = c.fail_from = -1;
+  bool ok = false;
+  {
+    Spiffs fs(c, base, size);
+    Bytes got;
+    ok = fs.mount() && fs.get(ID, got) && got == id;
+  }
+  c.restore(before);
+  return ok;
+}
+static const char* whereIs(Chip& c, const StockLayout& l, const Bytes& id) {
+  // A finished copy: tag, mark, and the checksum of what's in it.
+  for (uint32_t at : { 0x93000u, 0x86000u }) {
+    const uint8_t* p = &c.mem[l.spare_addr + at];
+    uint32_t len, crc, x = ~0u;
+    memcpy(&len, p + 64 + 12, 4);
+    memcpy(&crc, p + 64 + 16, 4);
+    if (memcmp(p, "MC stock move 2", 16) != 0 || memcmp(p + 64, "REDY", 4) != 0 || len > 0xC000) continue;
+    if (!std::equal(id.begin(), id.end(), p + 4096 + 36)) continue;
+    for (uint32_t i = 0; i < len; i++) {
+      x ^= p[4096 + i];
+      for (int b = 0; b < 8; b++) x = (x >> 1) ^ (0xEDB88320u & (0u - (x & 1)));
     }
-    EXPECT_LT(starts, 12) << n;
-    c.powerOn();
-    start(c, l, r, got);
-    EXPECT_EQ(got[ID].size(), 96u);
-    const Files first = got;
-    start(c, l, r, got);
-    SAME_FILES(got, first) << n;
+    if (~x == crc) return "copy";
+  }
+  if (fsHas(c, l.new_addr, l.new_size, id)) return "ours";
+  if (fsHas(c, STOCK_FS_ADDR, STOCK_FS_SIZE, id)) return "stock";
+  return nullptr;
+}
+
+// A power cut at an operation of the first start. Then a start in which every
+// write and erase from one operation on fails, in one of six ways. Then one that
+// fails from its first operation, and one with another power cut. The
+// identity must be on flash after each, and when the flash works again every
+// file must arrive.
+//
+// This is every combination for 4 MB boards. CI does a part of it, spread evenly.
+// 16 MB boards' area is 2,600 operations, most of them alike, so that's always a part.
+TEST_P(Move, NoCutsAndFailuresTogetherLoseTheIdentity) {
+  for (bool shared : { false, true }) {
+  if (shared && !l.overlaps()) break;
+  Chip c = shared ? boardWithSharedIdentity(l, r, stock, false) : stockBoard(200);
+  const Bytes id = stock[ID];
+  const bool all = LONG > 1 && l.overlaps();
+  const long cut_step = all ? 1 : l.overlaps() ? 11 : LONG > 1 ? 97 : 397;
+  const long fail_step = all ? 1 : l.overlaps() ? 13 : LONG > 1 ? 97 : 397;
+  long runs = 0, states = 0, postponed = 0;
+  std::map<std::string, long> found;
+  auto lost = [&]() {
+    const char* w = whereIs(c, l, id);
+    states++;
+    if (w) found[w]++;
+    return w == nullptr;
+  };
+  for (int tear = 0; tear < 3; tear++) {
+    bool cut_happened = true;
+    for (long n = tear; cut_happened; n += cut_step) {
+      const Chip::Saved start_of_all = c.save();
+      c.cut_at = n;
+      c.tear = (Tear)tear;
+      tryMove(c, l);
+      cut_happened = c.dead;
+      c.powerOn();
+      ASSERT_FALSE(lost()) << "cut at " << n << " tear " << tear;
+      for (int how = 0; how < 6; how++) {
+        bool reached = true;
+        for (long m = all ? 0 : (n + how) % fail_step; reached; m += fail_step) {
+          const Chip::Saved after_cut = c.save();
+          auto where = [&]() { return "cut at " + std::to_string(n) + " tear " + std::to_string(tear) + ", then failing from " + std::to_string(m) + " in way " + std::to_string(how); };
+          c.fail_from = m;
+          c.fail_what = how == 1 ? Chip::FAIL_ERASES : how == 2 ? Chip::FAIL_WRITES : Chip::FAIL_ALL;
+          if (how == 3) { c.fail_lo = l.spare_addr; c.fail_hi = l.overlaps() ? l.new_addr : 0xC90000; }
+          if (how == 4) { c.fail_lo = l.new_addr; c.fail_hi = l.new_addr + l.new_size; }
+          if (how == 5) { c.fail_lo = l.new_addr + 0x3000; c.fail_hi = l.new_addr + 0x5000; }   // two bad sectors
+          runs++;
+          Files run;
+          const StockResult res = tryMove(c, l, STOCK_TRY, &run);
+          reached = c.ops > m;
+          ASSERT_FALSE(lost()) << where();
+          if (res == STOCK_POSTPONED) {
+            postponed++;
+            ASSERT_TRUE(run == stock) << where() << " ran on " << sizes(run);
+          }
+          c.powerOn();
+          c.fail_from = 0;
+          tryMove(c, l);
+          ASSERT_FALSE(lost()) << where() << ", second start";
+          c.repair();
+          c.powerOn();
+          c.cut_at = m;
+          tryMove(c, l);
+          c.powerOn();
+          ASSERT_FALSE(lost()) << where() << ", third start";
+          start(c, l, r, got);
+          ASSERT_TRUE(got == stock) << where() << ", at the end " << sizes(got);
+          c.restore(after_cut);
+          c.powerOn();
+        }
+      }
+      c.restore(start_of_all);
+      c.powerOn();
+    }
+  }
+  printf("%ld runs, %ld states checked, %ld postponed. The identity was in:", runs, states, postponed);
+  for (auto& kv : found) printf(" %s %ld", kv.first.c_str(), kv.second);
+  printf("\n");
   }
 }
 
-TEST_P(Move, FlashThatFailsDoesNotHang) {
+// Stock's identity is in the shared part, with settings of ours but no identity
+// of ours. (An older build that tried to save one would have deleted stock's.)
+// The repeater will now make one. Stock's must be in a copy before that.
+TEST_P(Move, AStockIdentityBesideOurSettingsIsKept) {
+  if (!l.overlaps()) GTEST_SKIP();
+  Chip c(0);
+  for (int i = 0; c.mem.empty() || !whereIs(c, l, stock[ID]); i++) {   // saving can hit it already
+    ASSERT_LT(i, 100);
+    c = boardWithSharedIdentity(l, r, stock, true);
+    Spiffs fs(c, l.new_addr, l.new_size);
+    if (fs.begin()) fs.put("/prefs.json", noise(r, 700));
+    fs.end();
+    c.powerOn();
+  }
+  for (int how = 0; how < 2; how++) {
+    bool reached = true;
+    for (long n = 0; reached; n++) {
+      const Chip::Saved before = c.save();
+      (how ? c.fail_from : c.cut_at) = n;
+      const StockResult res = tryMove(c, l);
+      reached = how ? c.ops > n : c.dead;
+      c.fail_from = -1;
+      c.powerOn();
+      if (how && res != STOCK_POSTPONED) start(c, l, r, got, false);   // it mounts our area, as it would there
+      ASSERT_NE(whereIs(c, l, stock[ID]), nullptr) << n << " " << how;
+      for (int i = 0; i < 3; i++) {
+        start(c, l, r, got);
+        ASSERT_NE(whereIs(c, l, stock[ID]), nullptr) << n << " " << how << " " << i;
+      }
+      c.restore(before);
+      c.powerOn();
+    }
+  }
+}
+
+// The supply gives out at the same operation at every start.
+TEST_P(Move, FiftyPowerCutsAtTheSamePlace) {
+  Chip c = stockBoard(60);
+  bool done = false;
+  for (long n = 0; !done; n += l.overlaps() ? 1 : 41) {
+    const Chip::Saved before = c.save();
+    done = true;
+    for (int i = 0; i < (l.overlaps() ? 50 : 12); i++) {
+      c.powerOn();
+      c.cut_at = n;
+      c.tear = (Tear)(i % 3);
+      tryMove(c, l);
+      if (!c.dead) break;
+      done = false;
+      ASSERT_NE(whereIs(c, l, stock[ID]), nullptr) << n << " start " << i;
+    }
+    c.powerOn();
+    start(c, l, r, got);
+    SAME_FILES(got, stock) << n;
+    c.restore(before);
+  }
+}
+
+// The move crashes every time. After a few starts it stops trying and runs on
+// the old settings, until the power has been off.
+TEST_P(Move, CrashesEndInARunOnTheOldSettings) {
+  const Chip before = stockBoard(60);
+  int stopped = 0;
+  for (long n = 0; n < 200; n += 3) {
+    Chip c = before;
+    uint32_t crashes = 0;
+    while (stockModeAfter(crashes) == STOCK_TRY) {
+      c.powerOn();
+      c.cut_at = n;
+      tryMove(c, l);
+      if (!c.dead) break;
+      crashes++;
+    }
+    c.powerOn();
+    if (stockModeAfter(crashes) != STOCK_READ_ONLY) continue;
+    stopped++;
+    const Bytes mem = c.mem;
+    StockResult res;
+    { Board b(c, l); res = moveStockSettings(b, l, STOCK_READ_ONLY); got = b.run; }
+    ASSERT_TRUE(c.mem == mem) << n;   // nothing was written
+    if (res == STOCK_POSTPONED) { SAME_FILES(got, stock) << n; }
+    else { ASSERT_EQ(res, STOCK_LEFT_ALONE); ASSERT_TRUE(fsHas(c, l.new_addr, l.new_size, stock[ID])) << n; }
+    c.powerOn();
+    start(c, l, r, got);              // the power has been off
+    SAME_FILES(got, stock) << n;
+  }
+  EXPECT_GT(stopped, 5);
+  EXPECT_EQ(stockModeAfter(6), STOCK_HANDS_OFF);
+}
+
+TEST_P(Move, FlashThatFailsChangesNothingAndTheRepeaterRunsOn) {
   Chip c = stockBoard(20);
-  c.worn = true;
-  Board b(c, l);
-  EXPECT_EQ(moveStockSettings(b, l), STOCK_GAVE_UP);
-  EXPECT_LT(c.reads, 200000);
+  c.fail_from = 0;
+  const Bytes before = c.mem;
+  EXPECT_EQ(start(c, l, r, got), STOCK_POSTPONED);
+  SAME_FILES(got, stock);
+  EXPECT_TRUE(c.mem == before);
+  EXPECT_LT(c.reads, 60000);
+}
+
+TEST_P(Move, FlashThatCannotBeReadIsNotTakenForEmpty) {
+  Chip c = stockBoard(20);
+  c.fail_reads = true;
+  const Bytes before = c.mem;
+  EXPECT_EQ(start(c, l, r, got), STOCK_POSTPONED);
+  EXPECT_TRUE(got.empty());
+  EXPECT_TRUE(c.mem == before);
+}
+
+// One kind of call fails, every time, on steady power.
+TEST_P(Move, OneCallThatAlwaysFails) {
+  struct Failing : Board {
+    int which;
+    Failing(Chip& c, const StockLayout& l, int w) : Board(c, l), which(w) { }
+    bool newFormat() override { return Board::newFormat() && which != 0; }
+    bool newMatches(const char* n, uint32_t a, uint32_t len) override { return which != 1 && Board::newMatches(n, a, len); }
+    bool newWrite(const char* n, uint32_t a, uint32_t len) override {
+      return !(which == 2 && !strcmp(n, "/s_contacts")) && Board::newWrite(n, a, len);
+    }
+  };
+  for (int which = 0; which < 3; which++) {
+    Chip c = stockBoard(10);
+    for (int i = 0; i < 10; i++) {
+      Failing b(c, l, which);
+      ASSERT_EQ(moveStockSettings(b, l), STOCK_POSTPONED);
+      ASSERT_TRUE(b.run == stock);
+      ASSERT_NE(whereIs(c, l, stock[ID]), nullptr) << which;
+    }
+    start(c, l, r, got);
+    SAME_FILES(got, stock) << which;
+  }
+}
+
+// The move was cut short. The owner went back to stock by USB, changed the key
+// and the settings, and then came here again.
+TEST_P(Move, NewerStockSettingsBeatAnUnfinishedCopy) {
+  const Chip before = stockBoard(10);
+  int tried = 0;
+  for (long n = 0; ; n += l.overlaps() || n < 50 ? 1 : 97) {
+    Chip c = before;
+    c.cut_at = n;
+    tryMove(c, l);
+    if (!c.dead) break;
+    c.powerOn();
+    if (fsHas(c, l.new_addr, l.new_size, stock[ID])) continue;   // it was finished, bar the cleaning up
+    const bool made_a_copy = std::string(whereIs(c, l, stock[ID])) == "copy";
+    Files newer;
+    {
+      Spiffs fs(c, STOCK_FS_ADDR, STOCK_FS_SIZE);
+      ASSERT_TRUE(fs.begin());
+      newer[ID] = newIdentity(r);
+      newer["/prefs.json"] = noise(r, 800);
+      ASSERT_TRUE(fs.put(ID, newer[ID]) && fs.put("/prefs.json", newer["/prefs.json"]));
+    }
+    flashOurs(c, r);
+    start(c, l, r, got);
+    tried++;
+    ASSERT_TRUE(got[ID] == newer[ID]) << n;
+    ASSERT_TRUE(got["/prefs.json"] == newer["/prefs.json"]) << n;
+    if (made_a_copy) { ASSERT_NE(whereIs(c, l, stock[ID]), nullptr) << n; }   // and the older one is kept
+  }
+  EXPECT_GT(tried, 20);
+}
+
+// Somebody's firmware is in the second slot, and two of its bytes look like
+// the mark of stock's first block.
+TEST_P(Move, FirmwareInTheSecondSlotIsNotTouched) {
+  Chip c(chipSize(l));
+  Files mine = randomSettings(r);
+  live(c, l.new_addr, l.new_size, r, mine, 20);
+  const Bytes app = noise(r, 0x150000);
+  std::copy(app.begin(), app.end(), c.mem.begin() + l.spare_addr);
+  const uint16_t mark = (uint16_t)(0x20140529u ^ 256 ^ 352);
+  memcpy(&c.mem[STOCK_FS_ADDR + 252], &mark, 2);
+  c.powerOn();
+  const Bytes before = c.mem;
+  tryMove(c, l);
+  EXPECT_TRUE(c.mem == before);
 }
 
 // ------------------------------------------------ damaged stock data
@@ -385,16 +696,7 @@ TEST_P(Move, ABoardAlreadyInUseIsNeverTouched) {
 TEST_P(Move, StocksIdentityWasInTheSharedPart) {
   if (!l.overlaps()) GTEST_SKIP();
   for (bool other_build_first : { false, true }) {
-    Chip c(chipSize(l));
-    {
-      Spiffs fs(c, STOCK_FS_ADDR, STOCK_FS_SIZE);
-      ASSERT_TRUE(fs.begin());
-      do {
-        stock[ID] = newIdentity(r);
-        ASSERT_TRUE(fs.put(ID, stock[ID]));
-      } while (!contains(c, l.new_addr + 0x4000, l.new_addr + l.new_size, stock[ID]));
-    }
-    flashOurs(c, r);
+    Chip c = boardWithSharedIdentity(l, r, stock, true);
     if (!other_build_first) {
       EXPECT_EQ(start(c, l, r, got), STOCK_MOVED);
       SAME_FILES(got, stock);
@@ -515,7 +817,7 @@ TEST_P(Move, BlankBoardIsLeftAlone) {
   Board b(c, l);
   EXPECT_EQ(moveStockSettings(b, l), STOCK_NONE);
   EXPECT_TRUE(c.mem == before);
-  EXPECT_LE(c.reads, 2);
+  EXPECT_LE(c.reads, 3);
 }
 
 TEST_P(Move, BoardWithNoLeftoversIsLeftAlone) {
@@ -528,7 +830,7 @@ TEST_P(Move, BoardWithNoLeftoversIsLeftAlone) {
   Board b(c, l);
   EXPECT_EQ(moveStockSettings(b, l), STOCK_NONE);
   EXPECT_TRUE(c.mem == before);
-  EXPECT_LE(c.reads, 2);
+  EXPECT_LE(c.reads, 3);
 }
 
 TEST_P(Move, AfterTheMoveAStartCostsAFewReads) {
@@ -538,7 +840,7 @@ TEST_P(Move, AfterTheMoveAStartCostsAFewReads) {
   Board b(c, l);
   moveStockSettings(b, l);
   EXPECT_EQ(c.ops, 0);
-  EXPECT_LE(c.reads, 5);
+  EXPECT_LE(c.reads, 6);
 }
 
 // ------------------------------------------------ going back

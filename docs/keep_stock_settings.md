@@ -2,6 +2,9 @@
 
 30 ESP32 repeater builds use a different flash layout from stock MeshCore (see
 [PARTITIONS.md](../PARTITIONS.md)), so their settings are in a different place.
+Companions, room servers and everything else keep stock's layout and don't need
+any of this.
+
 When an owner moves one of these boards from stock by USB, without erasing it,
 the first start copies the identity and settings across.
 
@@ -15,30 +18,57 @@ the first start copies the identity and settings across.
 | File in `examples/simple_repeater` | What it does |
 |---|---|
 | `StockSettings.h`, `.cpp` | Every decision. No ESP32 code, so the native tests run it |
-| `StockSettingsEsp32.cpp` | Flash and SPIFFS on a real board |
-| `main.cpp` | Calls it just before the settings are mounted |
+| `StockSettingsEsp32.cpp` | Flash and SPIFFS on a real board, and the warnings |
+| `StockRunFs.h` | Files in memory, for a start on which the move couldn't be finished |
+| `main.cpp` | Calls it where the settings are mounted |
 
-It's compiled only where a board's `platformio.ini` has
-`-D KEEP_STOCK_SETTINGS=1`. Other builds don't contain it. On a board that has
-it, a normal start costs two small flash reads.
+It's compiled only for the repeaters with `-D KEEP_STOCK_SETTINGS=1` in their
+own section of `platformio.ini`. `.github/scripts/check_keep_settings_flag.py`
+fails if those aren't exactly the ones with the larger layouts. On these boards
+a normal start costs three small flash reads.
 
 The tests are in `test/repeater/test_stock_settings`. They use the real SPIFFS
 library on a simulated flash chip that can lose power at any write.
 
 ## What happens on the first start
 
-1. Read stock's files and put a copy at the start of the second app slot, which
-   isn't in use yet. Nothing of stock's has been changed so far.
-2. Check the copy, then mark it finished.
+**The rule: a whole copy of the identity is on flash at every moment.** Old data
+is erased only after our area has been read back and has the same identity.
+
+1. Say on serial that a move is starting, and not to unplug the board.
+2. Read stock's files and put a copy in the second app slot, which isn't in use
+   yet. Read it all back, then mark it finished. Nothing of stock's has changed.
 3. Format our settings area, write the files from the copy, and compare each
-   one. The identity goes last.
+   one. The identity goes last. Then look for it on flash again.
 4. On 4 MB boards, erase the rest of stock's area.
 5. Erase the copy.
 
-If the power goes before the mark in step 2, the next start begins again, with
-stock's files untouched. After it, the next start repeats step 3 from the copy.
-Each attempt is counted on flash before it begins. After 8 that don't finish,
-the repeater starts as a new node instead of trying for ever.
+A power cut at any point is safe: the next start carries on, for as many starts
+as it takes. Power cuts aren't counted.
+
+## If the move can't be finished
+
+A failing step is tried twice in one start. If it still fails, **nothing is
+erased and our area isn't mounted.** The repeater runs on its old identity and
+settings, from memory:
+
+- It's the same node, with the same name, key, radio settings and admins.
+- Changes made while it runs like this are lost at a restart.
+- Each new start tries again.
+- A warning is printed on serial every minute, and `settings` says it too.
+- `start ota`, `erase` and `set prv.key` are refused. On a 4 MB board a Wi-Fi
+  update would be written over the copy and stock's area, which can be the only
+  places that have the identity.
+
+If the move *crashes*, or hangs until a watchdog steps in, three times in a row,
+the next three starts write nothing and run on the old settings. If those crash
+too, later ones don't look at the old data at all, and run as a temporary new
+node. So a board can always start. Taking the power off starts the count again.
+
+If the old identity can't be read, the board also runs as a temporary new node,
+and flash is left as it is.
+
+## What is copied
 
 Files copied: the identity, `/prefs.json`, `/com_prefs`, `/s_contacts`,
 `/regions2` and `/fork_cfg`. Packet logs aren't. A file is copied only if every
@@ -55,7 +85,7 @@ These are checked in order, and the first that fits decides.
 |---|---|---|
 | Updated from stock over Wi-Fi | The layout is still stock's | Nothing. Its settings never moved |
 | Updated over Wi-Fi since it got our layout | It's running from the second app slot | Nothing |
-| The copying was cut short | A finished copy is in the second slot | Carries on from it, unless our area has a different identity |
+| The move was cut short | A finished copy is in the second slot | Carries on. If stock's files are still whole, or stock has a new identity, it copies them again first. If our area has a different identity, it's left alone |
 | Blank, erased, or no stock data left | Stock's first block has no SPIFFS mark | Nothing |
 | Already in use on our layout, with stock's leftovers | See below | Our area isn't touched |
 | Just came from stock | None of the above | Settings are copied |
@@ -77,9 +107,10 @@ true before anything is copied:
   stock's.
 
 Anything doubtful counts as ours and isn't touched. When a 4 MB board with
-leftovers is found to be in use already, the first 64 KiB of stock's area is
-erased, once. That stops the leftovers coming back if the owner later erases
-the settings on purpose.
+leftovers is found to be in use already, the marks in stock's first 8 blocks are
+cleared, once. That stops the leftovers coming back if the owner later erases
+the settings on purpose. It's done only if at least 4 of the 8 marks are right,
+so that two bytes of somebody's firmware can't be taken for one.
 
 ## Why 16 MB boards don't get a layout of their own
 
@@ -99,8 +130,6 @@ Copying needs no new layout and is the same code as for 4 MB boards.
 
 ## Limits
 
-- **Only repeaters.** Companion, room server and other firmware for these boards
-  has the same change of layout, and still starts empty.
 - A board moved without an erase to a build from before this code has already
   made a new identity. That one is kept, not stock's. On some 4 MB boards that
   build can't save anything, because stock's identity is in the shared space and
@@ -112,5 +141,45 @@ Copying needs no new layout and is the same code as for 4 MB boards.
 - If a power cut left stock with two versions of a file, the one SPIFFS itself
   would read is copied. If it left a doubtful page in our area, the repeater
   starts as a new node.
+- After stock is used again in the middle of a move, stock's new identity wins,
+  even if stock made it by itself because the old one was gone. The old one stays
+  in the second app slot, unused, until a Wi-Fi update. The same goes for a stock
+  identity found beside settings of ours.
 - Packet logs, and files that only an older version of a feature used, aren't
   copied.
+
+## How an identity can still be lost
+
+- **The owner erases the board.** A backup of the private key is the only help.
+- **An unfinished move on a 4 MB board, and then an update over Wi-Fi by a build
+  that doesn't refuse it.** That means going to an older build of ours, or to
+  stock, by USB first. The update can overwrite the only copy. The serial warning
+  says not to.
+- **Flash that goes bad after it was read back,** or that loses what was written.
+- **Our area is damaged later,** after the move. This code doesn't protect
+  against that: the old data is gone by then on a 4 MB board.
+- **Going back to stock halfway, twice, with a new key each time.** There's room
+  for two copies, so the oldest key goes.
+- **An identity that's already damaged** when the board comes from stock. It
+  can't be used, and on a 4 MB board part of it may be formatted over.
+
+## Bench plan
+
+None of this has run on a board yet. Use a bench board that nobody depends on,
+with a test identity whose private key has been written down. The builds are in
+`test/repeater/bench_stock_settings`. They're quiet and on a frequency of their
+own. Write down the serial output every time, and compare the public key, name,
+radio settings, admins and regions before and after.
+
+| Check | How |
+|---|---|
+| Real stock | Stock v1.19.0 release, set up with admins and regions, then `bench_v4_4mb` by USB without an erase. The same with `bench_v4_16mb` |
+| Our v1.0.0 by USB | v1.0.0 release, set up, then this build. Its own settings must stay. Once on a board that had been erased, once with stock's leftovers |
+| Our v1.0.0 by Wi-Fi | The same, by Wi-Fi: once starting from the first app slot and once from the second, with and without leftovers |
+| Forced failure | `bench_v4_4mb_fail2` after stock. It must run on the old identity, print the warning, and refuse `start ota`. Restart it 8 times or more. Then `bench_v4_4mb` must finish the move |
+| Crashes | `bench_v4_4mb_crash2` after stock. After three crashes it must run on the old settings. Then `bench_v4_4mb` must finish the move |
+| Interrupted starts | `bench_v4_4mb_stop1`, `_stop3`, `_stop5` and `bench_v4_16mb_stop3`: cut the power at the stop, 8 times or more each. Then the normal build must finish the move |
+| Real power cuts | Pull the plug, not the reset button, at random moments of a normal move, 20 times or more. Include some while the format runs |
+| Stack and time | The bench builds print them at each step. Free stack must stay over 1.5 KB. The whole start should take under a minute on 4 MB and three minutes on 16 MB |
+| Normal start | The start after the move, and the start of a blank board, must take no longer than before |
+| Back to stock | As in "Going back to stock by USB" above |

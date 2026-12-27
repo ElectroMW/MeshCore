@@ -8,8 +8,18 @@
 #include <esp_flash.h>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
+#include <esp_spiffs.h>
 
+#include "RepeaterFeatures.h"
+#include "StockRunFs.h"
 #include "StockSettings.h"
+
+// How many starts in a row crashed during the move. Memory that a crash or a
+// watchdog leaves alone and a power cut clears.
+RTC_NOINIT_ATTR static uint32_t s_unfinished, s_unfinished_check;
+static const uint32_t CHECK = 0x5E771265;
+
+static std::shared_ptr<RunFs> s_run_fs;   // set if the move is postponed
 
 namespace {
 
@@ -17,6 +27,8 @@ namespace {
 // settings area through SPIFFS. Nothing here can reach the running firmware.
 class BoardFlash : public StockFlash {
   const esp_partition_t* _spare;
+  RunFilePtr _run_file;
+  bool _fail_writes = false;   // bench builds only
 
   template <typename F>
   bool eachChunk(uint32_t addr, uint32_t len, F use) {
@@ -40,21 +52,31 @@ public:
     return esp_flash_read(NULL, dest, addr, len) == ESP_OK;
   }
   bool writeSpare(uint32_t offset, const void* src, uint32_t len) override {
-    return esp_partition_write(_spare, offset, src, len) == ESP_OK;
+    return !_fail_writes && esp_partition_write(_spare, offset, src, len) == ESP_OK;
   }
   bool eraseSpare(uint32_t offset, uint32_t len) override {
-    const bool ok = esp_partition_erase_range(_spare, offset, len) == ESP_OK;
+    const bool ok = !_fail_writes && esp_partition_erase_range(_spare, offset, len) == ESP_OK;
     delay(1);   // let the idle task run, for its watchdog
     return ok;
   }
 
   bool newFormat() override {
+    if (_fail_writes) return false;
     SPIFFS.end();
-    return SPIFFS.format() && SPIFFS.begin(false);
+    if (SPIFFS.begin(false)) return SPIFFS.format();   // stays mounted
+    // SPIFFS.format() would format a blank area twice, which takes a minute on
+    // a 16 MB board. This does it once.
+    esp_vfs_spiffs_conf_t conf = { "/spiffs", NULL, 1, true };
+    disableCore0WDT();
+    const bool ok = esp_vfs_spiffs_register(&conf) == ESP_OK;
+    enableCore0WDT();
+    if (ok) esp_vfs_spiffs_unregister(NULL);
+    return ok && SPIFFS.begin(false);
   }
   void newClose() override { SPIFFS.end(); }
 
   bool newWrite(const char* name, uint32_t src_addr, uint32_t len) override {
+    if (_fail_writes) return false;
     File f = SPIFFS.open(name, "w", true);
     if (!f) return false;
     const bool ok = eachChunk(src_addr, len, [&](const uint8_t* p, uint32_t n) { return f.write(p, n) == n; });
@@ -80,33 +102,72 @@ public:
     return memcmp(pub, id, sizeof(pub)) == 0;
   }
 
-#ifdef STOCK_SETTINGS_STOP_AT   // bench builds only: stands in for a power cut
+  bool runFile(const char* name) override {
+    _run_file = s_run_fs->create(name);
+    return (bool)_run_file;
+  }
+  bool runData(const uint8_t* data, uint32_t len) override { return _run_file && _run_file->append(data, len); }
+  void runDrop() override {
+    if (_run_file) s_run_fs->remove(_run_file->name.c_str());
+    _run_file.reset();
+  }
+
   void onStep(StockStep step) override {
-    if (step != STOCK_SETTINGS_STOP_AT) return;
-    while (true) {
-      Serial.printf("TEST BUILD: stopped at step %d. Reset or cut the power now.\n", (int)step);
+    if (step == STOCK_STEP_BEGIN) {
+      Serial.println("Moving identity and settings from stock MeshCore.");
+      Serial.println("DON'T UNPLUG THE BOARD. This can take 3 minutes.");
+      Serial.flush();
+    }
+    // The rest is for bench builds: time and free stack at each step, a stop
+    // to pull the power at, flash that fails from a step on, or a crash.
+#ifdef STOCK_SETTINGS_BENCH
+    Serial.printf("TEST BUILD: step %d at %lu ms, %u bytes of stack never used, %u of memory free\n", (int)step,
+                  millis(), (unsigned)uxTaskGetStackHighWaterMark(NULL), (unsigned)ESP.getFreeHeap());
+    Serial.flush();
+#endif
+#ifdef STOCK_SETTINGS_FAIL_AT
+    if (step == STOCK_SETTINGS_FAIL_AT) _fail_writes = true;
+#endif
+#ifdef STOCK_SETTINGS_CRASH_AT
+    if (step == STOCK_SETTINGS_CRASH_AT) abort();
+#endif
+#ifdef STOCK_SETTINGS_STOP_AT
+    while (step == STOCK_SETTINGS_STOP_AT) {
+      Serial.printf("TEST BUILD: stopped at step %d. Cut the power now.\n", (int)step);
       delay(2000);
     }
-  }
 #endif
+  }
 };
 
 const esp_partition_t* appSlot(esp_partition_subtype_t which) {
   return esp_partition_find_first(ESP_PARTITION_TYPE_APP, which, NULL);
 }
 
-}  // namespace
+bool lastStartCrashed() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_PANIC: case ESP_RST_INT_WDT: case ESP_RST_TASK_WDT: case ESP_RST_WDT: return true;
+    default: return false;   // power, brownout, a normal restart
+  }
+}
 
-void keepStockSettings() {
+void setUnfinished(uint32_t n) {
+  s_unfinished = n;
+  s_unfinished_check = n ^ CHECK;
+}
+
+// Does what's needed before our area is mounted. False if it must not be
+// mounted, and the repeater runs from s_run_fs.
+bool settingsReady() {
   const esp_partition_t* first = appSlot(ESP_PARTITION_SUBTYPE_APP_OTA_0);
   const esp_partition_t* spare = appSlot(ESP_PARTITION_SUBTYPE_APP_OTA_1);
   const esp_partition_t* fs = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, NULL);
-  if (!first || !spare || !fs) return;
+  if (!first || !spare || !fs) return true;
 
   // USB flashing starts the first slot. If the second is running, this board
   // has been updated over Wi-Fi since, and the second slot isn't spare.
   const esp_partition_t* running = esp_ota_get_running_partition();
-  if (!running || running->address != first->address) return;
+  if (!running || running->address != first->address) return true;
 
   // Only the two layouts we know. A board updated from stock over Wi-Fi still
   // has stock's layout, and its settings are where they always were.
@@ -114,16 +175,83 @@ void keepStockSettings() {
                        && spare->address == 0x1F0000 && spare->size == 0x1E0000;
   const bool layout_16mb = fs->address == 0xC90000 && fs->size == 0x360000
                         && spare->address == 0x650000 && spare->size == 0x640000;
-  if (!layout_4mb && !layout_16mb) return;
+  if (!layout_4mb && !layout_16mb) return true;
 
-  BoardFlash flash(spare);
-  const StockLayout layout = { spare->address, fs->address, fs->size };
-  switch (moveStockSettings(flash, layout)) {
-    case STOCK_MOVED:       Serial.println("Moved from stock MeshCore: identity and settings kept"); break;
-    case STOCK_NO_IDENTITY: Serial.println("Moved from stock MeshCore: old identity unreadable, starting as a new node"); break;
-    case STOCK_GAVE_UP:     Serial.println("Moved from stock MeshCore: couldn't copy the settings, starting as a new node"); break;
+  const bool counted = lastStartCrashed() && (s_unfinished ^ CHECK) == s_unfinished_check;
+  const uint32_t crashes = counted ? s_unfinished : 0;
+  const StockMode mode = stockModeAfter(crashes);
+  setUnfinished(mode == STOCK_HANDS_OFF ? crashes : crashes + 1);
+
+  s_run_fs = std::make_shared<RunFs>();
+  StockResult result = STOCK_POSTPONED;
+  if (mode != STOCK_HANDS_OFF) {
+    BoardFlash flash(spare);
+    const StockLayout layout = { spare->address, fs->address, fs->size };
+    result = moveStockSettings(flash, layout, mode);
+    setUnfinished(0);
+  }
+  switch (result) {
+    case STOCK_MOVED:       Serial.println("Moved from stock MeshCore: identity and settings kept."); break;
+    case STOCK_NO_IDENTITY: Serial.println("Moved from stock MeshCore: old identity unreadable, starting as a new node."); break;
     default: break;
   }
+  if (result == STOCK_POSTPONED) {
+    s_run_fs->started_with = s_run_fs->count();
+    return false;
+  }
+  s_run_fs.reset();
+  return true;
+}
+
+// While the move is unfinished: says so, and refuses what would destroy the
+// old identity. On a 4 MB board a Wi-Fi update would write over all of it.
+class UnfinishedMove : public RepeaterFeature {
+  unsigned long _said = 0;
+  bool _ever = false;
+
+  static bool is(const char* command, const char* what) { return strncmp(command, what, strlen(what)) == 0; }
+
+  void say() {
+    Serial.println("SETTINGS NOT MOVED FROM STOCK YET. Nothing on flash was lost.");
+    Serial.println(s_run_fs->started_with > 0 ? "Running on the old settings. Changes are lost at a restart."
+                                              : "The old settings can't be read now, so this is a temporary new node.");
+    Serial.println("Unplug the board and plug it in to try again. DON'T update it over Wi-Fi until it has worked.");
+  }
+public:
+  void loop(FILESYSTEM*) override {
+    if (_ever && millis() - _said < 60000) return;
+    _ever = true;
+    _said = millis();
+    say();
+  }
+  bool handleCommand(uint32_t, char* command, char* reply, const ClientInfo*, Stream*) override {
+    if (is(command, "settings")) {
+      strcpy(reply, "> NOT SAVED: settings not moved from stock yet. Power off and on to try again");
+      return true;
+    }
+    if (is(command, "start ota") || is(command, "erase") || is(command, "set prv.key")) {
+      strcpy(reply, "Err - not until the settings are moved from stock. Power off and on to try again, or update by USB");
+      return true;
+    }
+    return false;
+  }
+};
+
+}  // namespace
+
+// The file system the repeater should use.
+fs::FS* startSettings() {
+  if (settingsReady()) {
+    SPIFFS.begin(true);
+    return &SPIFFS;
+  }
+  static fs::FS run(s_run_fs);
+  return &run;
+}
+
+void addUnfinishedMove(RepeaterFeatures& features) {
+  static UnfinishedMove feature;
+  if (s_run_fs) features.add(feature);
 }
 
 #endif

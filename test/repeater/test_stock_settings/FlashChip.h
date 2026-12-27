@@ -26,32 +26,57 @@ struct Chip {
   long cut_at = -1;       // power fails during this operation, counted from 0
   Tear tear = TEAR_NOTHING;
   bool dead = false;
-  bool worn = false;      // writes and erases fail, but the power stays on
+  long fail_from = -1;    // writes and erases from this operation on fail, with the power on
+  uint32_t fail_lo = 0, fail_hi = UINT32_MAX;   // only the ones at these addresses
+  enum { FAIL_ALL, FAIL_ERASES, FAIL_WRITES } fail_what = FAIL_ALL;
+  bool fail_reads = false;
   long reads = 0;
+
+  // Going back to an earlier state, without a copy of the whole chip.
+  struct Saved { size_t undo; long ops, cut_at, fail_from; bool dead; };
+  std::vector<std::pair<uint32_t, Bytes>> undo;
+  bool keep_undo = false;
+  Saved save() { keep_undo = true; return { undo.size(), ops, cut_at, fail_from, dead }; }
+  void restore(const Saved& s) {
+    for (; undo.size() > s.undo; undo.pop_back()) std::copy(undo.back().second.begin(), undo.back().second.end(), mem.begin() + undo.back().first);
+    ops = s.ops; cut_at = s.cut_at; fail_from = s.fail_from; dead = s.dead;
+  }
 
   explicit Chip(size_t size) : mem(size, 0xFF) { }
 
   bool read(uint32_t addr, void* dest, uint32_t len) {
     reads++;
-    if (dead || (size_t)addr + len > mem.size()) return false;
+    if (dead || fail_reads || (size_t)addr + len > mem.size()) return false;
     memcpy(dest, &mem[addr], len);
     return true;
   }
   bool write(uint32_t addr, const void* src, uint32_t len) {   // can only clear bits
-    if (dead || worn || (size_t)addr + len > mem.size()) return false;
+    if (dead || (size_t)addr + len > mem.size() || fails(addr, FAIL_WRITES)) return false;
     const uint32_t n = done(len);
+    remember(addr, n);
     for (uint32_t i = 0; i < n; i++) mem[addr + i] &= ((const uint8_t*)src)[i];
     return !dead;
   }
   bool erase(uint32_t addr, uint32_t len) {
-    if (dead || worn || addr % 4096 || len % 4096 || (size_t)addr + len > mem.size()) return false;
+    if (dead || addr % 4096 || len % 4096 || (size_t)addr + len > mem.size() || fails(addr, FAIL_ERASES)) return false;
     const uint32_t n = done(len);
+    remember(addr, n);
     memset(&mem[addr], 0xFF, n);
     return !dead;
   }
   void powerOn() { dead = false; cut_at = -1; ops = 0; reads = 0; }
+  void repair() { fail_from = -1; fail_lo = 0; fail_hi = UINT32_MAX; fail_what = FAIL_ALL; fail_reads = false; }
 
 private:
+  void remember(uint32_t addr, uint32_t n) {
+    if (keep_undo && n) undo.push_back({ addr, Bytes(mem.begin() + addr, mem.begin() + addr + n) });
+  }
+  bool fails(uint32_t addr, int what) {
+    if (fail_from < 0 || ops < fail_from || addr < fail_lo || addr >= fail_hi) return false;
+    if (fail_what != FAIL_ALL && fail_what != what) return false;
+    ops++;
+    return true;
+  }
   uint32_t done(uint32_t len) {
     if (ops++ != cut_at) return len;
     dead = true;
@@ -125,6 +150,8 @@ struct Board : StockFlash {
   StockLayout layout;
   Spiffs ours;
   std::vector<int> steps;
+  std::map<std::string, Bytes> run;   // what a postponed move handed over
+  std::string run_name;
 
   Board(Chip& c, const StockLayout& l) : chip(c), layout(l), ours(c, l.new_addr, l.new_size) { }
 
@@ -150,5 +177,8 @@ struct Board : StockFlash {
     }
     return true;
   }
+  bool runFile(const char* name) override { run_name = name; run[run_name].clear(); return true; }
+  bool runData(const uint8_t* d, uint32_t n) override { run[run_name].insert(run[run_name].end(), d, d + n); return true; }
+  void runDrop() override { run.erase(run_name); }
   void onStep(StockStep s) override { steps.push_back(s); }
 };

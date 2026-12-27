@@ -22,8 +22,9 @@ struct StockLayout {
   bool overlaps() const { return new_addr < STOCK_FS_ADDR + STOCK_FS_SIZE; }
 };
 
-enum StockStep : uint8_t {   // in the order they happen. Used to test power cuts
-  STOCK_STEP_COPIED = 1,     // a checked copy is in the spare slot
+enum StockStep : uint8_t {   // in the order they happen
+  STOCK_STEP_BEGIN,          // a move is about to start, or carry on
+  STOCK_STEP_COPIED,         // a checked copy is in the spare slot
   STOCK_STEP_FORMATTED,      // our settings area is empty
   STOCK_STEP_FIRST_FILE,     // one file is in it
   STOCK_STEP_ALL_FILES,      // all files are in it, and read back the same
@@ -42,18 +43,41 @@ public:
   virtual bool newMatches(const char* name, uint32_t src_addr, uint32_t len) = 0;
   virtual void newClose() = 0;                                            // unmount
 
-  // Do these 96 bytes hold a private key and the public key that belongs to it?
+  // Do these 96 bytes hold a public key, and the private key it belongs to?
   virtual bool identityOk(const uint8_t id[96]) = 0;
+
+  // The move can't be finished now. These hand over the old files, one after
+  // the other, to run on from memory: a name, then its data in pieces.
+  virtual bool runFile(const char* name) = 0;
+  virtual bool runData(const uint8_t* data, uint32_t len) = 0;
+  virtual void runDrop() = 0;                                             // the last one isn't whole
+
   virtual void onStep(StockStep) { }
 };
 
 enum StockResult : uint8_t {
   STOCK_NONE,          // nothing to do: every normal start
-  STOCK_LEFT_ALONE,    // this board has settings of its own. Stock's were retired
-  STOCK_MOVED,         // identity and settings copied
+  STOCK_LEFT_ALONE,    // this board has settings of its own
+  STOCK_MOVED,         // identity and settings are in our area
   STOCK_NO_IDENTITY,   // stock's identity was damaged, so nothing was copied
-  STOCK_GAVE_UP,       // failed too often. Starts as a new node
+  STOCK_POSTPONED,     // not finished. Don't mount our area. The next start tries again
 };
 
+enum StockMode : uint8_t {
+  STOCK_TRY,
+  STOCK_READ_ONLY,     // write nothing: a move that's waiting is postponed
+  STOCK_HANDS_OFF,     // don't even look. Not for moveStockSettings()
+};
+
+// `crashes` is how many starts in a row crashed, or hung until a watchdog
+// stepped in, during the move. Power cuts don't count.
+inline StockMode stockModeAfter(uint32_t crashes) {
+  return crashes < 3 ? STOCK_TRY : crashes < 6 ? STOCK_READ_ONLY : STOCK_HANDS_OFF;
+}
+
 // Call before our settings area is mounted.
-StockResult moveStockSettings(StockFlash& flash, const StockLayout& layout);
+//
+// Whatever fails, and whenever the power goes, a whole copy of the identity
+// stays on flash. Stock's files and the copy are erased only once our area has
+// been read back and has the same identity.
+StockResult moveStockSettings(StockFlash& flash, const StockLayout& layout, StockMode mode = STOCK_TRY);

@@ -9,7 +9,7 @@
 #endif
 
 #ifdef KEEP_STOCK_SETTINGS
-  void keepStockSettings();
+  fs::FS* startSettings();   // see docs/keep_stock_settings.md
 #endif
 
 StdRNG fast_rng;
@@ -73,11 +73,12 @@ void setup() {
   IdentityStore store(InternalFS, "");
 #elif defined(ESP32)
   #ifdef KEEP_STOCK_SETTINGS
-  keepStockSettings();   // must come before the mount. See docs/keep_stock_settings.md
-  #endif
+  fs = startSettings();
+  #else
   SPIFFS.begin(true);
   fs = &SPIFFS;
-  IdentityStore store(SPIFFS, "/identity");
+  #endif
+  IdentityStore store(*fs, "/identity");
 #elif defined(RP2040_PLATFORM)
   LittleFS.begin();
   fs = &LittleFS;
