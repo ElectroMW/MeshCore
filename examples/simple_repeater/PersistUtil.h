@@ -16,6 +16,11 @@
 // costs one flash write instead of one per edit.
 #define LAZY_SAVE_DELAY_MS 3000
 
+// A failed save is tried again after the same delay, and then each failure in
+// a row doubles the wait, up to this.
+// Trying every 3 s for ever would wear the flash out.
+#define LAZY_SAVE_RETRY_MAX_MS 600000   // 10 minutes
+
 // Dirty flag plus write-back timer for one persisted config.
 //
 // Elapsed time is computed in uint32_t so that a millis() wrap is handled for a
@@ -24,24 +29,43 @@
 // actually has.
 class LazySave {
   bool dirty;
+  uint8_t fails;   // failed tries in a row since the last edit or success
   uint32_t dirty_since;
+  uint32_t delayMs() const {
+    const uint8_t doublings = fails == 0 ? 0 : (fails < 9 ? fails - 1 : 8);
+    const uint32_t ms = (uint32_t)LAZY_SAVE_DELAY_MS << doublings;
+    return ms < LAZY_SAVE_RETRY_MAX_MS ? ms : LAZY_SAVE_RETRY_MAX_MS;
+  }
 public:
-  LazySave() : dirty(false), dirty_since(0) {}
-  void markDirty() { dirty = true; dirty_since = millis(); }
+  LazySave() : dirty(false), fails(0), dirty_since(0) {}
+  // An edit. It's tried after the normal short delay, however many tries
+  // failed before it.
+  void markDirty() { dirty = true; fails = 0; dirty_since = millis(); }
   bool isDirty() const { return dirty; }
-  bool due() const { return dirty && (uint32_t)(millis() - dirty_since) >= LAZY_SAVE_DELAY_MS; }
+  bool due() const { return dirty && (uint32_t)(millis() - dirty_since) >= delayMs(); }
+
+  // For status replies.
+  uint8_t failures() const { return fails; }
+  uint32_t msToNextTry() const {
+    const uint32_t gone = (uint32_t)(millis() - dirty_since), wait = delayMs();
+    return dirty && gone < wait ? wait - gone : 0;
+  }
 
   // The config reached the disk. Only call this after a confirmed write.
-  void clear() { dirty = false; }
+  void clear() { dirty = false; fails = 0; }
 
-  // A save attempt failed: stay dirty, but wait out another full delay before
-  // trying again. Without this, due() stays true on every loop iteration and a
-  // full or failing filesystem is opened and truncated at firmware-loop speed.
-  void retryLater() { if (dirty) dirty_since = millis(); }
+  // A save attempt failed: stay dirty and wait longer before the next try.
+  // Without this, due() stays true on every loop iteration and a full or
+  // failing filesystem is opened and truncated at firmware-loop speed.
+  void retryLater() {
+    if (!dirty) return;
+    dirty_since = millis();
+    if (fails < 255) fails++;
+  }
 
   // Forget pending work entirely — a reload or a reset-to-defaults, which must
   // not inherit an edit the file no longer reflects.
-  void reset() { dirty = false; dirty_since = 0; }
+  void reset() { dirty = false; fails = 0; dirty_since = 0; }
 };
 
 // Config integrity is length-checked at the file level: a truncated file is
