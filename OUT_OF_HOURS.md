@@ -6,6 +6,11 @@ when each advert first becomes due. If that time falls outside the window, the
 firmware defers it to a random time inside the next window so nodes with the
 same schedule spread their transmissions.
 
+After every restart, the first periodic advert of each type goes out at its normal
+time, even outside the window. Only the ones after it wait. A node forgets a waiting
+advert when it restarts, so without this, one that restarts every day or has power only
+by day might never send any. It must still stay on for longer than its advert interval.
+
 Forwarding, manually triggered adverts, and the combined branch's amateur
 station ID timer keep their own behavior.
 
