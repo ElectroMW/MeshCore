@@ -242,6 +242,9 @@ public:
   virtual FilterRule* ruleAt(int index) = 0;
   virtual uint16_t publisherBit(int index) const = 0;
   virtual bool matchesChannel(int index, const mesh::GroupChannel& channel) = 0;
+  // The key of a channel the rule names and the owner hasn't stored, if its on-air
+  // tag is `tag`. The filter reads such a message for the overlay's rules only.
+  virtual bool unstoredChannel(int, uint8_t /*tag*/, mesh::GroupChannel&) const { return false; }
   virtual bool contentOnly(int) const { return false; }
   virtual bool customSender(int) const { return false; }
   virtual bool customText(int) const { return false; }
@@ -486,6 +489,12 @@ private:
   void billSaved(uint32_t est_air_ms) { air_saved_ms += est_air_ms; }
   bool regexMatches(const char* pattern, const char* subject);
   bool channelMatchesStore(const FilterRule* r, const mesh::GroupChannel& channel) const;
+  // The content half of a rule, on a message that has been read: channel, sender
+  // and text (NULL = the message has none). `overlay` < 0 for an owner's rule.
+  bool ruleMatchesContent(const FilterRule* r, int overlay, const mesh::GroupChannel& channel,
+                          const char* sender, const char* text, uint64_t now);
+  bool decideUnstoredChannel(const mesh::Packet* pkt, PacketHashCache& pkt_hash, uint64_t now,
+                             const RegionEntry* region, uint32_t est_air_ms, int count, uint8_t& action);
   // match gates + commit, shared by checkPacket()/checkContent(): run the prob
   // roll and the throttle gate; when the rule decides, record the hit, bill
   // the saved airtime, and store its action in `out`. Returns false when a

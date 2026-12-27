@@ -605,6 +605,8 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
   const int count = num_rules + (rule_overlay ? rule_overlay->ruleCount(now) : 0);
   uint16_t exempt = 0;
   for (int i = 0; i < count; i++) {
+    // The owner's rules have let it through. From here only the overlay's are left.
+    if (i == num_rules && decideUnstoredChannel(pkt, pkt_hash, now, region, est_air_ms, count - num_rules, action)) break;
     const bool local = i < num_rules;
     FilterRule* r = local ? &rules[i] : rule_overlay->ruleAt(i - num_rules);
     if (!r || !r->enabled || ruleIsDeferred(r) ||
@@ -645,6 +647,55 @@ bool FilterRules::regexMatches(const char* pattern, const char* subject) {
   return false;
 }
 
+bool FilterRules::ruleMatchesContent(const FilterRule* r, int overlay, const mesh::GroupChannel& channel,
+                                     const char* sender, const char* text, uint64_t now) {
+  const bool local = overlay < 0;
+  const uint8_t cp = contentPredicates(r);
+  if ((cp & FILTER_CONTENT_CHAN) &&
+      !(local ? channelMatchesStore(r, channel) : rule_overlay->matchesChannel(overlay, channel))) return false;
+  if ((cp & FILTER_CONTENT_SENDER) && (local || !rule_overlay->customSender(overlay)) &&
+      (!sender || !regexMatches(r->sender, sender))) return false;
+  if ((cp & FILTER_CONTENT_TEXT) && (local || !rule_overlay->customText(overlay)) &&
+      (!text || !regexMatches(r->text, text))) return false;
+  if (local || !rule_overlay->contentOnly(overlay)) return true;
+  return rule_overlay->matchesContent(overlay, sender, text, now) && !rule_overlay->shadowMatch(overlay);
+}
+
+// An overlay rule can name a channel the owner hasn't stored. Core has no key for
+// it, so the message arrives here unread, like any other unread one. It is read now,
+// for the overlay's rules only and after the owner's: no other rule, scorer, guard
+// or feature is told, and all of them go on treating it as unread. A message that
+// core did read never gets this far: checkPacket() answers from the stash.
+// Returns true if the message was read, with the overlay's decision in `action`.
+// Not inlined: its buffers would otherwise be on the stack for every packet.
+__attribute__((noinline)) bool FilterRules::decideUnstoredChannel(
+    const mesh::Packet* pkt, PacketHashCache& pkt_hash, uint64_t now, const RegionEntry* region,
+    uint32_t est_air_ms, int count, uint8_t& action) {
+  if (pkt->getPayloadType() != PAYLOAD_TYPE_GRP_TXT || !pkt->isRouteFlood() || pkt->payload_len < 1) return false;
+  mesh::GroupChannel channel;
+  uint8_t data[MAX_PACKET_PAYLOAD];
+  int len = 0;
+  for (int i = 0; i < count && len <= 0; i++) {
+    if (!rule_overlay->unstoredChannel(i, pkt->payload[0], channel)) continue;
+    len = mesh::Utils::MACThenDecrypt(channel.secret, data, &pkt->payload[1], pkt->payload_len - 1);
+  }
+  if (len <= 0) return false;
+
+  char sender[MAX_PACKET_PAYLOAD + 1];
+  char text[MAX_PACKET_PAYLOAD + 1];
+  bool has_text = false, has_sender = false;
+  parseGroupText(data, len, sender, sizeof(sender), text, sizeof(text), &has_text, &has_sender);
+  uint16_t exempt = 0;
+  for (int i = 0; i < count; i++) {
+    FilterRule* r = rule_overlay->ruleAt(i);
+    if (!r || !r->enabled || !overlayCanMatch(i, pkt, exempt)) continue;
+    if (!ruleMatchesPacket(r, pkt, PAYLOAD_TYPE_GRP_TXT, region, rssi_source)) continue;
+    if (!ruleMatchesContent(r, i, channel, has_sender ? sender : NULL, has_text ? text : NULL, now)) continue;
+    if (decideOrderedMatch(r, pkt_hash, now, est_air_ms, i, exempt, action)) break;
+  }
+  return true;
+}
+
 uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::GroupChannel& channel,
                                   const uint8_t* data, size_t len, const RegionEntry* region,
                                   uint32_t est_air_ms) {
@@ -680,17 +731,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
     FilterRule* r = local ? &rules[i] : rule_overlay->ruleAt(i - num_rules);
     if (!r || !r->enabled || (!local && !overlayCanMatch(i - num_rules, pkt, exempt))) continue;
     if (!ruleMatchesPacket(r, pkt, type, region, rssi_source)) continue;
-    uint8_t cp = contentPredicates(r);
-    if ((cp & FILTER_CONTENT_CHAN) &&
-        !(local ? channelMatchesStore(r, channel) : rule_overlay->matchesChannel(i - num_rules, channel))) continue;
-    const int overlay = i - num_rules;
-    if ((cp & FILTER_CONTENT_SENDER) && (local || !rule_overlay->customSender(overlay)) && (!parsed || !has_sender || !regexMatches(r->sender, sender))) continue;
-    if ((cp & FILTER_CONTENT_TEXT) && (local || !rule_overlay->customText(overlay)) && (!parsed || !has_text || !regexMatches(r->text, text))) continue;
-    if (!local && rule_overlay->contentOnly(overlay)) {
-      if (!rule_overlay->matchesContent(overlay, has_sender ? sender : nullptr,
-                                        has_text ? text : nullptr, now)) continue;
-      if (rule_overlay->shadowMatch(overlay)) continue;
-    }
+    if (!ruleMatchesContent(r, i - num_rules, channel, has_sender ? sender : NULL, has_text ? text : NULL, now)) continue;
     if (decideOrderedMatch(r, pkt_hash, now, est_air_ms, i - num_rules, exempt, verdict)) {
       rule_decided = true;
       break;
