@@ -140,14 +140,6 @@
         "reason": "stm32-flash",
         "over_by_bytes": 57632,
         "evidence": "GitHub build of noc-schema-01 360af4aa: linker says region FLASH overflowed by 57632 bytes"
-      },
-      {
-        "target": "LilyGo_TLora_V2_1_1_6_repeater",
-        "board": "LilyGo T-LoRa V2.1-1.6",
-        "role": "repeater",
-        "reason": "esp32-app-slot",
-        "over_by_bytes": 9737,
-        "evidence": "GitHub build of noc-schema-01 360af4aa: program size 1975817 bytes is greater than the maximum allowed 1966080 bytes (min_spiffs app slot)"
       }
     ],
     "noc-schema-02": [
