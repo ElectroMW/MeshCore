@@ -235,7 +235,9 @@ public:
   void saveIdentity(const mesh::LocalIdentity& new_id) override;
   void clearStats() override;
 
-  void handleCommand(uint32_t sender_timestamp, char* command, char* reply);
+  bool adminPasswordIsDefault() const;
+  void handleCommand(uint32_t sender_timestamp, char* command, char* reply,
+                     const ClientInfo* client = nullptr, Stream* usb = nullptr);
   void loop();
 
 #if defined(WITH_BRIDGE)

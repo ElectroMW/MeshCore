@@ -503,23 +503,32 @@ Refer to the node's manual for the correct settings to use.
 
 ---
 
-#### Sign an owner-proof challenge with this node's identity
+#### Sign an owner-proof challenge with this node's identity (repeater only)
 **Usage:** `identity sign <data_hex>`
 
 **Parameters:**
-- `data_hex`: 1-64 bytes encoded as hex
+- `data_hex`: 1-64 bytes encoded as hex. A site that wants proof gives you this.
 
-**Returns:** Ed25519 signature encoded as hex
+**Who can use it:**
+- **The USB serial console.** Returns `> <signature>`: 128 hex digits, lower case.
+- **A logged-in admin over the mesh.** Returns `> <signature> <admin key>`, where the last part is the first 8 bytes of that admin's public key as 16 hex digits. While the admin password is still the default, it answers `Error: the admin password is still the default. Change it first: password <new password>`.
 
-Verify against the node's public key and this exact 128-byte message.
+Anyone else, including a guest, a read-only or a read-write login, the Ethernet console and scripts, can't use it.
 
-1. ASCII `MeshCore owner proof v1` followed by one NUL byte.
-2. One byte containing the challenge length.
-3. The decoded challenge bytes, followed by zero bytes to reach 128 bytes.
+**A proof made over the mesh shows that an admin asked, not that they own the repeater.** Anyone with the admin password can make one. Changing the password doesn't remove admins who logged in before: `get acl` on the USB console lists them, and `setperm <public key> 0` removes one. A proof made over USB shows that someone had the repeater connected to their computer.
 
-This uses ordinary Ed25519 over the entire message. Earlier versions signed
-the decoded challenge directly. Verifiers for owner proofs must use the
-versioned message.
+**Checking a proof.** It's an ordinary Ed25519 signature, by the node's identity key, over exactly 128 bytes:
+
+| Bytes | From USB (v1) | Over the mesh (v2) |
+|---|---|---|
+| 0-23 | `MeshCore owner proof v1` and a NUL byte | `MeshCore owner proof v2` and a NUL byte |
+| 24 | Challenge length, 1-64 | The same |
+| 25-88 | The challenge, then zero bytes | The same |
+| 89 | 0 | 1 |
+| 90-97 | Zero bytes | First 8 bytes of the asking admin's public key |
+| 98-127 | Zero bytes | Zero bytes |
+
+The signed bytes of a MeshCore advert are at most 68, so a signature from this command is never one that a MeshCore packet accepts. Never accept a signature over the bare challenge. `owner_proof_vectors.json`, next to this command's test, has examples made with test keys.
 
 ---
 
