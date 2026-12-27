@@ -146,7 +146,8 @@ A rule can name a channel (field `07`) that you haven't added with `filter chan 
   to the filter, a feed rule can stop its messages being relayed, but the bot still sees and answers them. On a
   channel you have added, a message that a rule drops is hidden from the bot, as before.
 - **New names are counted only on channels you've added.** A rule that counts unfamiliar names (`15`), or slows
-  only those (`1B`), matches nothing elsewhere, because the scorer doesn't learn the names there and would call everyone new.
+  only those (`1B`), matches nothing elsewhere, because names are learned only there and everyone would be new.
+  `noc rules` ends such a rule with `channel=not-added` until you add the channel.
 - **Long names work too.** The name can have up to 31 bytes, and the key comes from its exact bytes, so capitals
   count. `filter chan add` takes names of up to 15.
 - **A readable channel is readable for every feed rule.** A rule on a tag and words (`06` with `02`, `03`, `12`,
@@ -219,6 +220,10 @@ packets by the first byte of a node's key, and for adverts and anonymous request
   let-through, and a block beside it would then stop more than was signed. The rules from before stay until
   they run out. This includes a let-through by channel tag while `chanhash` is `off`. The check covers one part, so a
   publisher keeps a block and its let-throughs in the same part.
+- A let-through that is accepted can still do nothing while the block beside it acts. One for a channel you
+  haven't added (`Public`, say) matches nothing until you add it, and one by channel tag matches nothing while
+  `chanhash` is turned `off` during its lease. The block goes on stopping what it names. Both are shown in
+  `noc rules`: `channel=not-added`, or the tag rule's count staying still.
 - Anything else wrong or new inside one rule leaves out that whole rule: a length, flag, value, combination or
   field this build doesn't know. The other rules apply. The repeater never drops only the field, because the
   rest of the rule would then match more than was signed. A rule that is left out takes no place.
@@ -260,16 +265,37 @@ Fields `19` to `1D` aim rules at spam that the repeater can't read, and limit wh
 
 - **Repeated blocks (`19`).** Stops messages on one channel tag that hold a given piece of encrypted data. A channel
   encrypts the same words the same way, so a repeated advert has the same data each time. It needs no key.
-- **Not readable here (`1A`).** Stops messages that no channel stored here can read, on one tag or from one first
-  repeater. The rule can also name up to four `#` channels to spare. Only the message's check is worked out for this:
-  nothing is decrypted, and your own filters, the spam scorer and the counters don't see it.
+- **Not readable here (`1A`).** Stops messages that no key held here can read, on one tag or from one first
+  repeater. That means your stored channels, the up to four `#` channels the rule names to spare (64 bytes for
+  the field at most), and every key a feature has saved: the bot's channel, the fleet's, and ham mode's `Public`
+  and tags, whether that feature is on or off. Only the message's check is worked out for this: nothing is
+  decrypted, and your own filters, the spam scorer and the counters don't see it. Core tries four keys for a
+  message at most. A feature's channel that shares its tag with four of your stored ones isn't tried by core,
+  so the feature never sees its messages, but the rule tries the saved key itself and leaves them alone.
 - **Allowance (`1B`).** Lets a number of messages through before slowing starts, for everyone together or for each
   first repeater by itself. The count for each first repeater is kept for 16 at a time, over all rules. When
-  those are in use, others share one allowance per rule. It can also slow only names the repeater
-  hasn't heard before. That does nothing while `filter spam` is off or still learning names, or on a
-  channel you haven't added, because the scorer never learns names there.
+  those are in use, others share one allowance per rule.
+- **Only names not heard before (`1B` with who = 1).** The repeater keeps its own memory of the names it hears on
+  channels you have added, while `filter` is on. The spam scorer, on, off or in shadow, makes no difference. A
+  name counts as heard once it's established, or after 2 minutes on probation:
+  - A new name goes on probation. Heard again at least 3 minutes after the first time, it's established.
+  - The memory has 112 places, about 1 KB of RAM. At most 96 are established, so at least 16 are always left
+    for probation. A new name takes a free place or the oldest on probation, never an established one, so a
+    flood of invented names can't push out the regulars.
+  - When no place is free, a first repeater with 4 names on probation replaces its own oldest. So a flood
+    through one repeater can't push out a new name that came by another. The path's first entry can be forged,
+    though, and a flood with invented first repeaters can still use every place on probation.
+  - With 96 established, a newly established name pushes out the one heard longest ago, 8 an hour at most.
+  - Names are kept as 32-bit hashes, keyed with a random value chosen at each start, so nobody can work out a
+    name that would be taken for a regular's. Neither is ever shown or saved.
+  - The memory is in RAM only. After a restart every name is new, and for the first hour no name is treated as
+    new, so the rule slows nobody.
+  - The limit: a name whose first message arrives during a flood through the same repeater is treated as new for
+    as long as the flood lasts. The allowance is all it gets.
+  - Nothing is learned on a channel you haven't added, so there the rule matches nothing.
 - **Routed packets (`1C`).** Lets a rule slow or count direct text messages and traces. It can't block them outright.
-  A packet sent again within a minute counts once.
+  A packet let through is remembered for 60 seconds, or until 16 more routed packets have been let through,
+  whichever comes first. Sent again while remembered, it counts once.
 - **Count only (`1D`).** Counts what the rule would have stopped, as `shadow` in `noc rules`, and stops nothing. Later
   rules still decide.
 
