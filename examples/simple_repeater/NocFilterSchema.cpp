@@ -428,6 +428,15 @@ bool holdsBlock(const NocRuleMatch& match, const mesh::Packet& packet) {
   return false;
 }
 
+// A let-through narrows a block, so leaving one out would let the block reach further than was
+// signed. Any action but 00 counts, known or not. The fields can already be told apart.
+bool mayLetThrough(const uint8_t* fields, size_t size) {
+  for (size_t at = 0; at < size; at += 2 + fields[at + 1]) {
+    if (fields[at] == 0x0C) return fields[at + 1] != 1 || fields[at + 2] != 0;
+  }
+  return false;
+}
+
 // Does `noc chanhash off` turn the rule off? 1A counts even without a tag, because it too acts
 // on channels nobody here can read.
 bool usesChannelTag(const FilterRule& rule, const NocRuleMatch& match) {
@@ -543,6 +552,7 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
         // of the part still applies.
         const bool tagOff = usesChannelTag(decoded, match) && !_filter.nocChannelHashEnabled();
         if (result == Decode::Skip || tagOff) {
+          if (mayLetThrough(bytes, fieldCount)) return false;
           operation = ClearRule;
           ++skipped;
         }
@@ -672,6 +682,12 @@ uint16_t NocFilterSchema::publisherBit(int index) const {
   return _publisherBits[_ordered[index]];
 }
 
+// The scorer learns names only on channels the owner stores. Anywhere else every name is new.
+bool NocFilterSchema::storedChannelsOnly(int index) const {
+  const NocRuleMatch& match = _slots[_ordered[index]].match;
+  return match.shadowFresh || match.onlyNewNames;
+}
+
 bool NocFilterSchema::contentOnly(int index) const {
   const NocRuleMatch& match = _slots[_ordered[index]].match;
   return match.nameBytes || match.literalMode || match.shadowFresh || match.onlyNewNames;
@@ -749,14 +765,6 @@ uint64_t& NocFilterSchema::allowanceFor(size_t slot, const mesh::Packet& packet,
   return unused->full;
 }
 
-// Has the owner stored a channel with this key, under any name?
-bool NocFilterSchema::stores(const uint8_t* secret) const {
-  for (int i = 0; i < _filter.getNumChannels(); ++i) {
-    if (memcmp(_filter.getChannel(i)->secret, secret, PUB_KEY_SIZE) == 0) return true;
-  }
-  return false;
-}
-
 // Can a channel this repeater stores, or one the rule spares, read the message? The stored
 // ones core has tried are answered by packetRead(). What's left is any it had no room for.
 // Not inlined: a hash and a key would otherwise be on the stack for every rule.
@@ -769,9 +777,9 @@ __attribute__((noinline)) bool NocFilterSchema::readable(const NocRuleMatch& mat
   }
   for (uint8_t i = 0; i < match.spared; ++i) {
     if (match.sparedTags[i] != tag) continue;
-    uint8_t secret[PUB_KEY_SIZE] = {};
-    memcpy(secret, match.data + i * CIPHER_KEY_SIZE, CIPHER_KEY_SIZE);
-    if (!stores(secret) && keyFits(secret, packet)) return true;   // a stored key has had its turn
+    mesh::GroupChannel channel{};
+    memcpy(channel.secret, match.data + i * CIPHER_KEY_SIZE, CIPHER_KEY_SIZE);
+    if (!_filter.storesChannel(channel) && keyFits(channel.secret, packet)) return true;   // a stored key has had its turn
   }
   return false;
 }
@@ -917,8 +925,6 @@ bool NocFilterSchema::lacksChannel(const Slot& slot) const {
 
 bool NocFilterSchema::matchesChannel(int index, const mesh::GroupChannel& channel) {
   const Slot& slot = _slots[_ordered[index]];
-  // Names are learned only on channels the owner stores. Anywhere else a regular would look new for ever.
-  if (slot.match.onlyNewNames && !stores(channel.secret)) return false;
   if (slot.match.hasName) {
     // Another feature, such as the bot, can hold the key of a channel the owner hasn't stored.
     mesh::GroupChannel derived;

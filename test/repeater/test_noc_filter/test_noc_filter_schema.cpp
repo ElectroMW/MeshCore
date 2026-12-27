@@ -373,7 +373,7 @@ TEST_F(NocFilterTest, UnsupportedRulesAndFutureRecordsDoNotRejectOtherRules) {
   ASSERT_EQ(send(all({0x13, 0xE3, 5, 0x36, 8, 2, 1, 0})), Result::Applied);
   ASSERT_EQ(send(all({0xE4, 2, 0x36, 0xFF,
                       0xE3, 8, 0x36, 8, 2, 1, 0, 0xFF, 1, 7,
-                      0xE3, 8, 0x37, 8, 2, 1, 0, 0x0C, 1, 2}),
+                      0xE3, 8, 0x37, 8, 2, 1, 0, 0x14, 1, 0}),
                  Epoch + 1), Result::Applied);
   EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_ALLOW);
   EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_DROP);
@@ -461,8 +461,8 @@ TEST_F(NocFilterTest, ForwardExemptsOnlyThisPublisherAndRespectsLocalRules) {
   EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);
   EXPECT_EQ(filter.getNumRules(), 1);
   EXPECT_EQ(local->action, FILTER_ACT_DROP);
-  leavesOut(all({0xE3, 12, 0x31, 8, 2, 1, 0, 0x0C, 1, 1, 4, 2, 60, 0}), Epoch + 5);
-  leavesOut(all({0xE3, 14, 0x31, 8, 2, 0x10, 0, 0x0C, 1, 1, 4, 2, 60, 0, 0x0A, 0}), Epoch + 6);
+  EXPECT_EQ(send(all({0xE3, 12, 0x31, 8, 2, 1, 0, 0x0C, 1, 1, 4, 2, 60, 0}), Epoch + 5), Result::Rejected);
+  EXPECT_EQ(send(all({0xE3, 14, 0x31, 8, 2, 0x10, 0, 0x0C, 1, 1, 4, 2, 60, 0, 0x0A, 0}), Epoch + 6), Result::Rejected);
 }
 
 TEST_F(NocFilterTest, LeaseEndpointsAndOrderOnlyRenewalKeepCountersAndThrottle) {
@@ -634,7 +634,6 @@ TEST_F(NocFilterTest, InvalidAdditiveFieldsLeaveOutOnlyTheirOwnRule) {
     all({0x13, 0xE0, 8, 0x31, 1, 1, 1, 0x16, 2, 3, 'a'}),
     all({0x13, 0xE0, 8, 0x31, 1, 1, 1, 0x17, 2, 2, 'a'}),
     all({0x13, 0xE0, 8, 0x31, 1, 1, 1, 0x18, 2, 2, 1}),
-    all({0x13, 0xE0, 9, 0x31, 1, 1, 1, 0x15, 0, 0x0C, 1, 1}),
   };
   uint32_t revision = Epoch;
   for (const auto& target : bad) {
@@ -642,6 +641,9 @@ TEST_F(NocFilterTest, InvalidAdditiveFieldsLeaveOutOnlyTheirOwnRule) {
     EXPECT_EQ(handler.ruleCount(millis()), 1);
     EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_DROP);
   }
+  // A let-through that isn't accepted refuses the part: without it a block would reach further.
+  EXPECT_EQ(send(all({0x13, 0xE0, 9, 0x31, 1, 1, 1, 0x15, 0, 0x0C, 1, 1}), revision, nullptr, nullptr, 1, nullptr, 0, 2),
+            Result::Rejected);
 }
 
 TEST_F(NocFilterTest, ExactNameListFollowsExactNameRulesForControlBytesAndUtf8) {
