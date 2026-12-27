@@ -11,6 +11,10 @@ struct NocRuleMatch {
   uint8_t data[64] = {};               // 07: the channel's name (hasName), up to 31 bytes and a zero
                                        // 09: the advert's public key (hasOrigin)
   uint16_t originThrottleSeconds = 0;  // 0A
+  uint16_t slowSeconds = 0;            // 04, when the allowance below is used in place of FilterRule::throttle
+  uint8_t allowance = 0;               // 1B: messages let through before slowing starts
+  uint8_t perRepeater = 0;             //     each first repeater has an allowance of its own
+  uint8_t onlyNewNames = 0;            //     only names not heard before are slowed
   uint8_t hasName = 0;
   uint8_t hasOrigin = 0;
   uint8_t literalMode = 0;             // 16
@@ -29,7 +33,7 @@ struct NocRuleMatch {
     return memcmp(this, &other, offsetof(NocRuleMatch, order)) == 0;
   }
 };
-static_assert(offsetof(NocRuleMatch, order) == 64 + 2 + 8, "NocRuleMatch::sameAs() compares padding");
+static_assert(offsetof(NocRuleMatch, order) == 64 + 2 * 2 + 11, "NocRuleMatch::sameAs() compares padding");
 
 class NocFilterSchema final : public NocFeedRules, public FilterRuleOverlay {
 public:
@@ -75,6 +79,15 @@ private:
     uint8_t key[CIPHER_KEY_SIZE];
     uint8_t keyTag;
     bool hasKey = false;
+    uint64_t allowanceFull = 0;   // when the rule's own allowance is full again
+  };
+
+  // What is left of one first repeater's allowance under one rule. Free once it's full again.
+  struct RepeaterAllowance {
+    uint64_t full = 0;
+    uint8_t repeater[4] = {};
+    uint8_t width = 0;
+    uint8_t slot = 0;
   };
 
   struct AdvertBudget {
@@ -90,11 +103,13 @@ private:
   uint8_t _ordered[MaxRules];
   uint16_t _publisherBits[MaxRules];
   AdvertBudget _advertBudgets[16];
+  RepeaterAllowance _repeaters[16];
   uint32_t _skipRevision = 0;
   uint8_t _skipPublisher[mesh::noc::PublicKeySize] = {};
   uint8_t _skipped = 0;
 
-  void clearAdvertBudgets(size_t slot);
+  void clearCounts(size_t slot);
+  uint64_t& allowanceFor(size_t slot, const mesh::Packet& packet, uint64_t now);
   void endRule(size_t index);
   bool derivedChannel(const Slot& slot, mesh::GroupChannel& channel) const;
   bool lacksChannel(const Slot& slot) const;

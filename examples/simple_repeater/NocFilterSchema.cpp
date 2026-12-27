@@ -7,6 +7,11 @@
 #include <helpers/UTF8Helpers.h>
 
 namespace {
+// Several rule fields as one mask.
+constexpr uint32_t these() { return 0; }
+template <typename... Rest>
+constexpr uint32_t these(uint8_t field, Rest... rest) { return uint32_t(1) << field | these(rest...); }
+
 constexpr uint8_t FloodRequests = 0x12;
 constexpr uint8_t FloodAdverts = 0x13;
 constexpr uint8_t ExtendedDrop = 0xE0;
@@ -17,6 +22,7 @@ constexpr uint8_t ShadowFresh = 0x15;
 constexpr uint8_t LiteralText = 0x16;
 constexpr uint8_t ExactNames = 0x17;
 constexpr uint8_t RenewOnDrop = 0x18;
+constexpr uint8_t Allowance = 0x1B;
 constexpr uint8_t CountOnly = 0x1D;
 constexpr uint8_t LastField = RenewOnDrop;
 constexpr uint32_t LeaseUnitMillis = 15 * 60 * 1000;
@@ -278,6 +284,12 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
         match.renewUnits = fields[0];
         match.maxUnits = fields[1];
         break;
+      case Allowance:
+        if (length != 3 || fields[0] > 1 || fields[1] > 1 || !fields[2] || fields[2] > 15) return Decode::Skip;
+        match.onlyNewNames = fields[0];
+        match.perRepeater = fields[1];
+        match.allowance = fields[2];
+        break;
       case CountOnly:
         if (length != 0) return Decode::Skip;
         match.countOnly = true;
@@ -291,8 +303,13 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
 
   const uint32_t tags = seen[0];
   const auto has = [tags](unsigned tag) { return (tags & (uint32_t(1) << tag)) != 0; };
+  const auto any = [tags](uint32_t fields) { return (tags & fields) != 0; };
   const bool stops = rule.action == FILTER_ACT_DROP;
   if (has(CountOnly) && (!stops || has(ShadowFresh) || has(RenewOnDrop))) return Decode::Skip;
+  if (has(Allowance)) {
+    if (!stops || !has(4) || any(these(10, ShadowFresh, RenewOnDrop))) return Decode::Skip;
+    if (match.onlyNewNames && (packetRule || any(these(2, 6, 0x12, LiteralText, ExactNames)))) return Decode::Skip;
+  }
   if ((has(EntryRelay) && has(0x0E)) || (has(2) && has(0x12)) ||
       (has(6) && has(0x13)) || (rule.action == FILTER_ACT_FORWARD && (has(4) || has(10)))) {
     return Decode::Skip;
@@ -302,6 +319,12 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
       (match.shadowFresh && (rule.action != FILTER_ACT_DROP || rule.throttle || rule.prob || match.renewUnits)) ||
       (match.renewUnits && (rule.action != FILTER_ACT_DROP || match.leaseUnits > match.maxUnits))) {
     return Decode::Skip;
+  }
+  if (rule.throttle && !has(10) && (has(Allowance) || match.countOnly)) {
+    // The filter's own throttle can't do this. Without 1B it's the same as an allowance of one.
+    if (!match.allowance) match.allowance = 1;
+    match.slowSeconds = rule.throttle;
+    rule.throttle = 0;
   }
   if (minimumWidth) {
     // Never let the local path matcher compare only part of a wire prefix.
@@ -322,7 +345,7 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
   } else {
     const bool alias = rule.chan_mask != 0, named = match.hasName;
     if ((unsigned)alias + (unsigned)named + (unsigned)hash != 1) return Decode::Skip;
-    if (!hash && !rule.sender[0] && !rule.text[0] && !rule.throttle && !rule.hops.flags &&
+    if (!hash && !rule.sender[0] && !rule.text[0] && !has(4) && !rule.hops.flags &&
         !rule.path.count && !rule.len.flags && !rule.regions[0] && !has(0x11) &&
         !has(0x12) && !match.shadowFresh && !match.countOnly) return Decode::Skip;
   }
@@ -455,7 +478,7 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
     // that drops have already extended.
     const uint64_t keptExpiry = (!changed && match.renewUnits) ? slot.expires : 0;
     if (changed) {
-      clearAdvertBudgets(entry.slot);
+      clearCounts(entry.slot);
       slot.rule = decoded;
       slot.match = match;
       slot.hasKey = hashtagKey(match.channel(), slot.key, slot.keyTag);
@@ -476,7 +499,7 @@ uint8_t NocFilterSchema::lastRuleField() { return LastField; }
 
 void NocFilterSchema::endRule(size_t index) {
   Slot& slot = _slots[index];
-  clearAdvertBudgets(index);
+  clearCounts(index);
   slot.expires = 0;
   slot.hasKey = false;
   memset(slot.key, 0, sizeof(slot.key));
@@ -531,7 +554,7 @@ uint16_t NocFilterSchema::publisherBit(int index) const {
 
 bool NocFilterSchema::contentOnly(int index) const {
   const NocRuleMatch& match = _slots[_ordered[index]].match;
-  return match.nameBytes || match.literalMode || match.shadowFresh;
+  return match.nameBytes || match.literalMode || match.shadowFresh || match.onlyNewNames;
 }
 
 bool NocFilterSchema::customSender(int index) const {
@@ -565,7 +588,7 @@ bool NocFilterSchema::matchesContent(int index, const char* sender, const char* 
     if (match.literalMode == 1 && !strstr(text, slot.rule.text)) return false;
     if (match.literalMode == 2 && strncmp(text, slot.rule.text, strlen(slot.rule.text)) != 0) return false;
   }
-  return !match.shadowFresh || (sender && _filter.isUnfamiliarName(sender, now / 1000));
+  return !(match.shadowFresh || match.onlyNewNames) || (sender && _filter.isUnfamiliarName(sender, now / 1000));
 }
 
 bool NocFilterSchema::shadowMatch(int index) {
@@ -583,10 +606,43 @@ void NocFilterSchema::recordDrop(int index, uint64_t now) {
   if (extended > slot.expires) slot.expires = extended;
 }
 
+// The allowance this packet counts against, as the time it's full again. Each one let through
+// moves that on by one step (field 04), so the allowance refills by one a step.
+// A flood of made-up repeaters can fill the table. It can't push out one still in use, and
+// whoever finds the table full shares the rule's own allowance.
+uint64_t& NocFilterSchema::allowanceFor(size_t slot, const mesh::Packet& packet, uint64_t now) {
+  Slot& rule = _slots[slot];
+  if (!rule.match.perRepeater || !packet.isRouteFlood() || !packet.getPathHashCount()) return rule.allowanceFull;
+  const uint8_t width = packet.getPathHashSize();
+  RepeaterAllowance* unused = nullptr;
+  for (RepeaterAllowance& entry : _repeaters) {
+    if (entry.full <= now) {
+      if (!unused) unused = &entry;
+    } else if (entry.slot == slot && entry.width == width && memcmp(entry.repeater, packet.path, width) == 0) {
+      return entry.full;
+    }
+  }
+  if (!unused) return rule.allowanceFull;
+  memcpy(unused->repeater, packet.path, width);
+  unused->width = width;
+  unused->slot = slot;
+  return unused->full;
+}
+
 // The rest of a rule fits the packet. Is there a reason to leave the packet alone after all?
 bool NocFilterSchema::skips(int index, PacketHashCache& hash, uint64_t now) {
   Slot& slot = _slots[_ordered[index]];
-  if (!slot.match.countOnly) return false;
+  const NocRuleMatch& match = slot.match;
+  if (match.allowance) {
+    const uint64_t step = uint64_t(match.slowSeconds) * 1000;
+    uint64_t& full = allowanceFor(_ordered[index], hash.packet(), now);
+    if (full < now) full = now;
+    if (full - now <= step * (match.allowance - 1)) {
+      full += step;
+      return true;
+    }
+  }
+  if (!match.countOnly) return false;
   slot.rule.hits++;   // what it would have stopped
   return true;
 }
@@ -620,10 +676,12 @@ bool NocFilterSchema::matchesVerifiedOrigin(int index, const uint8_t* advertKey)
          (advertKey && memcmp(slot.match.data, advertKey, mesh::noc::PublicKeySize) == 0);
 }
 
-void NocFilterSchema::clearAdvertBudgets(size_t slot) {
+void NocFilterSchema::clearCounts(size_t slot) {
   for (AdvertBudget& entry : _advertBudgets) {
     if (entry.until && entry.slot == slot) entry.until = 0;
   }
+  for (RepeaterAllowance& entry : _repeaters) if (entry.slot == slot) entry.full = 0;
+  _slots[slot].allowanceFull = 0;
 }
 
 bool NocFilterSchema::admitsAdvert(int index, const uint8_t* advertKey, uint64_t now) {
