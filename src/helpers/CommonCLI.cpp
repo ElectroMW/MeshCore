@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include "CommonCLI.h"
+#include "AtomicFile.h"
 #include "TxtDataHelpers.h"
 #include "AdvertDataHelpers.h"
 #include "TxtDataHelpers.h"
@@ -27,7 +28,33 @@ static bool isValidName(const char *n) {
   return true;
 }
 
+// The plain save removes or empties prefs.json before writing it, so a power cut
+// or a full filesystem at that moment loses every setting, the admin password
+// included. Here the old file stays until the new one is whole (AtomicFile.h).
+#if defined(NRF52_PLATFORM) || defined(ESP32)
+  #define PREFS_ATOMIC_SAVE 1
+  #define PREFS_FILE     "/prefs.json"
+  #define PREFS_TMP_FILE "/prefs.tmp"
+  struct PrefsOpenRead {
+    FILESYSTEM* fs;
+    File operator()(const char* path) const { return fs->open(path); }
+  };
+  struct PrefsOpenWrite {
+    FILESYSTEM* fs;
+    File operator()(const char* path) const {
+    #if defined(NRF52_PLATFORM)
+      return fs->open(path, FILE_O_WRITE);
+    #else
+      return fs->open(path, "w", true);
+    #endif
+    }
+  };
+#endif
+
 void CommonCLI::loadPrefs(FILESYSTEM* fs) {
+#ifdef PREFS_ATOMIC_SAVE
+  atomicJsonRecover(fs, PREFS_FILE, PREFS_TMP_FILE, PrefsOpenRead{fs});   // a save cut short
+#endif
   if (fs->exists("/prefs.json")) {
 #if defined(RP2040_PLATFORM)
     File file = fs->open("/prefs.json", "r");
@@ -141,6 +168,23 @@ void CommonCLI::loadPrefsInt(FILESYSTEM* fs, const char* filename) {  // Legacy 
 }
 
 bool CommonCLI::savePrefs(FILESYSTEM* fs) {
+  const bool saved = writePrefs(fs);
+  if (!saved) _save_failed = true;
+  return saved;
+}
+
+bool CommonCLI::writePrefs(FILESYSTEM* fs) {
+#ifdef PREFS_ATOMIC_SAVE
+  auto write = [this](File& file) { return _prefs->saveSerial(file); };
+#if defined(NRF52_PLATFORM)
+  // LittleFS keeps the old blocks until the file is closed, so the file can be
+  // written over itself. That's one write to the flash page holding the root
+  // directory. A power cut during such a write can lose the whole filesystem,
+  // and going through the temporary file takes several.
+  if (atomicJsonRewrite(fs, PREFS_FILE, PrefsOpenRead{fs}, PrefsOpenWrite{fs}, write)) return true;
+#endif
+  return atomicJsonSave(fs, PREFS_FILE, PREFS_TMP_FILE, PrefsOpenRead{fs}, PrefsOpenWrite{fs}, write);
+#else
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   fs->remove("/prefs.json");
   File file = fs->open("/prefs.json", FILE_O_WRITE);
@@ -155,6 +199,7 @@ bool CommonCLI::savePrefs(FILESYSTEM* fs) {
     return success;
   }
   return false;
+#endif
 }
 
 #define MIN_LOCAL_ADVERT_INTERVAL   60
@@ -181,6 +226,12 @@ uint8_t CommonCLI::buildAdvertData(uint8_t node_type, uint8_t* app_data) {
 }
 
 void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* reply) {
+  _save_failed = false;
+  runCommand(sender_timestamp, command, reply);
+  if (_save_failed) strcpy(reply, "Err - NOT SAVED: storage is full or failing. A restart brings the old settings back");
+}
+
+void CommonCLI::runCommand(uint32_t sender_timestamp, char* command, char* reply) {
     if (_prefs->getRadioPrefs()->handleCommand(command, sender_timestamp, reply)) {   // is a radio CLI command?
       if (_prefs->getRadioPrefs()->isDirty()) { savePrefs(); }
       return;

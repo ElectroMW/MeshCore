@@ -345,9 +345,12 @@ class CommonCLI {
   RegionMap* _region_map;
   ClientACL* _acl;
   char tmp[PRV_KEY_SIZE*2 + 4];
+  bool _save_failed = false;   // a save failed while a command ran
 
   mesh::RTCClock* getRTCClock() { return _rtc; }
   void savePrefs();
+  bool writePrefs(FILESYSTEM* _fs);
+  void runCommand(uint32_t sender_timestamp, char* command, char* reply);
   void loadPrefsInt(FILESYSTEM* _fs, const char* filename);
 
   void handleRegionCmd(char* command, char* reply);

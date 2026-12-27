@@ -222,6 +222,8 @@ Flags stay set until the node reboots or `clear stats` is run.
 
 ## Configuration
 
+If a changed setting can't be saved, the reply is `Err - NOT SAVED: ...` instead of `OK`. The change is in use, but the next restart brings the old settings back. The usual cause is full storage: `log erase` frees the space the packet log took.
+
 ### Radio
 
 #### View or change this node's radio parameters
