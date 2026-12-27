@@ -246,6 +246,8 @@ public:
   // The key of a channel the rule names and the owner hasn't stored, if its on-air
   // tag is `tag`. The filter reads such a message for the overlay's rules only.
   virtual bool unstoredChannel(int, uint8_t /*tag*/, mesh::GroupChannel&) const { return false; }
+  // The rule only makes sense on a channel the owner stores: it matches nothing elsewhere.
+  virtual bool storedChannelsOnly(int) const { return false; }
   virtual bool contentOnly(int) const { return false; }
   virtual bool customSender(int) const { return false; }
   virtual bool customText(int) const { return false; }
@@ -432,6 +434,12 @@ public:
   // Core tries four keys at most. Stored channels from this index on weren't offered to it
   // for the packet being received, so one of them may still be able to read it.
   int firstUntriedChannel() const { return first_untried_channel; }
+  // Is this channel, by its key, one the owner has stored? The scorer learns names on those.
+  bool storesChannel(const mesh::GroupChannel& channel) const;
+  // checkContent() just dropped a message on a channel the owner hasn't stored, and only an
+  // overlay rule wanted that. It isn't relayed, but the feature whose key read it still gets
+  // to see it: a feed mustn't silence the owner's bot.
+  bool droppedForOverlayOnly() const { return overlay_only_drop; }
 
   // Spam scorer (state lives in SpamScorer, RAM-only; config in fork store)
   SpamScorer& spamScorer() { return spam; }
@@ -498,6 +506,7 @@ private:
   void billSaved(uint32_t est_air_ms) { air_saved_ms += est_air_ms; }
   bool regexMatches(const char* pattern, const char* subject);
   bool channelMatchesStore(const FilterRule* r, const mesh::GroupChannel& channel) const;
+  bool overlay_only_drop = false;   // see droppedForOverlayOnly()
   // The content half of a rule, on a message that has been read: channel, sender
   // and text (NULL = the message has none). `overlay` < 0 for an owner's rule.
   bool ruleMatchesContent(const FilterRule* r, int overlay, const mesh::GroupChannel& channel,
