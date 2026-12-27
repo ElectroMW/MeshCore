@@ -317,6 +317,63 @@ TEST(Traffic, TheOwnersOwnRulesStillApplyToAProtectedPacket) {
   EXPECT_FALSE(n.forwards(p));
 }
 
+// The mark both tiers obey is set by FilterFeature, from what the relay protection says.
+TEST(Traffic, AProtectedGroupPacketIsNeitherScoredNorLearnedFrom) {
+  Node n;
+  n.cmd("filter spam shadow");
+  const uint32_t before = n.filter.getSpamScored();
+  mesh::GroupChannel chan;
+  memset(&chan, 0, sizeof(chan));
+  auto hear = [&](uint32_t salt) {
+    auto p = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, 60, 1, 3);
+    memcpy(&p.payload[3], &salt, 4);
+    auto t = makeGroupText("Operator", "status please");
+    n.filter_f.beforeReceive(&p);
+    n.filter_f.onGroupData(&p, PAYLOAD_TYPE_GRP_TXT, chan, t.data, t.len);
+    n.filter_f.afterReceive(&p);
+  };
+  n.mesh.protect = true;
+  hear(1);
+  EXPECT_EQ(n.filter.getSpamScored(), before);
+  n.mesh.protect = false;
+  hear(2);
+  EXPECT_EQ(n.filter.getSpamScored(), before + 1);
+}
+
+TEST(Traffic, TheFlowGuardDoesNotHoldAProtectedPacket) {
+  Node n;
+  n.cmd("filter flow hold");
+  mesh::GroupChannel chan;
+  memset(&chan, 0, sizeof(chan));
+  uint32_t salt = 0;
+  // Protected only when asked about forwarding, so that this is the call being tested.
+  auto passes = [&](uint8_t hub, uint8_t hash, uint8_t hops, bool protect) {
+    auto p = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, 67, 1, hops);
+    p.payload[0] = hash;
+    salt++;
+    memcpy(&p.payload[3], &salt, 4);
+    p.path[0] = hub;
+    n.filter_f.beforeReceive(&p);
+    n.filter_f.onGroupData(&p, PAYLOAD_TYPE_GRP_TXT, chan, p.payload, p.payload_len);
+    n.mesh.protect = protect;
+    const bool ok = n.filter_f.allowForward(&p);
+    n.mesh.protect = false;
+    n.filter_f.afterReceive(&p);
+    return ok;
+  };
+  // A day of ordinary traffic from 20 places, then a flood through one.
+  int held = 0;
+  for (int i = 0; i < 27 * 300; i++) {
+    g_mock_millis += 12000;
+    passes(0x10 + i % 20, 0x11, 5, false);
+    if (i >= 25 * 300) held += !passes(0xF1, 0x22, 6, false);
+  }
+  ASSERT_GT(held, 100);
+  EXPECT_TRUE(passes(0xF1, 0x22, 6, true));
+  EXPECT_FALSE(passes(0xF1, 0x22, 6, false));
+  n.cmd("filter flow reset");
+}
+
 // ----------------------------------------------------------- settings files
 
 static Bytes schema02() { return Bytes(kSchema02SettingsFile, kSchema02SettingsFile + sizeof kSchema02SettingsFile); }
