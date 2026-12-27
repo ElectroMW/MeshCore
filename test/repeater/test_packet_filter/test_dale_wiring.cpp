@@ -303,6 +303,29 @@ TEST(Traffic, AirtimeControlInShadowChangesNoRequestLimit) {
   EXPECT_EQ(passedWhenBusy("qos active", 10, 3), 2);   // a quarter at level 2
 }
 
+TEST(Traffic, ABudgetHoldsWhenMillisStartsAgain) {
+  Node n;
+  n.cmd("req budget 5"); n.cmd("req shadow");
+  auto ask = [&](int sender, int times) {
+    auto req = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ);
+    req.payload[1] = sender;
+    for (int i = 0; i < times; i++) n.traffic_f.allowForward(&req);
+  };
+  g_mock_millis = 0xFFFFFFFFu - 20000;   // 49.7 days, less 20 s
+  n.loop();
+  for (int sender = 1; sender < 100; sender++) ask(sender, 1);   // every place in the table is taken
+  g_mock_millis += 30000;
+  n.loop();
+  ask(100, 10);
+  EXPECT_NE(n.cmd("req").find("over budget 5;"), std::string::npos) << n.cmd("req");
+  g_mock_millis += 1000;
+  ask(101, 1);                           // takes the oldest place, which isn't sender 100's
+  g_mock_millis += 1000;
+  ask(100, 10);
+  EXPECT_NE(n.cmd("req").find("over budget 15;"), std::string::npos) << n.cmd("req");
+  EXPECT_EQ(n.cmd("req last").substr(0, 3), "0m ") << n.cmd("req last");
+}
+
 TEST(Traffic, WhenBusyRelaysWaitOrStopAndProtectedOnesDoNot) {
   Node n;
   n.cmd("qos active");
