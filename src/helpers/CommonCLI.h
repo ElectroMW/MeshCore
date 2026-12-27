@@ -295,6 +295,9 @@ public:
   void clearDirty() override { ConfigSerializer::clearDirty(); radio.clearDirty(); gps.clearDirty(); custom.clearDirty(); }
 };
 
+// The answer to a command whose setting is in use but could not be saved.
+#define CLI_ERR_NOT_SAVED "Err - NOT SAVED: storage is full or failing. A restart may bring the old settings back"
+
 class CommonCLICallbacks {
 public:
   virtual void savePrefs() = 0;

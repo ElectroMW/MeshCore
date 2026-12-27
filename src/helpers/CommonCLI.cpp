@@ -247,7 +247,7 @@ uint8_t CommonCLI::buildAdvertData(uint8_t node_type, uint8_t* app_data) {
 void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* reply) {
   _save_failed = false;
   runCommand(sender_timestamp, command, reply);
-  if (_save_failed) strcpy(reply, "Err - NOT SAVED: storage is full or failing. A restart may bring the old settings back");
+  if (_save_failed) strcpy(reply, CLI_ERR_NOT_SAVED);
 }
 
 void CommonCLI::runCommand(uint32_t sender_timestamp, char* command, char* reply) {

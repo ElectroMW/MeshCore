@@ -23,5 +23,6 @@ public:
   NodePrefs prefs;
   int saves = 0;
   NodePrefs* getNodePrefs() { return &prefs; }
-  void savePrefs() { saves++; }
+  bool save_fails = false;
+  bool trySavePrefs() { saves++; return !save_fails; }
 };
