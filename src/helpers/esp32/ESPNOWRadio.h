@@ -43,8 +43,9 @@ public:
   virtual bool getRxBoostedGainMode() const { return false; }
 
   uint32_t intID();
-  void setTxPower(uint8_t dbm);
+  void setTxPower(int8_t dbm);
   bool lastTxPowerOk() const { return _tx_power_ok; }
+  bool txPowerBusy() const { return false; }
 };
 
 #if ESPNOW_DEBUG_LOGGING && ARDUINO

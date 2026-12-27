@@ -83,6 +83,9 @@ protected:
   virtual bool isReceivingPacket() =0;
   virtual bool lastRxHadCRC() { return true; }
   virtual void doResetAGC();
+  // True for a radio that leaves receive, or cuts a packet off, when its power
+  // is set.
+  virtual bool txPowerNeedsStandby() const { return false; }
 
 public:
   // PowerSaving variant
@@ -127,6 +130,8 @@ public:
   uint32_t getRngSeed();
   void setTxPower(int8_t dbm);
   bool lastTxPowerOk() const { return _tx_power_ok; }
+  // The power can't be set until the packet being sent is out.
+  bool txPowerBusy() const;
 
   virtual float getCurrentRSSI() =0;
   virtual uint8_t getSpreadingFactor() const { return LORA_SF; }
