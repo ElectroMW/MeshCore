@@ -119,6 +119,17 @@ TEST_F(PowerTest, ReadsWhatBbnBrewSaved) {
   EXPECT_EQ(mesh.prefs.cpu_freq_mhz, 80);
 }
 
+// Amplifier power saving is off unless the owner's saved setting says otherwise.
+TEST_F(PowerTest, AmplifierSavingIsOffUnlessSavedOn) {
+  EXPECT_EQ(mesh.prefs.getRadioPrefs()->getFEMRxps(), 0);
+  TextStream without("{radio:{sf:8,rxps_en:1}}");
+  ASSERT_TRUE(mesh.prefs.loadSerial(without));
+  EXPECT_EQ(mesh.prefs.getRadioPrefs()->getFEMRxps(), 0);
+  TextStream with("{radio:{sf:8,fem_rxps:1}}");
+  ASSERT_TRUE(mesh.prefs.loadSerial(with));
+  EXPECT_EQ(mesh.prefs.getRadioPrefs()->getFEMRxps(), 1);
+}
+
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

@@ -76,6 +76,7 @@ public:
   RxPowerSavingConfig rxps;    // receive duty cycle, off by default
   uint8_t radio_fem_rxgain = 0; // LoRa FEM RX gain setting
   uint8_t radio_fem_txgain = 0; // LoRa FEM TX gain setting
+  uint8_t radio_fem_rxps = 0;   // LoRa FEM LNA off while the duty-cycled radio sleeps
   uint8_t path_hash_mode = 0;   // which path mode to use when sending
   uint8_t loop_detect = 0;
   uint8_t cad_enabled = 0;      // hardware Channel Activity Detection before TX (boolean)
@@ -103,6 +104,7 @@ private:
       def("agc_int", _parent->agc_reset_interval);
       def("hash_mode", _parent->path_hash_mode);
       def("multi_ack", _parent->multi_acks);
+      def("fem_rxps", _parent->radio_fem_rxps);
       def("rxps_en", _parent->rxps.enabled);
       def("rxps_rx_us", _parent->rxps.rx_us);
       def("rxps_sleep_us", _parent->rxps.sleep_us);
@@ -112,6 +114,9 @@ private:
   public:
     RadioPrefs(NodePrefs* parent) : _parent(parent) { }
     RxPowerSavingConfig* getRxPowerSavingConfig() override { return &_parent->rxps; }
+    uint8_t getFEMRxps() const override { return _parent->radio_fem_rxps; }
+    void setFEMRxps(uint8_t on) override { _parent->radio_fem_rxps = on; markDirty(); }
+    bool isPowerSavingEnabled() const override { return _parent->powersaving_enabled != 0; }
     // CommonRadioPrefs interface
     float getFreq() const override { return _parent->freq; }
     void setFreq(float f) override { _parent->freq = f; markDirty(); }
