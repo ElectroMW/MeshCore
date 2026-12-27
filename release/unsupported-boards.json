@@ -97,7 +97,7 @@
         "role": "companion",
         "reason": "companion-too-big",
         "over_by_bytes": 17109,
-        "evidence": "GitHub build of standard MeshCore v1.19.0 (cc2c3fa0): program size 1327829 bytes, limit 1310720"
+        "evidence": "GitHub build of standard MeshCore v1.19.0 (cc2c3fa0): program size 1327829 bytes, limit 1310720. Applies to BBN Brew once companions use the standard flash layout again"
       },
       {
         "target": "Station_G3_ESP32_companion_radio_ble",
@@ -105,21 +105,7 @@
         "role": "companion",
         "reason": "companion-too-big",
         "over_by_bytes": 18689,
-        "evidence": "GitHub build of standard MeshCore v1.19.0 (cc2c3fa0): program size 1329409 bytes, limit 1310720"
-      },
-      {
-        "target": "Heltec_mesh_solar_companion_radio_ble",
-        "board": "Heltec MeshSolar",
-        "role": "companion",
-        "reason": "companion-compile",
-        "evidence": "GitHub build of standard MeshCore v1.19.0 (cc2c3fa0): meshsolar logger.h defines NONE, which breaks InterfaceType in MultiSerialInterface.h"
-      },
-      {
-        "target": "Heltec_mesh_solar_companion_radio_usb",
-        "board": "Heltec MeshSolar",
-        "role": "companion",
-        "reason": "companion-compile",
-        "evidence": "GitHub build of standard MeshCore v1.19.0 (cc2c3fa0): meshsolar logger.h defines NONE, which breaks InterfaceType in MultiSerialInterface.h"
+        "evidence": "GitHub build of standard MeshCore v1.19.0 (cc2c3fa0): program size 1329409 bytes, limit 1310720. Applies to BBN Brew once companions use the standard flash layout again"
       }
     ],
     "noc-schema-01": [
