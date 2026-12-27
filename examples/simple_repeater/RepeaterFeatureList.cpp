@@ -50,5 +50,6 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
 
 
   // --- Other features of this fork ---
+  RepeaterFeature& hamFeature(); features.add(hamFeature());
 
 }
