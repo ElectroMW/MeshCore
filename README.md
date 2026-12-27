@@ -104,12 +104,6 @@ These boards use the STM32WL chip, which has 256 KB of program space. The repeat
 - **ST NUCLEO-WL55JC dev board** (`nucleo_wl55jc_repeater`): no repeater firmware (about 59 KB too big). Still in the release as companion radio and room server firmware.
 - **Tiny Relay** (`Tiny_Relay_repeater`): no repeater firmware (about 62 KB too big). Still in the release as companion radio firmware.
 
-### Boards whose firmware slot is too small
-
-The ESP32 on this board is set up with a 1.875 MB slot for the firmware, to leave room for storage on its 4 MB flash. The repeater firmware in this build is bigger than that slot.
-
-- **LilyGo T-LoRa V2.1-1.6** (`LilyGo_TLora_V2_1_1_6_repeater`): no repeater firmware (about 13 KB too big). Still in the release as companion radio and room server firmware.
-
 ### Companions that are too big for the board
 
 The Bluetooth companion firmware is bigger than the 1.25 MB slot these boards have for it. Standard MeshCore's own version is too big as well, and isn't in its releases either.
