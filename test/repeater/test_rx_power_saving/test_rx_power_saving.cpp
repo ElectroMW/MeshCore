@@ -288,7 +288,7 @@ TEST(RxPowerSaving, AutomaticPreambleRetunesAcrossSfBoundary) {
 
   ASSERT_TRUE(recalcRxPowerSavingFromLevel(5, 8, 250.0f, 0,
                                            &automatic_rx_us, &automatic_sleep_us));
-  ASSERT_TRUE(calcRxPowerSavingLevel(5, 8, 250.0f, 32,
+  ASSERT_TRUE(calcRxPowerSavingLevel(5, 8, 250.0f, 16,
                                      &explicit_rx_us, &explicit_sleep_us));
   EXPECT_EQ(automatic_rx_us, explicit_rx_us);
   EXPECT_EQ(automatic_sleep_us, explicit_sleep_us);
@@ -353,7 +353,7 @@ TEST(RxPowerSavingCLI, StoresAutomaticPreambleIntentForLevel) {
 
   uint32_t expected_rx_us = 0;
   uint32_t expected_sleep_us = 0;
-  ASSERT_TRUE(calcRxPowerSavingLevel(5, 8, 250.0f, 32,
+  ASSERT_TRUE(calcRxPowerSavingLevel(5, 8, 250.0f, 16,
                                      &expected_rx_us, &expected_sleep_us));
   EXPECT_EQ(config.rx_us, expected_rx_us);
   EXPECT_EQ(config.sleep_us, expected_sleep_us);
