@@ -18,6 +18,7 @@ public:
   RegionMap regions{keys};
   RegionMap& getRegionMap() { return regions; }
   RegionEntry* getRecvRegion() const { return nullptr; }
+  bool relayProtected(const mesh::Packet*) { return false; }
 #endif
   uint32_t getEstAirtimeFor(const mesh::Packet*) { return 250; }
 };
