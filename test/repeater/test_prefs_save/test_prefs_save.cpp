@@ -341,6 +341,81 @@ TEST(PrefsSave, ASecondCutDuringRecoveryLosesNothingEither) {
   EXPECT_GE(cases, 50);
 }
 
+// A board that has been in use: many files, rewrites that age the blocks, and five
+// saves behind it, so that /prefs.tmp is there and SPIFFS has to clean up blocks
+// during a save (moving /prefs.json and /prefs.tmp among them).
+static Chip usedBoard(int files, int churn, int saves) {
+  Chip chip(SZ);
+  { Spiffs s(chip, 0, SZ); s.format(); }
+  fs::FS fs(chip, SZ);
+  put(fs, "/identity/_main.id", std::string(96, 'i'));
+  put(fs, "/prefs.json", kBbnPrefs);
+  for (int i = 0; i < files; i++) put(fs, ("/log" + std::to_string(i)).c_str(), std::string(1000, 'l'));
+  for (int i = 0; i < churn; i++) put(fs, "/s_contacts", std::string(700 + i % 9 * 40, 'a'));
+  { Node n(&fs);
+    for (int i = 0; i < saves; i++) {
+      n.run(("set name Pre" + std::to_string(i)).c_str());
+      if (i % 3 == 0) put(fs, "/s_contacts", std::string(900, 'b'));
+    } }
+  fs.s.end();
+  chip.ops = 0;
+  return chip;
+}
+
+// The cut is swept over every flash operation of the save, on boards with 60 to
+// 80 files. The case that is counted and not hidden: a single cut can still lose
+// both copies when a clean-up is moving /prefs.json while /prefs.tmp is rewritten.
+TEST(PrefsSave, ACutOnAUsedBoardWithCleanUpsLosesNothingButARareCase) {
+  long cuts = 0, lost = 0;
+  std::string first;
+  for (int tear = 0; tear < 3; tear++) for (int files : { 60, 70 }) for (int churn : { 0, 40, 150 }) for (int saves : { 1, 5, 11, 23 }) for (const char* command : COMMANDS) {
+    const Chip base = usedBoard(files, churn, saves);
+    for (long k = 0;; k++) {
+      Chip chip = base;
+      std::string before, after;
+      { fs::FS fs(chip, SZ);
+        Node n(&fs);
+        before = changing(n.prefs);
+        chip.ops = 0; chip.cut_at = k; chip.tear = (Tear)tear;
+        n.run(command);
+        after = changing(n.prefs); }
+      const bool cut = chip.dead;
+      chip.powerOn();
+      if (!cut) break;
+      cuts++;
+      fs::FS fs(chip, SZ);
+      Node n(&fs);
+      const std::string got = changing(n.prefs);
+      if (!restIntact(n.prefs) || (got != before && got != after)) {
+        lost++;
+        if (first.empty()) first = std::string(command) + ", " + std::to_string(files) + " files, churn " + std::to_string(churn) + ", cut at op " + std::to_string(k);
+      }
+    }
+  }
+  printf("[ info ] used board: %ld cuts, %ld lost settings%s%s\n", cuts, lost, lost ? ", the first: " : "", first.c_str());
+  EXPECT_GT(cuts, 500);
+  EXPECT_LE(lost, 6);   // the one layout of the clean-up case; none of the others
+}
+
+// The reviewer's case: 60 files of 1,000 bytes, 150 rewrites of /s_contacts, five
+// saves, power cut at flash operation 219 of `set owner.info x`.
+TEST(PrefsSave, TheRecoveryCopyIsComparedWithTheSettingsItCameFrom) {
+  Chip chip = usedBoard(60, 150, 5);
+  std::string before, after;
+  { fs::FS fs(chip, SZ);
+    Node n(&fs);
+    before = changing(n.prefs);
+    chip.ops = 0; chip.cut_at = 219;
+    n.run(LONG_OWNER);   // the cut is in the start-up that follows: its copy of /prefs.tmp
+    after = changing(n.prefs); }
+  chip.powerOn();
+  fs::FS fs(chip, SZ);
+  Node n(&fs);
+  EXPECT_TRUE(restIntact(n.prefs));
+  const std::string got = changing(n.prefs);
+  EXPECT_TRUE(got == before || got == after) << got;
+}
+
 // A cut in one save and another in the save after it, which needs each of the
 // two copies to be hit once. Not part of what the fix promises: it is counted so
 // that the figure is known.

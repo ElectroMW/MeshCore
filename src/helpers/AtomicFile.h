@@ -34,8 +34,10 @@
 //
 // A cut during the write of <tmp> leaves <path> whole. A cut during the write of
 // <path> leaves <tmp> whole, which recovery copies, and another cut while it does
-// that leaves <tmp> still whole. Only two cuts in two different saves can
-// damage both.
+// that leaves <tmp> still whole. Two cuts in two different saves can damage both.
+// So can one cut, rarely: if a SPIFFS clean-up is moving <path> while <tmp> is
+// being rewritten, the cut can damage the two together (4 cut positions in about
+// 6,700, all in one layout of a board with 60 files; counted by the test).
 //
 // Templates over the filesystem and its open calls, so the same code runs on
 // each platform's FS class and in the native tests. `openRead(path)` and
@@ -205,6 +207,26 @@ bool atomicJsonCopy(FS* fs, const char* from, const char* to, OpenRead openRead,
   return ok;
 }
 
+// True when both files exist and hold the same bytes.
+template <typename FS, typename OpenRead>
+bool atomicFilesEqual(FS* fs, const char* a, const char* b, OpenRead openRead) {
+  if (!fs->exists(a) || !fs->exists(b)) return false;
+  auto x = openRead(a);
+  auto y = openRead(b);
+  bool same = x && y;
+  while (same) {
+    uint8_t p[32], q[32];
+    const int n = (int)x.read(p, sizeof(p));
+    const int m = (int)y.read(q, sizeof(q));
+    if (n <= 0 && m <= 0) break;
+    same = n == m;
+    for (int i = 0; same && i < n; i++) same = p[i] == q[i];
+  }
+  if (x) x.close();
+  if (y) y.close();
+  return same;
+}
+
 // ESP32: put right a save that a power cut stopped. Call at boot, before loading
 // <path>. <tmp> stays: it is the second copy, and is only ever written while
 // <path> is whole.
@@ -214,7 +236,15 @@ bool atomicJsonRecoverCopy(FS* fs, const char* path, const char* tmp, OpenRead o
   if (!atomicJsonFileComplete(fs, tmp, openRead)) return false;   // nothing to put right with
   // <path> is damaged and <tmp> is whole: <tmp> is not touched, so a cut here, or
   // another one while this runs again at the next start, loses nothing
-  return atomicJsonCopy(fs, tmp, path, openRead, openWrite) && atomicJsonFileComplete(fs, path, openRead);
+  // SPIFFS can hand out a page that it lists as free and that holds data, which
+  // garbles one page of the copy and leaves the brackets right: compare the bytes,
+  // try once more, and failing that leave <path> empty, so that loading reads <tmp>
+  for (int i = 0; i < 2; i++) {
+    if (atomicJsonCopy(fs, tmp, path, openRead, openWrite) && atomicFilesEqual(fs, tmp, path, openRead)) return true;
+  }
+  auto f = openWrite(path);
+  if (f) f.close();
+  return false;
 }
 
 // ESP32: the save described at the top. The old content stands until <tmp> is
