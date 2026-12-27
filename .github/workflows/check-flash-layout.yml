@@ -13,3 +13,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 .github/scripts/check_flash_layout.py
+      - run: python3 .github/scripts/check_keep_settings_flag.py

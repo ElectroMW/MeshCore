@@ -18,7 +18,16 @@
 
 #include "RepeaterFeatures.h"
 
+#ifdef KEEP_STOCK_SETTINGS
+  void addUnfinishedMove(RepeaterFeatures& features);   // StockSettingsEsp32.cpp
+#endif
+
 void addRepeaterFeatures(RepeaterFeatures& features) {
+
+#ifdef KEEP_STOCK_SETTINGS
+  // --- A move from stock that isn't finished: first, because it refuses some commands ---
+  addUnfinishedMove(features);   // adds nothing on a normal start
+#endif
 
   // --- Network control: first, so its messages get through whatever follows ---
   RepeaterFeature& nocFeature(); features.add(nocFeature());

@@ -107,7 +107,7 @@ for it to start, and longer after a full erase.
 
 ### From standard MeshCore over Wi-Fi (ESP32)
 
-This keeps your repeater's identity and settings. On some boards, flashing over USB doesn't:
+This keeps your repeater's identity and settings. On some boards, USB is less simple:
 [PARTITIONS.md](./PARTITIONS.md) lists them.
 
 1. Download the `--esp32-wifi-update.bin` file to a phone or laptop. You need to be close enough to the
@@ -148,7 +148,7 @@ a USB drive: copy the `--nrf52.uf2` file to it. If no drive appears, press **RES
 ### Over USB
 
 **ESP32 repeater already in service?** Look for it in [PARTITIONS.md](./PARTITIONS.md) first. If it's
-listed there, USB wipes its identity and settings.
+listed there, update it over Wi-Fi if you can. If you use USB, don't erase it, and leave it on for three minutes afterwards.
 
 1. Open the [flasher](https://meshcore-flasher.thebuzzard.uk) in Chrome or Edge. For **Firmware type**, choose
    the BBN Brew entry. Then choose this release and your board, connect the board, and follow the page.

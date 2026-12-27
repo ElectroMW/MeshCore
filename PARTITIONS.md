@@ -1,7 +1,8 @@
 # ESP32 repeaters: Wi-Fi or USB?
 
-**Moving one of the repeaters below from standard MeshCore? Update it over Wi-Fi, not USB.** Wi-Fi keeps
-its identity and settings. USB wipes them.
+**Moving one of the repeaters below from standard MeshCore? Update it over Wi-Fi if you can.** Wi-Fi keeps
+its identity and settings, and is the simplest way. USB keeps them too, but only **without an erase**, and the first start
+then has to copy them to a new place.
 
 The steps are in the [release notes](./RELEASE_NOTES.md#how-to-install). This page says which boards it
 matters for, and why.
@@ -33,14 +34,16 @@ On these repeaters, our USB file makes the firmware area bigger, which moves the
 
 - **Over Wi-Fi,** only the firmware is replaced. The areas stay where they were, so the repeater finds its
   identity and settings.
-- **Over USB,** the areas move. The repeater looks in the new place, finds nothing, and starts as a new one.
+- **Over USB,** the areas move. On its first start the new firmware copies the identity, settings, admin list and regions
+  from the old place to the new one. A full erase would destroy them first. How it works, and what can still go wrong:
+  [keep_stock_settings.md](docs/keep_stock_settings.md). This hasn't been tried on many boards yet.
 
 Our Wi-Fi files for these boards are small enough to fit the standard firmware area.
 
 ## After you've moved
 
-- **Moved over Wi-Fi? Stay on Wi-Fi** for later updates. If you ever flash the USB file, the identity and
-  settings are lost then. [Save the key](./RELEASE_NOTES.md#before-you-start) before you do.
+- **Moved over Wi-Fi? Stay on Wi-Fi** for later updates. If you ever flash the USB file, don't erase, and
+  [save the key](./RELEASE_NOTES.md#before-you-start) before you do.
 - **Flashed over USB?** The areas have already moved. Later updates over Wi-Fi or USB keep your identity and
   settings.
 
@@ -49,9 +52,14 @@ Our Wi-Fi files for these boards are small enough to fit the standard firmware a
 If the repeater won't start, or you can't use its Wi-Fi page:
 
 1. [Save the key and settings](./RELEASE_NOTES.md#before-you-start), if the repeater still answers.
-2. Flash the `--esp32.bin` file.
-3. [Put the key back](./RELEASE_NOTES.md#over-usb), restart, and enter your settings again.
-4. Send `get public.key` and check that it's the same as before, then put the repeater back in service.
+2. Flash the `--esp32.bin` file **without** erasing.
+3. Leave the power on for three minutes. The first start takes longer than usual, above all on the Station G2, Station G3
+   and T-Beam 1W. Then the repeater restarts once by itself.
+4. Send `get public.key` and check that it's the same as before. If it isn't,
+   [put the key back](./RELEASE_NOTES.md#over-usb), restart, and enter your settings again.
+
+If the serial console says `SETTINGS NOT MOVED FROM STOCK YET`, nothing is lost. Unplug the board and plug it in to try
+again. **Don't update it over Wi-Fi until the move has worked:** on a 4 MB board that can destroy the old identity.
 
 ## Going back to standard MeshCore
 
