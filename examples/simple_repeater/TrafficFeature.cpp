@@ -69,7 +69,7 @@ class TrafficFeature : public RepeaterFeature, public ForkNoLegacy {
   // mistaken for a retry loop. Each unique flood passes here once.
   bool requestRefused(const mesh::Packet* p) {
     const uint8_t t = p->getPayloadType();
-    const uint32_t now_s = millis() / 1000;
+    const uint32_t now_s = filterRules().uptimeSeconds();   // not millis(): it starts again after 49.7 days
     if ((t == PAYLOAD_TYPE_RESPONSE || t == PAYLOAD_TYPE_PATH) && p->payload_len >= 2) {
       _req->reply(now_s, p->payload[0], p->payload[1]);
       return false;
@@ -78,7 +78,7 @@ class TrafficFeature : public RepeaterFeature, public ForkNoLegacy {
     if (t != PAYLOAD_TYPE_REQ && !anon) return false;
     if (p->payload_len < (anon ? 33 : 2)) return false;
     return _req->check(now_s, &p->payload[1], anon ? 8 : 1, p->payload[0], p->getPathHashCount(),
-                       p->payload_len, anon, _qos ? _qos->getLevel() : 0);
+                       p->payload_len, anon, _qos && _qos_mode == QOS_MODE_ACTIVE ? _qos->getLevel() : 0);   // shadow only counts
   }
 
   void qosCommand(char* sub, char* reply) {
@@ -124,7 +124,7 @@ class TrafficFeature : public RepeaterFeature, public ForkNoLegacy {
       _save.markDirty();
       snprintf(reply, CLI_REPLY_MAX, "OK - req %s %ld", sub, v);
     } else if (strcmp(sub, "last") == 0) {
-      if (_req) _req->formatLast(reply, CLI_REPLY_MAX, millis() / 1000);
+      if (_req) _req->formatLast(reply, CLI_REPLY_MAX, filterRules().uptimeSeconds());
       else strcpy(reply, "req off");
     } else if (strcmp(sub, "reset") == 0) {
       if (_req) _req->reset();

@@ -284,6 +284,48 @@ TEST(Traffic, ABudgetIsEnforcedOnlyInDropModeAndNeverOnProtectedOrDirectPackets)
   EXPECT_EQ(refused(req), 0);
 }
 
+// How many of 30 requests from one sender pass, on a channel busy enough for level 2.
+static int passedWhenBusy(const char* qos, int budget, int sender) {
+  Node n;
+  n.cmd(qos);
+  n.cmd("req threshold 100"); n.cmd(("req budget " + std::to_string(budget)).c_str()); n.cmd("req drop");
+  n.busy(60, 900);
+  auto req = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ);
+  req.payload[1] = sender;
+  int passed = 0;
+  for (int i = 0; i < 30; i++) { req.payload[0] = i; passed += n.traffic_f.allowForward(&req); }
+  return passed;
+}
+
+TEST(Traffic, AirtimeControlInShadowChangesNoRequestLimit) {
+  EXPECT_EQ(passedWhenBusy("qos off", 10, 1), 10);
+  EXPECT_EQ(passedWhenBusy("qos shadow", 10, 2), 10);
+  EXPECT_EQ(passedWhenBusy("qos active", 10, 3), 2);   // a quarter at level 2
+}
+
+TEST(Traffic, ABudgetHoldsWhenMillisStartsAgain) {
+  Node n;
+  n.cmd("req budget 5"); n.cmd("req shadow");
+  auto ask = [&](int sender, int times) {
+    auto req = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ);
+    req.payload[1] = sender;
+    for (int i = 0; i < times; i++) n.traffic_f.allowForward(&req);
+  };
+  g_mock_millis = 0xFFFFFFFFu - 20000;   // 49.7 days, less 20 s
+  n.loop();
+  for (int sender = 1; sender < 100; sender++) ask(sender, 1);   // every place in the table is taken
+  g_mock_millis += 30000;
+  n.loop();
+  ask(100, 10);
+  EXPECT_NE(n.cmd("req").find("over budget 5;"), std::string::npos) << n.cmd("req");
+  g_mock_millis += 1000;
+  ask(101, 1);                           // takes the oldest place, which isn't sender 100's
+  g_mock_millis += 1000;
+  ask(100, 10);
+  EXPECT_NE(n.cmd("req").find("over budget 15;"), std::string::npos) << n.cmd("req");
+  EXPECT_EQ(n.cmd("req last").substr(0, 3), "0m ") << n.cmd("req last");
+}
+
 TEST(Traffic, WhenBusyRelaysWaitOrStopAndProtectedOnesDoNot) {
   Node n;
   n.cmd("qos active");
@@ -315,6 +357,63 @@ TEST(Traffic, TheOwnersOwnRulesStillApplyToAProtectedPacket) {
   EXPECT_TRUE(n.forwards(p));
   n.cmd("filter add type=data");
   EXPECT_FALSE(n.forwards(p));
+}
+
+// The mark both tiers obey is set by FilterFeature, from what the relay protection says.
+TEST(Traffic, AProtectedGroupPacketIsNeitherScoredNorLearnedFrom) {
+  Node n;
+  n.cmd("filter spam shadow");
+  const uint32_t before = n.filter.getSpamScored();
+  mesh::GroupChannel chan;
+  memset(&chan, 0, sizeof(chan));
+  auto hear = [&](uint32_t salt) {
+    auto p = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, 60, 1, 3);
+    memcpy(&p.payload[3], &salt, 4);
+    auto t = makeGroupText("Operator", "status please");
+    n.filter_f.beforeReceive(&p);
+    n.filter_f.onGroupData(&p, PAYLOAD_TYPE_GRP_TXT, chan, t.data, t.len);
+    n.filter_f.afterReceive(&p);
+  };
+  n.mesh.protect = true;
+  hear(1);
+  EXPECT_EQ(n.filter.getSpamScored(), before);
+  n.mesh.protect = false;
+  hear(2);
+  EXPECT_EQ(n.filter.getSpamScored(), before + 1);
+}
+
+TEST(Traffic, TheFlowGuardDoesNotHoldAProtectedPacket) {
+  Node n;
+  n.cmd("filter flow hold");
+  mesh::GroupChannel chan;
+  memset(&chan, 0, sizeof(chan));
+  uint32_t salt = 0;
+  // Protected only when asked about forwarding, so that this is the call being tested.
+  auto passes = [&](uint8_t hub, uint8_t hash, uint8_t hops, bool protect) {
+    auto p = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, 67, 1, hops);
+    p.payload[0] = hash;
+    salt++;
+    memcpy(&p.payload[3], &salt, 4);
+    p.path[0] = hub;
+    n.filter_f.beforeReceive(&p);
+    n.filter_f.onGroupData(&p, PAYLOAD_TYPE_GRP_TXT, chan, p.payload, p.payload_len);
+    n.mesh.protect = protect;
+    const bool ok = n.filter_f.allowForward(&p);
+    n.mesh.protect = false;
+    n.filter_f.afterReceive(&p);
+    return ok;
+  };
+  // A day of ordinary traffic from 20 places, then a flood through one.
+  int held = 0;
+  for (int i = 0; i < 27 * 300; i++) {
+    g_mock_millis += 12000;
+    passes(0x10 + i % 20, 0x11, 5, false);
+    if (i >= 25 * 300) held += !passes(0xF1, 0x22, 6, false);
+  }
+  ASSERT_GT(held, 100);
+  EXPECT_TRUE(passes(0xF1, 0x22, 6, true));
+  EXPECT_FALSE(passes(0xF1, 0x22, 6, false));
+  n.cmd("filter flow reset");
 }
 
 // ----------------------------------------------------------- settings files
@@ -439,4 +538,68 @@ TEST(LearnedFiles, NamesAreRemovedWhenTheSettingsCannotBeSaved) {
   for (int i = 0; i < 200; i++) { g_mock_millis += 1000; n.loop(); }
   EXPECT_FALSE(n.store->savePending());
   EXPECT_GE(n.filter.spamNamesNextSaveS(), 3600u);   // and it stays away for a good while
+}
+
+// Counts the times the name memory's file is written, by watching what is in it.
+struct NameWrites {
+  Node& n;
+  Bytes last;
+  int count = 0;
+  void look() {
+    auto it = n.fs.files.find(SPAM_NAMES_FILE);
+    if (it != n.fs.files.end() && it->second != last) { last = it->second; count++; }
+  }
+};
+
+TEST(LearnedFiles, ASpamLeaseThatKeepsLapsingDoesNotKeepWritingTheNames) {
+  Node n; FakeOverlay noc;
+  n.filter.setRuleOverlay(noc);
+  n.cmd("filter spam feed on");
+  NameWrites w{ n, {} };
+  mesh::GroupChannel chan;
+  memset(&chan, 0, sizeof(chan));
+  uint32_t salt = 0;
+  bool learned_kept = false;
+  // Ten days: the scorer is on for an hour in every hour and a half.
+  for (uint32_t minute = 0; minute < 10 * 24 * 60; minute++) {
+    noc.mode = minute % 90 < 61 ? SPAM_MODE_SHADOW : SPAM_MODE_OFF;
+    g_mock_millis += 60000;
+    n.loop();
+    auto p = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, 60, 1, 3);
+    salt++;
+    memcpy(&p.payload[3], &salt, 4);
+    auto t = makeGroupText(("Name" + std::to_string(salt)).c_str(), "hello there");
+    n.filter_f.beforeReceive(&p);
+    n.filter_f.onGroupData(&p, PAYLOAD_TYPE_GRP_TXT, chan, t.data, t.len);
+    n.filter_f.afterReceive(&p);
+    w.look();
+    if (n.filter.spamScorer().hasState() && n.filter.spamNamesLoaded()) learned_kept = true;
+  }
+  EXPECT_LE(w.count, 6);
+  EXPECT_GE(w.count, 4);      // but what it learns is still saved, about every two days
+  EXPECT_TRUE(learned_kept);
+}
+
+// Switched on again when a save is long due: not before there's something new to save.
+TEST(LearnedFiles, SwitchingTheScorerOnAgainDoesNotSaveAtOnce) {
+  Node n;
+  n.cmd("filter spam shadow");
+  n.loop();
+  NameWrites w{ n, {} };
+  n.cmd("filter spam off");
+  g_mock_millis += 100u * 3600 * 1000;
+  n.loop();
+  n.cmd("filter spam shadow");
+  mesh::GroupChannel chan;
+  memset(&chan, 0, sizeof(chan));
+  auto p = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, 60, 1, 3);
+  auto t = makeGroupText("Alice", "hello there");
+  n.loop();
+  n.filter_f.onGroupData(&p, PAYLOAD_TYPE_GRP_TXT, chan, t.data, t.len);
+  g_mock_millis += 60000;
+  n.loop(); w.look();
+  EXPECT_EQ(w.count, 0);
+  g_mock_millis += SPAM_NAMES_AGAIN_S * 1000u;
+  n.loop(); w.look();
+  EXPECT_EQ(w.count, 1);
 }

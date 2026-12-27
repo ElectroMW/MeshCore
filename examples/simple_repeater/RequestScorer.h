@@ -10,7 +10,7 @@
 //
 // A per-sender budget sits beside the model: a token bucket per sender hash
 // (REQ_BUDGET_PER_HOUR flooded requests an hour at QoS level 0, half at level
-// 1, a quarter at level 2). Direct-routed requests are never scored or counted.
+// 1, a quarter at level 2, never less than 1). Direct-routed requests are never scored or counted.
 //
 // State is fixed-size and RAM-only. Feature extraction is bit-exact with
 // ml/req/reqref.py, which produced the training features. No mesh

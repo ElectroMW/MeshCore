@@ -538,16 +538,27 @@ bool MyMesh::isLooped(const mesh::Packet* packet, const uint8_t max_counters[]) 
   return n >= max_counters[hash_size];
 }
 
-void MyMesh::sendFloodReply(mesh::Packet* packet, unsigned long delay_millis, uint8_t path_hash_size) {
+CliReplyScope MyMesh::replyScopeForRecv() {
   TransportKey req_scope;
   bool is_wildcard = recv_pkt_region != NULL && recv_pkt_region->isWildcard();
   bool req_scope_known = recv_pkt_region != NULL && !is_wildcard
                       && region_map.getTransportKeysFor(*recv_pkt_region, &req_scope, 1) > 0;
+  return makeReplyScope(req_scope_known, is_wildcard, req_scope.key, !default_scope.isNull());
+}
 
-  switch (mesh::chooseReplyScope(req_scope_known, is_wildcard, !default_scope.isNull())) {
-    case mesh::REPLY_SCOPE_REQUEST:
+void MyMesh::sendFloodReply(mesh::Packet* packet, unsigned long delay_millis, uint8_t path_hash_size) {
+  sendFloodReplyOn(replyScopeForRecv(), packet, delay_millis, path_hash_size);
+}
+
+void MyMesh::sendFloodReplyOn(const CliReplyScope& reply_scope, mesh::Packet* packet,
+                              unsigned long delay_millis, uint8_t path_hash_size) {
+  switch (reply_scope.scope) {
+    case mesh::REPLY_SCOPE_REQUEST: {
+      TransportKey req_scope;
+      memcpy(req_scope.key, reply_scope.key, sizeof(req_scope.key));
       sendFloodScoped(req_scope, packet, delay_millis, path_hash_size);   // reply with same scope as request
       break;
+    }
     case mesh::REPLY_SCOPE_DEFAULT:
       // requester's scope is unknown: DIRECT request (no transport codes), or code matched no Region.
       // un-scoped would be dropped at hop 0 by repeaters running flood.max.unscoped=0
@@ -605,6 +616,7 @@ const char *MyMesh::getLogDateTime() {
 }
 
 void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
+  features.onHeardRaw(snr, rssi, raw, len);
 #if MESH_PACKET_LOGGING
   Serial.print(getLogDateTime());
   Serial.print(" RAW: ");
@@ -1131,7 +1143,9 @@ void MyMesh::begin(FILESYSTEM *fs) {
 #endif
 
   radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
+  features.onRadioParams(_prefs.sf, _prefs.bw);
   radio_driver.setTxPower(_prefs.tx_power_dbm);
+  features.onTxPower(_prefs.tx_power_dbm);
 
   radio_driver.setRxBoostedGainMode(_prefs.rx_boosted_gain);
   MESH_DEBUG_PRINTLN("RX Boosted Gain Mode: %s",
@@ -1191,6 +1205,7 @@ void MyMesh::sendSelfAdvertisement(int delay_millis, bool flood) {
     } else {
       sendZeroHop(pkt, delay_millis);
     }
+    features.onSelfAdvert();
   } else {
     MESH_DEBUG_PRINTLN("ERROR: unable to create advertisement packet!");
   }
@@ -1230,6 +1245,7 @@ void MyMesh::dumpLogFile() {
 
 void MyMesh::setTxPower(int8_t power_dbm) {
   radio_driver.setTxPower(power_dbm);
+  features.onTxPower(power_dbm);
 }
 
 bool MyMesh::setRxBoostedGain(bool enable) {
@@ -1438,7 +1454,9 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
       strcpy(reply, "OK - Discover sent");
     }
   } else{
+    const bool sets_tx = memcmp(command, "set tx ", 7) == 0;   // goes straight to the radio, not through setTxPower()
     _cli.handleCommand(sender_timestamp, command, reply);  // common CLI commands
+    if (sets_tx) features.onTxPower(_prefs.tx_power_dbm);
   }
 }
 
@@ -1447,18 +1465,16 @@ void MyMesh::loop() {
   bridge.loop();
 #endif
 
+  features.beforeLoop(_fs);
   mesh::Mesh::loop();
 
   if (next_flood_advert && millisHasNowPassed(next_flood_advert)) {
-    mesh::Packet *pkt = createSelfAdvert();
-    uint32_t delay_millis = 0;
-    if (pkt) sendFloodScoped(default_scope, pkt, delay_millis, _prefs.path_hash_mode + 1);
+    sendSelfAdvertisement(0, true);
 
     updateFloodAdvertTimer(); // schedule next flood advert
     updateAdvertTimer();      // also schedule local advert (so they don't overlap)
   } else if (next_local_advert && millisHasNowPassed(next_local_advert)) {
-    mesh::Packet *pkt = createSelfAdvert();
-    if (pkt) sendZeroHop(pkt);
+    sendSelfAdvertisement(0, false);
 
     updateAdvertTimer(); // schedule next local advert
   }
@@ -1466,12 +1482,14 @@ void MyMesh::loop() {
   if (set_radio_at && millisHasNowPassed(set_radio_at)) { // apply pending (temporary) radio params
     set_radio_at = 0;                                     // clear timer
     radio_driver.setParams(pending_freq, pending_bw, pending_sf, pending_cr);
+    features.onRadioParams(pending_sf, pending_bw);
     MESH_DEBUG_PRINTLN("Temp radio params");
   }
 
   if (revert_radio_at && millisHasNowPassed(revert_radio_at)) { // revert radio params to orig
     revert_radio_at = 0;                                        // clear timer
     radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
+    features.onRadioParams(_prefs.sf, _prefs.bw);
     MESH_DEBUG_PRINTLN("Radio params restored");
   }
 
@@ -1537,5 +1555,5 @@ bool MyMesh::hasPendingWork() const {
 #if defined(WITH_BRIDGE)
   if (bridge.isRunning()) return true;  // bridge needs WiFi radio, can't sleep
 #endif
-  return _mgr->getOutboundTotal() > 0;
+  return _mgr->getOutboundTotal() > 0 || features.needsAwake();
 }

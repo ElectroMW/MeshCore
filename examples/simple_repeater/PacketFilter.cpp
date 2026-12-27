@@ -260,6 +260,12 @@ void FilterRules::onForwardAllowed(const mesh::Packet* pkt, uint32_t now_millis)
   limiter.recordForward(pkt, uptimeMillis(now_millis));
 }
 
+bool FilterRules::needsRssi() const {
+  if (!enabled) return false;
+  for (int i = 0; i < num_rules; i++) if (rules[i].enabled && rules[i].rssi.flags != 0) return true;
+  return false;
+}
+
 void FilterRules::resetStats() {
   limiter.resetDrops();
   budget_aborts = 0;
@@ -587,7 +593,7 @@ static bool peerMatches(const FilterRule* r, const mesh::Packet* pkt, uint8_t pa
 
 // Evaluate the packet-level predicates of one rule (shared by both phases).
 static bool ruleMatchesPacket(const FilterRule* r, const mesh::Packet* pkt, uint8_t payload_type,
-                              const RegionEntry* region) {
+                              const RegionEntry* region, FilterRssiFn rssi_source) {
   uint16_t type_all = ruleTypeMask(r);
   if (type_all != 0 && !(type_all & (1 << payload_type))) return false;
 
@@ -611,10 +617,13 @@ static bool ruleMatchesPacket(const FilterRule* r, const mesh::Packet* pkt, uint
 
   if (r->snr.flags != 0 && !intervalMatches(r->snr, (int16_t)lroundf(pkt->getSNR() * 4.0f))) return false;
 
-  // An rssi condition is carried from a rule saved by an older build, never
-  // applied. Dropping the condition would make the rule match more packets
-  // than its owner meant, so the rule matches nothing instead.
-  if (r->rssi.flags != 0) return false;
+  // Without a source an rssi condition is carried from a rule saved by another
+  // build, never applied. Dropping the condition would make the rule match more
+  // packets than its owner meant, so the rule matches nothing instead.
+  if (r->rssi.flags != 0) {
+    int16_t dbm;
+    if (!rssi_source || !rssi_source(pkt, dbm) || !intervalMatches(r->rssi, dbm)) return false;
+  }
 
   if (r->hash_size_mask != 0 &&
       !(r->hash_size_mask & (1 << (pkt->getPathHashSize() - 1)))) return false;
@@ -671,7 +680,7 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
     if (!r || !r->enabled || ruleIsDeferred(r) ||
         (!local && (rule_overlay->contentOnly(i - num_rules) ||
                     !overlayCanMatch(i - num_rules, pkt, exempt)))) continue;   // deferred rules decide on decrypted content
-    if (!ruleMatchesPacket(r, pkt, payload_type, region)) continue;
+    if (!ruleMatchesPacket(r, pkt, payload_type, region, rssi_source)) continue;
     if (!local && pkt == verified_advert_packet &&
         rule_overlay->admitsAdvert(i - num_rules, pkt->payload, now)) continue;
     if (decideOrderedMatch(r, pkt_hash, now, est_air_ms, i - num_rules, exempt, action)) break;
@@ -845,7 +854,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
     const bool local = i < num_rules;
     FilterRule* r = local ? &rules[i] : rule_overlay->ruleAt(i - num_rules);
     if (!r || !r->enabled || (!local && !overlayCanMatch(i - num_rules, pkt, exempt))) continue;
-    if (!ruleMatchesPacket(r, pkt, type, region)) continue;
+    if (!ruleMatchesPacket(r, pkt, type, region, rssi_source)) continue;
     uint8_t cp = contentPredicates(r);
     if ((cp & FILTER_CONTENT_CHAN) &&
         !(local ? channelMatchesStore(r, channel) : rule_overlay->matchesChannel(i - num_rules, channel))) continue;
@@ -1875,17 +1884,20 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
     else { strcpy(reply, cliErrValue); return false; }
     return true;
   }
-  if (strcmp(key, "rssi") == 0) {
+  if (strcmp(key, "rssi") == 0 && !filter.canMatchRssi()) {
     // Rules saved by an older build may still carry an rssi condition; this
     // build keeps them but cannot apply one, so it will not create another.
     strcpy(reply, "Err - rssi is not supported in this build");
     return false;
   }
-  if (strcmp(key, "hops") == 0 || strcmp(key, "len") == 0 || strcmp(key, "snr") == 0) {
-    const IvUnit unit = strcmp(key, "snr") == 0 ? IV_SNR_DB : IV_UNSIGNED;
+  if (strcmp(key, "hops") == 0 || strcmp(key, "len") == 0 || strcmp(key, "snr") == 0 ||
+      strcmp(key, "rssi") == 0) {
+    const IvUnit unit = strcmp(key, "snr") == 0 ? IV_SNR_DB
+                        : strcmp(key, "rssi") == 0 ? IV_DBM : IV_UNSIGNED;
     Interval* iv = strcmp(key, "hops") == 0 ? &r->hops
                    : strcmp(key, "len") == 0 ? &r->len
-                                             : &r->snr;
+                   : strcmp(key, "snr") == 0 ? &r->snr
+                                             : &r->rssi;
     if (!parseInterval(val, *iv, unit)) {
       strcpy(reply, cliErrValue);
       return false;
@@ -2378,7 +2390,7 @@ static bool formatRuleBody(FilterRules& filter, const FilterRule* r, CliBuf& buf
   buf.add("%s%s", r->enabled ? "" : "disabled ",
           r->action == FILTER_ACT_DROP ? "drop" : "forward");
   // Straight after the action, so a long rule cut short still says it is not applied.
-  if (r->rssi.flags) buf.add(" unsupported");
+  if (r->rssi.flags && !filter.canMatchRssi()) buf.add(" unsupported");
 
   char field[FILTER_PRED_FIELD_MAX];
 
@@ -2487,7 +2499,7 @@ static bool formatRuleBody(FilterRules& filter, const FilterRule* r, CliBuf& buf
   }
   if (r->rssi.flags) {
     formatInterval(r->rssi, ivs, sizeof(ivs), IV_DBM);
-    snprintf(field, sizeof(field), " rssi=%s", ivs);   // carried, never applied
+    snprintf(field, sizeof(field), " rssi=%s", ivs);
     if (!addField(buf, field)) return abbreviateRuleBody(buf);
   }
   if (r->regions[0]) {

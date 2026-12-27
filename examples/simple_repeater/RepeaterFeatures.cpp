@@ -18,6 +18,10 @@ void RepeaterFeatures::begin(MyMesh& mesh, FILESYSTEM* fs) {
   for (int i = 0; i < _num; i++) _items[i]->begin(fs);
 }
 
+void RepeaterFeatures::beforeLoop(FILESYSTEM* fs) {
+  for (int i = 0; i < _num; i++) _items[i]->beforeLoop(fs);
+}
+
 void RepeaterFeatures::loop(FILESYSTEM* fs) {
   for (int i = 0; i < _num; i++) _items[i]->loop(fs);
   _store.loop(fs);
@@ -98,6 +102,18 @@ void RepeaterFeatures::onAdvert(mesh::Packet* packet, const mesh::Identity& id, 
   for (int i = 0; i < _num; i++) _items[i]->onAdvert(packet, id, timestamp);
 }
 
+void RepeaterFeatures::onHeardRaw(float snr, float rssi, const uint8_t* raw, int len) {
+  for (int i = 0; i < _num; i++) _items[i]->onHeardRaw(snr, rssi, raw, len);
+}
+
+void RepeaterFeatures::onTxPower(int8_t dbm) {
+  for (int i = 0; i < _num; i++) _items[i]->onTxPower(dbm);
+}
+
+void RepeaterFeatures::onSelfAdvert() {
+  for (int i = 0; i < _num; i++) _items[i]->onSelfAdvert();
+}
+
 void RepeaterFeatures::beforeReceive(mesh::Packet* packet) {
   for (int i = 0; i < _num; i++) _items[i]->beforeReceive(packet);
 }
@@ -118,6 +134,17 @@ bool RepeaterFeatures::confirmForward(const mesh::Packet* packet) {
     if (!_items[i]->confirmForward(packet)) return false;
   }
   return true;
+}
+
+void RepeaterFeatures::onRadioParams(uint8_t sf, float bw) {
+  for (int i = 0; i < _num; i++) _items[i]->onRadioParams(sf, bw);
+}
+
+bool RepeaterFeatures::needsAwake() const {
+  for (int i = 0; i < _num; i++) {
+    if (_items[i]->needsAwake()) return true;
+  }
+  return false;
 }
 
 bool RepeaterFeatures::relayProtected(const mesh::Packet* packet) {

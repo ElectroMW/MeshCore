@@ -59,9 +59,13 @@ void FilterRules::loadSpamState(FILESYSTEM* fs) {
 }
 
 void FilterRules::loadSpamNames(FILESYSTEM* fs) {
-  spam_names_saved_s = uptimeSeconds();
-  spam_names_wait_s = SPAM_NAMES_FIRST_S;
-  spam_names_failed = false;
+  // The hour before the first save is once per start. A spam lease that lapses
+  // and comes back would otherwise have the file written every time.
+  spam_on_s = uptimeSeconds();
+  if (!spam_names_timed) {
+    spam_names_timed = true;
+    spam_names_saved_s = spam_on_s;
+  }
   char path[64];
   PersistLoadSource src = chooseConfigToLoad(fs, SPAM_NAMES_FILE, spamNamesValidate, NULL, path, sizeof(path));
   if (src == PERSIST_LOAD_NONE) return;   // first boot: the scorer warms up before dropping
@@ -216,7 +220,8 @@ void FilterRules::loopLearned(FILESYSTEM* fs) {
   if (enabled) flow.tick(uptimeSeconds());
   if (enabled && flow.stateDue(uptimeSeconds())) flow.stateSaved(uptimeSeconds(), saveFlowState(fs));
   loadSpamState(fs);   // the scorer was just switched on: its memory is allocated only then
-  if (spam.hasState() && uptimeSeconds() - spam_names_saved_s >= spam_names_wait_s) {
+  if (spam.hasState() && uptimeSeconds() - spam_names_saved_s >= spam_names_wait_s &&
+      uptimeSeconds() - spam_on_s >= SPAM_NAMES_AGAIN_S) {
     spam_names_saved_s = uptimeSeconds();
     if (spam.getScored() == spam_names_mark && !spam_names_failed) {
       spam_names_wait_s = SPAM_NAMES_SAVE_S;   // nothing was scored since the last save: nothing to write
@@ -242,6 +247,7 @@ bool FilterRules::dropLearned(FILESYSTEM* fs) {
     if (fs->exists(name) && fs->remove(name)) any = true;
   }
   if (any) {   // leave the space free for a good while
+    spam_names_timed = true;
     spam_names_saved_s = uptimeSeconds();
     spam_names_wait_s = SPAM_NAMES_RETRY_MAX_S;
     spam_names_failed = true;
