@@ -24,6 +24,9 @@ public:
   virtual void setup(MyMesh& mesh, ForkConfig& store) { }
   virtual void begin(FILESYSTEM* fs) { }
 
+  // Once per main loop pass, before the mesh handles any packets.
+  virtual void beforeLoop(FILESYSTEM* fs) { }
+
   // Once per main loop pass, after the mesh has handled its packets.
   virtual void loop(FILESYSTEM* fs) { }
 
@@ -51,6 +54,16 @@ public:
   // An advert whose signature has been checked.
   virtual void onAdvert(mesh::Packet* packet, const mesh::Identity& id, uint32_t timestamp) { }
 
+  // The bytes of everything the radio received, just before onHeard() below.
+  virtual void onHeardRaw(float snr, float rssi, const uint8_t* raw, int len) { }
+
+  // The owner's transmit power has just been written to the radio: at start-up,
+  // and whenever it's set. The radio driver knows whether that worked.
+  virtual void onTxPower(int8_t dbm) { }
+
+  // This node has just queued an advert of its own.
+  virtual void onSelfAdvert() { }
+
   // Around the handling of one received packet.
   virtual void beforeReceive(mesh::Packet* packet) { }
   virtual void afterReceive(mesh::Packet* packet) { }
@@ -60,6 +73,31 @@ public:
   // stops the relay, and later features are not asked.
   virtual bool allowForward(const mesh::Packet* packet) { return true; }
   virtual bool confirmForward(const mesh::Packet* packet) { return true; }
+
+  // The radio has just been given these settings: at start-up, and when
+  // temporary ones begin and end.
+  virtual void onRadioParams(uint8_t sf, float bw) { }
+
+  // Asked before the board sleeps to save power. Return true to keep it awake.
+  virtual bool needsAwake() const { return false; }
+
+  // Is this relay one that must get through? A feature that knows, such as one that
+  // checks signatures, answers true. A feature that would delay, drop or cancel a
+  // relay to save airtime asks MyMesh::relayProtected() first and leaves it alone.
+  // The owner's own filter rules don't ask: they apply to everything.
+  virtual bool protectsRelay(const mesh::Packet* packet) { return false; }
+
+  // The random wait before a relay is multiplied by the largest answer. 1 leaves it as it is.
+  virtual uint8_t relayDelayFactor(const mesh::Packet* packet) { return 1; }
+
+  // A packet, ours or a relay, is about to be sent. Return false to drop it instead.
+  // The first feature to return false stops it, and later features are not asked.
+  virtual bool beforeTransmit(mesh::Packet* packet) { return true; }
+
+  // Every packet the radio decoded, copies of one already seen included, before it's
+  // handled; and every packet sent. `len` is the bytes on air.
+  virtual void onHeard(const mesh::Packet* packet, int len) { }
+  virtual void onSent(const mesh::Packet* packet, int len) { }
 
   // Just before an admin's reboot or power-off command is carried out. A
   // feature with a file of its own writes it here if a save is waiting. The
