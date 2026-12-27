@@ -37,26 +37,8 @@
 #include <helpers/RegionMap.h>
 #include <helpers/RoutingPolicy.h>
 #include "RateLimiter.h"
-#include "PacketFilter.h"
-#include "NocRepeater.h"
-#if WITH_NOC_RECEIVER
-#include "NocFilterSchema.h"
-#endif
-#include "BatteryGate.h"
-#include "FleetManager.h"
-#include "ChatBot.h"
-#include "MeshClockSync.h"
-#include "Radio2.h"
-#include "HamMode.h"
-#include "ForkConfig.h"
-#include "OtaUpdate.h"
-#include "BleOtaOps.h"
-#include "WifiOtaOps.h"
-#ifdef WITH_MQTT_OBSERVER
-#include "../mqtt_observer/MQTTObserver.h"
-#include "OnlineOtaCore.h"
-#include "OnlineOtaNet.h"
-#endif
+#include "RepeaterFeatures.h"
+#include "ReplyScope.h"
 
 #ifdef WITH_BRIDGE
 extern AbstractBridge* bridge;
@@ -97,22 +79,6 @@ struct NeighbourInfo {
 
 #define PACKET_LOG_FILE  "/packet_log"
 
-// Thin adapter over the board's radio driver: keeps the radio2 scheduler free
-// of any variant/radio-family knowledge.
-class Radio2DeviceImpl : public Radio2Device {
-public:
-  bool retune(float freq, float bw, uint8_t sf, uint8_t cr,
-              bool abort_receive = false) override {
-    return radio_driver.retune(freq, bw, sf, cr, abort_receive);
-  }
-  bool hasCompletedReceive() const override { return radio_driver.hasCompletedReceive(); }
-  bool isReceiveInProgress() override { return radio_driver.isReceiveInProgress(); }
-  bool isInRecvMode() const override { return radio_driver.isInRecvMode(); }
-  float captureCostSymbols() const override {
-    return radio_driver.rxPowerSavingCaptureCostSymbols();
-  }
-};
-
 class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   FILESYSTEM* _fs;
   uint32_t last_millis;
@@ -133,33 +99,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   TransportKey default_scope;
   uint32_t last_read_time;
   RateLimiter discover_limiter, anon_limiter;
-  FilterRules filter;
-#if WITH_NOC_RECEIVER
-  NocRepeater _noc;
-  NocFilterSchema _nocFilters{filter};
-#endif
-  BatteryGate battGate;
-  FleetManager fleet;
-  ChatBot bot;
-  MeshClockSync meshClock;
-  OtaUpdate ota;
-  WifiOtaOps wifiOps;
-  BleOtaOps bleOps;
-  Radio2DeviceImpl radio2_device;
-  Radio2 radio2;
-  HamMode ham;
-  ForkConfig fork;
-  HamAdvertName hamAdvertName() const {
-    return HamAdvertName(_prefs.node_name, _prefs.advert_loc_policy != ADVERT_LOC_NONE);
-  }
-  bool rx_forward_allowed = true;
-#ifdef WITH_MQTT_OBSERVER
-  MQTTObserver mqttObserver;
-  OnlineOtaNetEsp32 onlineOtaNet;
-  OnlineOtaCore onlineOta;
-  // supplies the observer's status-message stats from live node state
-  static void mqttStatusStats(void* context, MQTTObserverFormat::StatusStats& stats);
-#endif
+  RepeaterFeatures features;
   uint32_t pending_discover_tag;
   unsigned long pending_discover_until;
   bool region_load_active;
@@ -191,7 +131,6 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
 
   File openAppend(const char* fname);
   bool isLooped(const mesh::Packet* packet, const uint8_t max_counters[]);
-  void radio2QueueDuplicate(mesh::Packet* pkt, mesh::DispatcherAction action, uint8_t origin);
   bool telemHasChanged(ClientInfo* c);
 
 protected:
@@ -208,9 +147,7 @@ protected:
   void logRx(mesh::Packet* pkt, int len, float score) override;
   void logTx(mesh::Packet* pkt, int len) override;
   void logTxFail(mesh::Packet* pkt, int len) override;
-  // Pick public or private TX power for this one physical transmit. The radio2
-  // profile has already been selected by the dispatcher at this point.
-  bool onBeforeTransmit(mesh::Packet* pkt) override;
+  bool onBeforeTransmit(mesh::Packet* pkt) override { return features.beforeTransmit(pkt); }
   int calcRxDelay(float score, uint32_t air_time) const override;
 
   uint32_t getRetransmitDelay(const mesh::Packet* packet) override;
@@ -253,22 +190,8 @@ protected:
   void onControlDataRecv(mesh::Packet* packet) override;
 
   void sendFloodReply(mesh::Packet* packet, unsigned long delay_millis, uint8_t path_hash_size);
-  // The scope decision behind sendFloodReply(), resolved while recv_pkt_region
-  // still describes the request. Fleet replies are sent later, so they capture
-  // this at receipt and hand it back to sendFloodReplyOn().
-  CliReplyScope replyScopeForRecv();
-  void sendFloodReplyOn(const CliReplyScope& reply_scope, mesh::Packet* packet,
-                        uint32_t delay_millis, uint8_t path_hash_size);
 
 public:
-  // Boot-time OTA verdict, called from setup() before the radio and mesh start.
-  void otaEarlyBootCheck(FILESYSTEM* fs, mesh::MainBoard* board) {
-    ota.earlyBootCheck(fs, board);
-  }
-
-  /// True when a boot-time rollback was already triggered.
-  bool otaRadioInitFailed() { return ota.radioInitFailed(); }
-
   MyMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::MillisecondClock& ms, mesh::RNG& rng, mesh::RTCClock& rtc, mesh::MeshTables& tables);
 
   void begin(FILESYSTEM* fs);
@@ -289,18 +212,6 @@ public:
   }
 
   void sendFloodScoped(const TransportKey& scope, mesh::Packet* pkt, uint32_t delay_millis, uint8_t path_hash_size);
-
-  // fleet ack reply route: the scope captured when the request arrived (the
-  // same policy as every other reply), with the node's configured path-hash
-  // size. The byte-identical retry re-uses the captured scope.
-  void sendFleetReply(mesh::Packet* pkt, const CliReplyScope& reply_scope) {
-    sendFloodReplyOn(reply_scope, pkt, 0, _prefs.path_hash_mode + 1);
-  }
-
-  // chat bot reply: same scope as the request, jitter already chosen by the bot
-  void sendBotReply(mesh::Packet* pkt, uint32_t delay_ms) {
-    sendFloodReply(pkt, delay_ms, _prefs.path_hash_mode + 1);
-  }
 
   // CommonCLICallbacks
   void applyTempRadioParams(float freq, float bw, uint8_t sf, uint8_t cr, int timeout_mins) override;
@@ -358,8 +269,14 @@ public:
   // To check if there is pending work
   bool hasPendingWork() const;
 
-  // Timed sleep deadline for powersaving (0 = no radio2 scan deadline).
-  uint32_t getSleepMs();
+  // For added features (see RepeaterFeature.h)
+  RegionMap& getRegionMap() { return region_map; }
+  RegionEntry* getRecvRegion() const { return recv_pkt_region; }   // region of the packet being handled, or NULL
+  CliReplyScope replyScopeForRecv();   // how to answer the packet being handled, for a reply sent later
+  void sendFloodReplyOn(const CliReplyScope& reply_scope, mesh::Packet* packet,
+                        unsigned long delay_millis, uint8_t path_hash_size);
+  bool relayProtected(const mesh::Packet* packet) { return features.relayProtected(packet); }
+  uint32_t getEstAirtimeFor(const mesh::Packet* packet) { return _radio->getEstAirtimeFor(packet->getRawLength()); }
 
   bool setRxBoostedGain(bool enable) override;
 

@@ -1,0 +1,32 @@
+# The repeaters allowed to differ from stock MeshCore: bigger flash layout.
+# Nothing else may. Checked by .github/scripts/check_flash_layout.py.
+Ebyte_EoRa-S3_Repeater min_spiffs.csv
+Generic_E22_sx1262_repeater min_spiffs.csv
+Generic_E22_sx1262_repeater_bridge_espnow min_spiffs.csv
+Generic_E22_sx1268_repeater min_spiffs.csv
+Generic_E22_sx1268_repeater_bridge_espnow min_spiffs.csv
+LilyGo_T3S3_sx1262_repeater min_spiffs.csv
+LilyGo_T3S3_sx1262_repeater_bridge_espnow min_spiffs.csv
+LilyGo_T3S3_sx1276_repeater min_spiffs.csv
+LilyGo_T3S3_sx1276_repeater_bridge_espnow min_spiffs.csv
+LilyGo_TBeam_1W_repeater default_16MB.csv
+LilyGo_TBeam_1W_repeater_bridge_espnow default_16MB.csv
+nibble_screen_connect_repeater_ min_spiffs.csv
+nibble_screen_connect_repeater_bridge_espnow_ min_spiffs.csv
+nibble_zero_connect_repeater_ min_spiffs.csv
+nibble_zero_connect_repeater_bridge_espnow_ min_spiffs.csv
+Station_G2_repeater default_16MB.csv
+Station_G2_repeater_bridge_espnow default_16MB.csv
+Station_G2_logging_repeater default_16MB.csv
+Station_G2_logging_repeater_bridge_espnow default_16MB.csv
+Station_G3_ESP32_repeater default_16MB.csv
+Station_G3_ESP32_logging_repeater default_16MB.csv
+Tenstar_C3_sx1262_repeater min_spiffs.csv
+Tenstar_C3_sx1262_repeater_bridge_espnow min_spiffs.csv
+Tenstar_C3_sx1268_repeater min_spiffs.csv
+Tenstar_C3_sx1268_repeater_bridge_espnow min_spiffs.csv
+ThinkNode_M2_Repeater min_spiffs.csv
+ThinkNode_M2_Repeater_bridge_espnow min_spiffs.csv
+ThinkNode_M5_Repeater min_spiffs.csv
+ThinkNode_M5_Repeater_bridge_espnow min_spiffs.csv
+Xiao_C3_repeater min_spiffs.csv

@@ -8,7 +8,7 @@
 #endif
 
 enum class InterfaceType : uint8_t {
-  Unregistered,
+  NONE,
   Bluetooth,
   USB,
   WiFi,
@@ -20,7 +20,7 @@ class MultiSerialInterface : public BaseSerialInterface {
 private:
 
   struct RegisteredInterface {
-    InterfaceType type = InterfaceType::Unregistered;
+    InterfaceType type = InterfaceType::NONE;
     BaseSerialInterface* instance = nullptr;
   };
 

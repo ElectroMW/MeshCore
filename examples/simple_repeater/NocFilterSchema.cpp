@@ -1,3 +1,5 @@
+#include "NocFilterLink.h"
+#if NOC_HAS_FILTER   // the rules are written in the packet filter's own types
 #include "NocFilterSchema.h"
 #include "CliUtil.h"
 #include <string.h>
@@ -7,8 +9,8 @@ namespace {
 constexpr uint8_t FloodRequests = 0x12;
 constexpr uint8_t FloodAdverts = 0x13;
 constexpr uint8_t ExtendedDrop = 0xE0;
-constexpr uint8_t SpamControl = 0xE1;
-constexpr uint8_t Keep = 0xFF;
+constexpr uint8_t SpamControl = 0xE1;   // schema 02 only
+constexpr uint8_t Keep = 0xFF;          // in a spam setting: leave this half as it is
 constexpr uint8_t ClearRule = 0xE2;
 constexpr uint8_t PacketDrop = 0xE3;
 constexpr uint8_t EntryRelay = 0x0B;
@@ -46,6 +48,12 @@ bool wireText(char (&out)[N], const uint8_t* bytes, size_t size) {
   memcpy(out, bytes, size);
   out[size] = 0;
   return mesh::validUtf8PrefixLength(out, size) == size;
+}
+
+// A display name on the wire: no control characters, valid UTF-8 (the same rule as tag 12).
+bool wireName(const uint8_t* bytes, size_t size) {
+  char name[32];
+  return size < sizeof(name) && wireText(name, bytes, size);
 }
 
 Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
@@ -237,7 +245,7 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
         for (size_t offset = 0; offset < length;) {
           const uint8_t n = fields[offset++];
           if (!n || n > length - offset || ++names > 4 ||
-              memchr(fields + offset, 0, n)) return Decode::Invalid;
+              !wireName(fields + offset, n)) return Decode::Invalid;
           offset += n;
         }
         match.nameBytes = length;
@@ -333,6 +341,7 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
   const uint64_t now = _filter.uptimeMillis(millis());
   Update updates[MaxUpdates];
   size_t count = 0, offset = 0;
+  unsigned skipped = 0;
   const uint8_t* spam = nullptr;
   SpamLease* spamSlot = nullptr;
   FilterRule decoded;
@@ -343,20 +352,19 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
     const uint8_t* end = bytes + block.rulesSize;
     while (bytes < end) {
       const uint8_t encoding = *bytes++;
-      if (encoding == SpamControl) {
-        if (part.schema != 2 || !_filter.spamFeedEnabled() || spam ||
-            end - bytes < 3 || bytes[0] != 2 ||
-            (bytes[1] > 2 && bytes[1] != Keep) ||
-            (bytes[2] > 100 && bytes[2] != Keep)) return false;
-        spam = bytes + 1;
-        bytes += 3;
-        continue;
-      }
       if (encoding >= 0xE4 && encoding <= 0xEF) {
         if (bytes == end) return false;
         const uint8_t length = *bytes++;
         if (length > end - bytes) return false;
         bytes += length;
+        continue;
+      }
+      if (encoding == SpamControl) {
+        if (part.schema != 2 || spam || end - bytes < 3 || bytes[0] != 2 ||
+            (bytes[1] > 2 && bytes[1] != Keep) ||
+            (bytes[2] > 100 && bytes[2] != Keep)) return false;
+        spam = bytes + 1;
+        bytes += 3;
         continue;
       }
       if (count == MaxUpdates) return false;
@@ -372,10 +380,14 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
       uint8_t operation = encoding;
       if (encoding != ClearRule) {
         const Decode result = decodeRule(encoding, bytes, fieldCount, decoded, match);
-        if (result == Decode::Invalid ||
-            (result == Decode::Apply && (decoded.chan_flags & FILTER_CHANFLG_HASH_SET) &&
-             !_filter.nocChannelHashEnabled())) return false;
-        if (result == Decode::Skip) operation = ClearRule;
+        if (result == Decode::Invalid) return false;
+        // The owner's chanhash setting turns off channel-tag rules only. The rest
+        // of the part still applies.
+        const bool tagOff = (decoded.chan_flags & FILTER_CHANFLG_HASH_SET) && !_filter.nocChannelHashEnabled();
+        if (result == Decode::Skip || tagOff) {
+          operation = ClearRule;
+          ++skipped;
+        }
       }
       for (size_t i = 0; i < count; ++i) if (updates[i].id == id) return false;
       updates[count++] = {bytes, id, operation, fieldCount, -1};
@@ -383,6 +395,11 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
     }
   }
 
+  // With the spam feed off, only this record is left out, not the rest of the part.
+  if (spam && !_filter.spamFeedEnabled()) {
+    spam = nullptr;
+    ++skipped;
+  }
   if (spam) {
     for (SpamLease& lease : _spam) {
       if (!lease.active(now)) {
@@ -419,6 +436,13 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
 
   if (!part.checkpoint()) return false;
 
+  if (part.revision != _skipRevision || memcmp(part.publisher, _skipPublisher, sizeof(_skipPublisher))) {
+    _skipRevision = part.revision;
+    memcpy(_skipPublisher, part.publisher, sizeof(_skipPublisher));
+    _skipped = 0;
+  }
+  _skipped = _skipped + skipped < 99 ? _skipped + skipped : 99;
+
   for (size_t i = 0; i < count; ++i) {
     const Update& entry = updates[i];
     if (entry.encoding == ClearRule && entry.slot >= 0) {
@@ -431,7 +455,7 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
     if (entry.encoding == ClearRule) continue;
     Slot& slot = _slots[entry.slot];
     decodeRule(entry.encoding, entry.fields, entry.size, decoded, match);
-    if (slot.expires <= now || !sameRule(slot.rule, decoded) ||
+    const bool changed = slot.expires <= now || !sameRule(slot.rule, decoded) ||
         strcmp(slot.match.channel, match.channel) != 0 ||
         slot.match.literalMode != match.literalMode ||
         slot.match.nameBytes != match.nameBytes ||
@@ -440,7 +464,11 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
         slot.match.maxUnits != match.maxUnits ||
         slot.match.hasOrigin != match.hasOrigin ||
         slot.match.originThrottleSeconds != match.originThrottleSeconds ||
-        memcmp(slot.match.origin, match.origin, sizeof(match.origin)) != 0) {
+        memcmp(slot.match.origin, match.origin, sizeof(match.origin)) != 0;
+    // A refresh of an unchanged, live, renewing rule must not shorten a lease
+    // that drops have already extended.
+    const uint64_t keptExpiry = (!changed && match.renewUnits) ? slot.expires : 0;
+    if (changed) {
       clearAdvertBudgets(entry.slot);
       slot.rule = decoded;
       slot.match = match;
@@ -451,6 +479,7 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
     slot.match.order = match.order;
     slot.expires = now + uint64_t(match.leaseUnits) * LeaseUnitMillis;
     slot.renewalDeadline = match.renewUnits ? now + uint64_t(match.maxUnits) * LeaseUnitMillis : 0;
+    if (keptExpiry > slot.expires) slot.expires = keptExpiry < slot.renewalDeadline ? keptExpiry : slot.renewalDeadline;
   }
   if (spamSlot) {
     const uint64_t expires = now + mesh::noc::LeaseMillis;
@@ -468,6 +497,8 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
   updateExpiry(now);
   return true;
 }
+
+uint8_t NocFilterSchema::lastRuleField() { return LastField; }
 
 void NocFilterSchema::updateExpiry(uint64_t now) {
   _nextExpiry = UINT64_MAX;
@@ -642,6 +673,7 @@ bool NocFilterSchema::matchesChannel(int index, const mesh::GroupChannel& channe
   return false;
 }
 
+// Of several publishers' policies the strictest one applies.
 void NocFilterSchema::applySpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const {
   const uint8_t localMode = mode, localThreshold = threshold;
   for (const SpamLease& lease : _spam) {
@@ -668,6 +700,7 @@ void NocFilterSchema::publisherRemoved(const uint8_t* publisher) {
     if ((lease.mode.expires || lease.threshold.expires) &&
         memcmp(lease.publisher, publisher, sizeof(lease.publisher)) == 0) lease = SpamLease{};
   }
+  if (!memcmp(_skipPublisher, publisher, sizeof(_skipPublisher))) _skipped = 0;
   for (size_t i = 0; i < MaxRules; ++i) {
     Slot& slot = _slots[i];
     if (slot.expires && memcmp(slot.publisher, publisher, sizeof(slot.publisher)) == 0) {
@@ -677,3 +710,4 @@ void NocFilterSchema::publisherRemoved(const uint8_t* publisher) {
   }
   updateExpiry(_filter.uptimeMillis(millis()));
 }
+#endif  // NOC_HAS_FILTER

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "PacketFilter.h"
-#include <helpers/NocReceiver.h>
+#include "NocFeedRules.h"
 
 struct NocRuleMatch {
   char channel[FILTER_CHAN_NAME_LEN] = {};
@@ -17,12 +17,19 @@ struct NocRuleMatch {
   uint8_t maxUnits = 0;
 };
 
-class NocFilterSchema final : public mesh::noc::Handler, public FilterRuleOverlay {
+class NocFilterSchema final : public NocFeedRules, public FilterRuleOverlay {
 public:
   static constexpr size_t MaxRules = 16;
   explicit NocFilterSchema(FilterRules& filter) : _filter(filter) {}
   void begin();
-  void formatRuleStatus(const char* arg, char* reply);
+  // Highest rule field this build understands; a rule with a higher one is skipped whole.
+  static uint8_t lastRuleField();
+  uint8_t highestRuleField() const override { return lastRuleField(); }
+  // Rules left out of the latest applied update, over all its parts: fields this
+  // build lacks, channel-tag rules while chanhash is off, or a spam setting while the
+  // owner has the spam feed off. Stops at 99.
+  unsigned skippedRules() const override { return _skipped; }
+  void formatRuleStatus(const char* arg, char* reply) override;
   bool contentOnly(int index) const override;
   bool customSender(int index) const override;
   bool customText(int index) const override;
@@ -36,11 +43,13 @@ public:
   int ruleCount(uint64_t now) override;
   FilterRule* ruleAt(int index) override;
   uint16_t publisherBit(int index) const override;
-  void applySpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const override;
-  void clearSpamPolicy() override;
   bool matchesChannel(int index, const mesh::GroupChannel& channel) override;
   bool matchesVerifiedOrigin(int index, const uint8_t* advertKey) const override;
   bool admitsAdvert(int index, const uint8_t* advertKey, uint64_t now) override;
+  // What the feed asks of the spam scorer. FilterRules decides what comes of it:
+  // the owner's own choice always wins.
+  void applySpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const override;
+  void clearSpamPolicy() override;
 
 private:
   struct Slot {
@@ -51,6 +60,12 @@ private:
     uint8_t id;
     FilterRule rule;
     NocRuleMatch match;
+  };
+
+  struct AdvertBudget {
+    uint64_t until = 0;
+    uint8_t key[mesh::noc::PublicKeySize];
+    uint8_t slot;
   };
 
   struct SpamField {
@@ -65,12 +80,6 @@ private:
     bool active(uint64_t now) const { return mode.active(now) || threshold.active(now); }
   };
 
-  struct AdvertBudget {
-    uint64_t until = 0;
-    uint8_t key[mesh::noc::PublicKeySize];
-    uint8_t slot;
-  };
-
   FilterRules& _filter;
   uint64_t _nextExpiry = UINT64_MAX;
   Slot _slots[MaxRules];
@@ -79,6 +88,9 @@ private:
   uint8_t _ordered[MaxRules];
   uint16_t _publisherBits[MaxRules];
   AdvertBudget _advertBudgets[16];
+  uint32_t _skipRevision = 0;
+  uint8_t _skipPublisher[mesh::noc::PublicKeySize] = {};
+  uint8_t _skipped = 0;
 
   void clearAdvertBudgets(size_t slot);
 

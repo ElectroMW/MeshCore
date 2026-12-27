@@ -35,14 +35,23 @@
 //   shorter than its destination (zero-fill) or longer (read the prefix,
 //   skip the excess), and repeated elements in occurrence order (array
 //   order). A top-level field whose CRC fails makes the whole file fall
-//   back to the .bak copy via the usual staged-save choice.
+//   back to the .bak copy via the usual staged-save choice. So does a
+//   top-level id that appears twice (no writer ever repeats one), which can
+//   only be damage. If that is damaged too, or missing, every top-level field
+//   that's intact in either copy is kept, as long as the copy starts with the
+//   magic (see salvage()); an id that a copy holds twice is taken from the
+//   other copy, or else that feature starts again. The CRC doesn't cover the
+//   id, so damage there is seen only when it makes a repeat.
 // - Unknown top-level fields are preserved verbatim (bounded stash, see
-//   ForkConfig.cpp) so a feature this build does not compile (the MQTT
-//   observer on a plain repeater build) and future features survive a
-//   downgrade save cycle. Unknown fields nested inside a known feature are
-//   skipped and lost on the next save by that firmware.
+//   ForkConfig.cpp) so the settings of a feature this build does not have
+//   survive its saves, and are still there after a move to a build that has
+//   it. Unknown fields nested inside a known feature are skipped and lost on
+//   the next save by that firmware.
+// - A known feature with no field in the file starts from its defaults (see
+//   forkImportLegacy below). A missing field never rejects the file.
 //
-// Top-level feature ids: 1 filter, 2 battery, 3 fleet, 4 bot, 5 mesh clock,
+// Top-level feature ids, all reserved whether or not this build has the
+// feature: 1 filter, 2 battery, 3 fleet, 4 bot, 5 mesh clock,
 // 6 radio2, 7 ham, 8 MQTT observer. 9 (power) is reserved: cpu.freq and
 // radio.rxps still ride in upstream /prefs.json and are not migrated here.
 
@@ -53,15 +62,11 @@
 #include <string.h>
 #include "PersistUtil.h"
 
-class FilterRules;
-class BatteryGate;
-class FleetManager;
-class ChatBot;
-class MeshClockSync;
-class Radio2;
-class HamMode;
-
-#define FORK_CFG_FILE "/fork_cfg"
+// A build whose settings differ in format or meaning must use its own file, so
+// that neither kind of build ever reads the other's. It sets this name once.
+#ifndef FORK_CFG_FILE
+  #define FORK_CFG_FILE "/fork_cfg"
+#endif
 
 #define FORK_FIELD_FILTER  1
 #define FORK_FIELD_BATTERY 2
@@ -72,6 +77,7 @@ class HamMode;
 #define FORK_FIELD_HAM     7
 #define FORK_FIELD_MQTT    8
 // 9 reserved (power), see header comment
+#define FORK_FIELD_LAST    9
 
 // ---------------------------------------------------------------- writers
 
@@ -311,6 +317,7 @@ typedef bool (*ForkReadFn)(ForkReader& in, uint32_t endPos, bool apply, void* ct
 typedef void (*ForkResetFn)(void* ctx);
 typedef bool (*ForkDirtyFn)(void* ctx);
 typedef void (*ForkClearFn)(void* ctx);
+typedef void (*ForkLegacyFn)(FILESYSTEM* fs, void* ctx);
 
 struct ForkCodec {
   uint16_t id;
@@ -320,7 +327,36 @@ struct ForkCodec {
   ForkResetFn reset;
   ForkDirtyFn dirty;
   ForkClearFn clearDirty;
+  ForkLegacyFn importLegacy;
+  ForkLegacyFn removeLegacy;
+  bool found;   // the loaded file had this feature's field
 };
+
+#define FORK_MAX_CODECS 24          // features with settings
+#define FORK_UNKNOWN_MAX_FIELDS 24  // groups kept for features this build doesn't have
+
+// How start-up found the settings file.
+enum ForkLoadState {
+  FORK_LOAD_OK = 0,       // whole, or a new node with no file
+  FORK_LOAD_BACKUP,       // damaged: the backup copy was used
+  FORK_LOAD_PARTIAL,      // both copies damaged: every undamaged group was kept
+  FORK_LOAD_UNREADABLE,   // both copies damaged with nothing usable: defaults
+};
+
+// Base for a feature that never had a settings file of its own. One that did,
+// or that needs first-start values, defines these two itself:
+// - forkImportLegacy() runs once at start-up when the store has no field for
+//   the feature: a new node, or a build that has just gained the feature. It
+//   loads the old file if there is one, or sets first-start values.
+// - forkRemoveLegacy() runs after those settings are safely in the store.
+struct ForkNoLegacy {
+  void forkImportLegacy(FILESYSTEM* fs) { }
+  void forkRemoveLegacy(FILESYSTEM* fs) { }
+};
+
+// For those two functions: an old settings file, with its backup and scratch copies.
+bool forkLegacyExists(FILESYSTEM* fs, const char* path);
+void forkLegacyRemove(FILESYSTEM* fs, const char* path);
 
 // Adapters forwarding the store's function-pointer table to a feature's
 // uniform fork* methods. Instantiated by ForkConfig::addFeature.
@@ -336,19 +372,22 @@ template <typename T>
 static bool forkCallDirty(void* ctx) { return ((T*)ctx)->forkDirty(); }
 template <typename T>
 static void forkCallClear(void* ctx) { ((T*)ctx)->forkClearDirty(); }
+template <typename T>
+static void forkCallImport(FILESYSTEM* fs, void* ctx) { ((T*)ctx)->forkImportLegacy(fs); }
+template <typename T>
+static void forkCallRemove(FILESYSTEM* fs, void* ctx) { ((T*)ctx)->forkRemoveLegacy(fs); }
 
 class ForkConfig {
 public:
-  ForkConfig(FilterRules& filter, BatteryGate& batt, FleetManager& fleet,
-             ChatBot& bot, MeshClockSync& clock, Radio2& radio2, HamMode& ham);
+  ForkConfig();
   ~ForkConfig();
 
-  // Extension point for downstream forks: register a feature object that
-  // implements forkWrite/forkRead/forkReset/forkDirty/forkClearDirty/
-  // setForkManaged (BatteryGate is the smallest template to copy). Call
-  // before begin(). The store holds at most 12 registered codecs total.
-  // Allocate ids from 0x8000 upward (see header comment):
-  //   fork.addFeature(0x8001, myFeature);
+  // Register a feature object that implements forkWrite/forkRead/forkReset/
+  // forkDirty/forkClearDirty/setForkManaged and the two legacy functions
+  // above. Call from the feature's setup(), before begin(). The store holds at
+  // most FORK_MAX_CODECS registered codecs. Downstream forks allocate ids from 0x8000
+  // upward (see header comment):
+  //   store.addFeature(0x8001, myFeature);
   // Adding a field to an existing feature needs no registration: pick the
   // next unused id in that message scope, add one write line and one read
   // case in the feature's codec.
@@ -356,52 +395,71 @@ public:
   // full table; addFeature then leaves the feature unmanaged, so its own
   // save path keeps working instead of being silently dropped.
   bool addCodec(uint16_t id, void* ctx, ForkWriteFn w, ForkReadFn r,
-                ForkResetFn reset, ForkDirtyFn d, ForkClearFn c);
+                ForkResetFn reset, ForkDirtyFn d, ForkClearFn c,
+                ForkLegacyFn importLegacy, ForkLegacyFn removeLegacy);
   template <typename T>
   void addFeature(uint16_t id, T& obj) {
     if (addCodec(id, &obj, forkCallWrite<T>, forkCallRead<T>, forkCallReset<T>,
-                 forkCallDirty<T>, forkCallClear<T>)) {
+                 forkCallDirty<T>, forkCallClear<T>, forkCallImport<T>, forkCallRemove<T>)) {
       obj.setForkManaged(true);
     }
   }
 
+  // With no features registered, begin() and loop() do nothing: a settings
+  // file already on the node is left exactly as it is.
   void begin(FILESYSTEM* fs);
   void loop(FILESYSTEM* fs);
   void save(FILESYSTEM* fs);
   bool loaded() const { return loaded_; }
+  // Save now if anything is waiting: the last chance before a reboot.
+  void flush(FILESYSTEM* fs);
+
+  // For the `settings` command.
+  int numFeatures() const { return num_codecs_; }
+  int featuresRefused() const { return num_refused_; }   // over the limit, or a bad or repeated id
+  int unknownsKept() const { return num_unknowns_; }
+  // Unknown fields that did not fit in memory at load. The next save loses them.
+  int unknownsLost() const { return unknowns_lost_; }
+  bool savePending() const { return anyDirty() || save_flag_.isDirty(); }
+  // Failed saves in a row since the last good one. Unlike the timer's own count,
+  // a new edit doesn't clear it: the edit is still not on flash.
+  int failedSaves() const { return fail_streak_; }
+  uint32_t msToNextTry() const { return save_flag_.msToNextTry(); }
+  ForkLoadState loadState() const { return load_state_; }
+  // What the last start did about damage, for features in this build:
+  int featuresFromBackup() const { return from_backup_; }   // taken from the older copy
+  int featuresLost() const { return lost_; }    // damaged, no other copy: start again
+  int featuresBadValues() const { return bad_values_; }   // good checksum, values refused: reset
+  // True until a save: the file still holds groups whose values were refused.
+  bool badValuesInFile() const { return bad_in_file_; }
 
 private:
-  FilterRules& filter_;
-  BatteryGate& batt_;
-  FleetManager& fleet_;
-  ChatBot& bot_;
-  MeshClockSync& clock_;
-  Radio2& radio2_;
-  HamMode& ham_;
-
-  // 8 core slots (7 features + MQTT) plus downstream registrations.
-  ForkCodec codecs_[12];
+  ForkCodec codecs_[FORK_MAX_CODECS];
   int num_codecs_;
+  int num_refused_;
+  ForkLoadState load_state_;
 
   LazySave save_flag_;
   bool loaded_;
-  bool prev_any_dirty_;
   bool legacy_pending_;   // legacy files still to remove after the first unified save
+  int fail_streak_;       // failed saves since the last good one
+  int from_backup_, lost_, bad_values_;
+  bool bad_in_file_;
 
   // Verbatim unknown top-level fields (whole encoded field incl. CRC),
-  // rewritten untouched on every save. Bounded: the MQTT field is the
-  // largest legitimate unknown (observer config on a plain build).
+  // rewritten untouched on every save. Bounded: see ForkConfig.cpp.
   struct UnknownField {
     uint8_t* data;
     uint16_t total;
   };
-  UnknownField unknowns_[4];
+  UnknownField unknowns_[FORK_UNKNOWN_MAX_FIELDS];
   int num_unknowns_;
+  int unknowns_lost_;
   uint32_t unknown_bytes_;
 
   bool anyDirty() const;
-  void clearAllDirty();
-  const ForkCodec* findCodec(uint16_t id) const;
+  void clearFeaturesDirty();
+  ForkCodec* findCodec(uint16_t id);
   bool writeContainer(File& f);
   bool saveNow(FILESYSTEM* fs);
   // One framing pass for validation and loading. SCAN_FRAME checks
@@ -411,6 +469,11 @@ private:
   // unknown top-level fields into the stash.
   enum ScanMode { SCAN_FRAME, SCAN_VALIDATE, SCAN_DECODE };
   bool scanContainer(File& f, ScanMode mode);
+  bool scanGroup(ForkReader& in, const uint8_t hb[4], ScanMode mode);
+  static bool groupIntact(File& f, uint32_t pos, uint16_t& id, uint16_t& len);
+  bool haveGroup(uint16_t id);
+  // Loads the whole groups of a damaged copy; `known` counts those of this build's features.
+  int salvage(FILESYSTEM* fs, const char* path, int& known);
   friend bool forkWriteContainerCb(File& f, void* ctx);
   friend bool forkValidateFrameCb(File& f, void* ctx);
   friend bool forkValidateWritebackCb(File& f, void* ctx);

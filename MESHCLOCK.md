@@ -1,20 +1,27 @@
 # Mesh Clock Sync: User Guide
 
-Give a repeater a plausible UTC from the adverts it already hears, so features
-that need a clock, most importantly fleet `!at` scheduling, work on a node with
-no GPS, no NTP and no battery-backed RTC.
+Give a repeater a plausible UTC from the adverts it already hears, so the NOC
+receiver, which applies feed rules only while the clock is right, works on a node
+with no GPS, no NTP and no battery-backed RTC.
 
 **Off by default.** Enabling it changes nothing else; disabling it changes
 nothing else either.
+
+> **Running with the NOC?** Use `clock mesh mode trusted` and pin the keys of
+> nodes you trust with `clock mesh trusted add`. In the default mode, `mesh`, one
+> person with many keys can move your clock, and with it the recordings the NOC
+> will accept. See [With the NOC](#with-the-noc) below.
 
 ---
 
 ## Why
 
 A repeater with no clock source starts its RTC at a fallback date. Anything that
-compares times is then wrong, and the fleet feature refuses `!at` scripts because
-it cannot trust the node's clock (`FLEET_AT_CLOCK_FLOOR`). If you already have
-GPS, NTP, or set the clock with the `time` command, you do not need this.
+compares times is then wrong, and the NOC receiver treats a clock earlier than the
+firmware's build time as unset and applies no feed rules (`noc caps` shows
+`clock=unset`). If you already have GPS, or set the clock yourself with the
+clock sync button in the MeshCore app, you do not need this. But a board with no
+clock chip loses the time at every restart (see [With the NOC](#with-the-noc)).
 
 ## Behaviour
 
@@ -49,8 +56,7 @@ specific keys instead, described next.
 ## Modes and trusted keys
 
 `clock mesh mode mesh|trusted|auto` selects the source of time. The mode
-persists, and existing configs migrate to `mesh`, so an upgrade changes
-nothing until you opt in.
+persists.
 
 - `mesh` (default): the median behaviour above, unchanged.
 - `trusted`: only pinned pubkeys decide. Non-trusted adverts are ignored. If
@@ -126,7 +132,8 @@ adverts whether or not they are relayed.
 
 ### Recommended setup
 
-1. Set the node's time out of band first (serial `time` command), so honest
+1. Set the node's time yourself first (the app's clock sync button, or
+   `time <UTC Unix seconds>` over USB), so honest
    sources start in-sync instead of stepping a fallback clock before the
    trusted source is heard. This does not protect against a first-contact
    replayed trusted advert (see above).
@@ -137,9 +144,30 @@ adverts whether or not they are relayed.
 3. Set the timeout just above their advert cadence, then enable:
    `clock mesh timeout 36`, `clock mesh mode auto`, `clock mesh on`.
 
+## With the NOC
+
+The NOC receiver applies feed rules only while the repeater's clock is right, and it
+refuses a part whose time is far from the clock. So with the NOC, the clock matters.
+
+1. Set the clock yourself first, with the clock sync button in the MeshCore app. Over USB,
+   send `time <UTC Unix seconds>` instead. Check it with `clock`,
+   which shows UTC. `noc caps` should then say `clock=ok`.
+2. Use **trusted** mode, not the default: `clock mesh mode trusted`, then
+   `clock mesh trusted add <64-hex-pubkey>` for the node or nodes you trust, then
+   `clock mesh on`. In `mesh` mode, enough made-up keys can move your clock, and so decide
+   which old NOC recordings look current.
+3. Set it again after a restart on a board with no clock chip and no GPS. nRF52 and
+   RP2040 boards lose the time at every restart, and ESP32 boards lose it in a power cut.
+   Until it is set, the repeater relays the NOC feed to others and applies none of it.
+   Clock sync can do this for you, but it can take a long time after a restart, so set the
+   time yourself as well when you turn it on.
+
+Neither the app's clock sync nor `time` moves the clock backwards. If the clock was set too
+far ahead, send `clkreboot`, wait a minute, and then set it again.
+
 ## When not to use it
 
-- You have a real clock source (`time`, GPS, NTP). Mesh clock sync does not
+- You have a real clock source (GPS, a clock chip, or you set the time yourself). Mesh clock sync does not
   detect or defer to one; leave it off.
 - **Public adverts are not a root of trust.** N distinct fingerprints are N keys,
   not N independent operators. The quorum filters broken clocks, nothing more. On
@@ -192,7 +220,7 @@ OK - mesh clock slots 9/6
 OK - mesh clock tolerance 300/120
 ```
 
-Like the other fork CLIs (`filter`, `battery`, `fleet`), the command is refused
+Like the other CLIs in this build (`filter`, `noc`), the command is refused
 whole (nothing is enabled or disabled) when it is too long for the CLI's
 buffer, carries an odd number of double quotes, or has an unexpected extra
 word. All of these answer `Err - usage`.
@@ -203,9 +231,7 @@ when trusted mode has heard nothing yet),
 `samples=` and `last=` (mesh batch progress and the last decision, shown when
 on), `slots=` (quorum over capacity, `22/33` by default; it shares the
 batch-size denominator with `samples=`, so the line reads as collected,
-required, out of capacity. This order changed from capacity over quorum in
-the release that added trusted mode, so scripts that read the first `slots=`
-number as capacity must be updated), `tol=` (tolerance over deadband),
+required, out of capacity), `tol=` (tolerance over deadband),
 `timeout=` (the trusted failover timeout in hours) and `now=` (below).
 `last=` describes the last decision from the active source, so in `auto`
 while trusted is primary it describes the trusted decision, while
@@ -310,8 +336,8 @@ migration; set them afterwards with the `clock mesh` commands above.
 | `MESHCLOCK_TIMEOUT_HOURS` | 72 | trusted failover timeout in hours (`1..168`); set just above your trusted nodes' advert cadence |
 
 The defaults are also the compile-time fallback; `MESHCLOCK_SLOTS` doubles as
-the runtime upper bound (the sample array is sized for it). Sites can override
-them at build time (e.g. in `platformio.local.ini`), or, without rebuilding,
+the runtime upper bound (the sample array is sized for it). The values can
+be changed without rebuilding:
 set them at runtime with `clock mesh slots` and `clock mesh tolerance`; the
 runtime values persist. Sparse meshes may never hear 33 distinct sources: lower
 the batch and quorum to fit what the mesh actually hears (e.g. `clock mesh

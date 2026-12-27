@@ -1,27 +1,74 @@
-# NOC receiver and filter schemas
+# NOC receiver and the filter schemas
 
-The repeater can receive signed NOC v1.0.0 Group Data on the public hashtag
+The repeater can receive signed NOC v1.1.0 Group Data on the public hashtag
 channel `#noc` under pilot application ID `0xFFB7`. It trusts no publishers
 by default. Configure it over USB or through the repeater CLI after logging
 in as an admin over LoRa. Guest, read-only and read-write logins do not grant
 NOC configuration access. NOC feed packets and fleet scripts cannot configure
 the receiver.
 
+The filter rules need the packet filter. In a build without it, the repeater
+applies no rules, but still relays the feed. `noc caps` shows `schemas=none` and
+has no `fields`, a trusted part reads `last=unsupported`, and there is no
+`noc rules` command.
+
+## Setting up a repeater
+
+The repeater applies NOC rules only while its clock is right. Set the clock when you
+trust the NOC:
+
+1. `noc trust <public-key>`, with the key the NOC publishes.
+2. Set the clock with the clock sync button in the MeshCore app. Over USB, send
+   `time <UTC Unix seconds>` instead. Check it with `clock`, which shows UTC.
+3. `noc caps`. It should show `clock=ok`. Rules arrive with the NOC's next update, which
+   may take 15 minutes or more. Then `last=applied` appears and `noc rules` lists them.
+
+**Set the clock again after a restart** unless the board has a clock chip or a GPS fix.
+nRF52 and RP2040 boards without a clock chip lose the time at every restart, including the one
+after a firmware update. ESP32 boards keep it
+over a reboot and lose it in a power cut. Until the clock is set, the repeater relays the
+feed to others and applies none of it.
+
+In a build with mesh clock sync, `clock mesh on` lets the repeater set its own clock from the adverts it hears. **With the NOC, use
+`clock mesh mode trusted`** and add the keys of nodes you trust with `clock mesh trusted add`. In the
+default mode, `mesh`, one person with many keys can move your clock. Setting the clock this way can
+take a long time after a restart, so set the time yourself as well when you turn it on.
+
+The app's clock sync and `time` can't move a clock backwards. If the clock was set too far ahead,
+send `clkreboot`, wait a minute, then set the time again.
+
 | Command | Effect |
 | --- | --- |
-| `noc` | Show the channel, key and group counts, channel-tag opt-in and schema handler count. USB also lists the keys and groups |
+| `noc` | Show the channel, key and group counts, channel-tag setting, schema handler count and whether the clock is set. USB also lists the keys and groups |
 | `noc rules [n]` | Show one active feed rule, with its schema, ID, publisher, seconds left and drop, forward or shadow count |
-| `noc caps` | Report the supported filter schema IDs and current channel-tag and spam-feed opt-ins |
+| `noc caps` | Report the supported filter schema IDs, the channel-tag and spam-feed settings, the firmware version, what happened to the last feed part, how many rules were skipped, and whether the clock is set |
 | `noc keys [n]` | Read one full public key with its index and total |
 | `noc groups [n]` | Read one full group name with its index and total |
 | `noc trust <public-key>` | Enroll a publisher by full 64-digit hexadecimal public key |
-| `noc untrust <public-key>` | Revoke a publisher and clear its feed policy |
-| `noc join <group name>` / `noc leave <group name>` | Change which named targets can apply rules |
+| `noc untrust <public-key>` | Revoke a publisher and end its rules at once |
+| `noc join <group name>` / `noc leave <group name>` | Change which named targets can apply rules. After `leave`, rules already received run to the end of their lease |
 | `noc channel #name` | Override the public hashtag channel |
-| `noc chanhash on` / `noc chanhash off` | Allow feed rules that match a Group Data or group-text channel tag |
-| `noc reset` | Clear all publisher and group enrollment, restore `#noc` and turn off channel-tag opt-in |
+| `noc chanhash on` / `noc chanhash off` | Allow feed rules that match a Group Data or group-text channel tag (the default), or skip them. See "Channel-tag rules" |
+| `noc clockgate on` / `noc clockgate off` | Turn the clock check on (the default) or off. See "Clock check" |
+| `noc reset` | Clear all publisher and group enrollment, restore `#noc`, and turn on channel-tag rules and the clock check |
 
-`noc caps` returns one line, for example `NOC schemas=01,02 chanhash=off spamfeed=on`.
+`noc caps` returns one line, for example
+`NOC schemas=01,02 chanhash=on spamfeed=off fields=18 fw=schema-02-v1.1.0 last=applied rev=1798333323 ago=34s clock=ok`.
+`fields` is the highest rule field the build understands, as two hex digits. A rule that carries a
+higher field is skipped whole, so a publisher can use it to decide whether to send a fallback rule.
+`fw` is the NOC firmware version. `last` is the result of the most recent
+feed part received on the NOC channel: `applied`, `replay`, `rejected`, `untrusted`, `unsupported`,
+`notarget` (valid but addressed to someone else), `invalid`, `noclock`, `tooold`, `toonew`, or `none`
+since boot. The clock check section explains the last three. `rev` is the signed
+revision, present only for a fresh signed part (applied, rejected, unsupported, notarget or noclock).
+A part refused as `replay`, `tooold` or `toonew` and an untrusted or invalid frame carry none.
+`ago` is seconds since it arrived. The result is
+kept in RAM only. `skipped` appears only when the latest applied update held rules this repeater
+left out, and counts them over all parts of that update. A rule is left out if it uses a field this
+build lacks, or a channel tag while `chanhash` is `off`. A spam setting (`E1`) is left out, and
+counted here, while `filter spam feed` is `off`. Anyone can send junk on the public channel,
+which changes `last` to `invalid` or `untrusted` and does nothing else. Check `noc rules` too. With
+`filter off`, feed rules don't act, although `last` can still say `applied`. `clock` is `ok`, `unset`, or `off` if the clock check is off. Fields are appended, so parse by `key=value`.
 Schema IDs are two-digit hexadecimal values separated by commas, or `none`
 when no filter schema handler is registered. `chanhash` is `on` or `off`.
 `spamfeed` is `on`, `off`, or `unsupported` on builds without schema `02`.
@@ -34,30 +81,74 @@ stored key. If a reply is lost, send the command again as a fresh CLI
 message. Repeating a successful trust or join returns `OK - already set`
 and does not write to flash.
 
+If the repeater can't save a change:
+
+- `noc untrust`, `noc reset`, `noc leave`, `noc chanhash off` and `noc clockgate on` still take effect
+  at once. The reply starts `Err - NOT SAVED`, and the old settings return after a restart. `noc` shows
+  `NOT SAVED` until a save works. The repeater doesn't retry by itself: send the command again, or
+  make any other NOC change.
+- `noc trust`, `noc join`, `noc channel`, `noc chanhash on` and `noc clockgate off` change nothing.
+
 Known schema IDs accept any nonzero schema version. A newer version may
 add fields or records while keeping the existing encodings and meanings.
 The receiver applies the rules it understands from that part and skips
 unsupported rules. An incompatible format requires a new schema ID.
-Firmware with the earlier exact-version check requires this update once
-before it can accept newer versions.
 
-Publish strictly increasing, nonzero revisions per publisher. Unix UTC seconds
-work if the publisher keeps the sequence increasing. The repeater uses its
-uptime for rule leases (one hour by default) and can apply policy with an unset clock. A part
+Publish strictly increasing, nonzero revisions per publisher, in UTC Unix seconds. A part
 can apply only once in the current revision. A newer refresh renews the rules
-it carries, and a clear takes effect immediately.
+it carries, and a clear takes effect immediately. Rule leases (one hour by default) run on
+the repeater's uptime from the moment a part is received, so changing the clock doesn't
+lengthen or shorten them.
 
-The repeater saves each publisher's newest accepted revision before applying
-policy. After a reboot the rules are empty and the receiver waits for a newer
-revision. Existing enrollments retain their settings on upgrade and start with
-no checkpoint. With no checkpoint at enrollment, an old signed part can apply
-once for up to an hour. A newer revision can replace or clear it sooner. Expiry clears policy while
-the revision checkpoint stays in place.
+## Clock check
+
+Anyone can record a signed part and send it again later. The clock check refuses it:
+
+| `last=` | Meaning | What to do |
+| --- | --- | --- |
+| `noclock` | The clock reads earlier than the time this firmware was built, so it isn't set | Set the clock |
+| `tooold` | The part's revision is more than 2 hours behind the clock | Nothing, if `clock` shows the right UTC time: it was an old recording. Otherwise correct the clock |
+| `toonew` | The part's revision is more than 10 minutes ahead of the clock | Correct the clock: it is slow |
+| `replay` | This part, or a newer revision, has already been applied. Repeats are normal | Nothing. If every new update shows this, see "Clearing a held revision" |
+
+- The limits apply to each part by itself, on arrival. All parts of one update carry the same
+  revision, so a part that arrives late can be refused after others were applied. Its rules keep
+  their earlier lease, and the next update carries them again.
+- The newest applied revision of each publisher is kept in RAM only. Receiving the feed never
+  writes to flash.
+- After a restart, a recording less than 2 hours old can apply once if it comes before the next
+  update. If it holds a rule that was since withdrawn, that rule can run for its whole lease again, up
+  to 24 hours. A newer update ends it only if it names that rule. `noc untrust` ends it at once.
+- Moving the clock never makes an applied revision or an older one new again.
+- **Clearing a held revision.** If the NOC once sent a revision far in the future and the repeater took
+  it, current updates show `replay`. `noc clockgate off` then `noc clockgate on` forgets the held
+  revisions of all publishers. `noc untrust` then `noc trust` does it for one, and ends its rules. No
+  restart is needed. Like a restart, this lets a recording less than 2 hours old apply once.
+- Anyone who can set the repeater's clock can choose which recordings look current. That covers
+  admins, GPS, and with `clock mesh on` the nodes whose adverts it uses. Use `clock mesh mode trusted`
+  to limit those to keys you choose.
+- `noc clockgate off` applies parts whatever the clock says. An old recording can then apply once
+  after every restart, for as long as its rules' leases last (up to 24 hours).
+
+`noc trust`, `noc untrust`, `noc reset`, `noc rules` and the other admin commands work whatever
+the clock says.
+
+## Channel-tag rules
+
+Some rules match a channel by its one-byte on-air tag (field `06`), for channels whose key the
+repeater doesn't have. Other channels can share the tag. `noc chanhash off` turns these rules off.
+The repeater then skips each one, removes an earlier rule with the same ID from the same publisher,
+and applies the rest of the part. `noc caps` counts the skipped rules.
+
+After `noc chanhash on`, skipped rules arrive with the publisher's next update. The update the
+repeater already holds isn't applied again, even if it's repeated.
+
+## Schema 01 rules
 
 Schema 01 version 01 supports flooded request and advert profiles (`12` and
 `13`), extended group text filters (`E0`) and publisher-scoped clears
-(`E2 01 <id>`). It shares the local filter evaluator and keeps up to sixteen feed
-rules across both schemas in a separate RAM table. Manual rules run first. Extended rules require a
+(`E2 01 <id>`). It shares the local filter evaluator and keeps up to 16 feed
+rules in a separate RAM table. Manual rules run first. Extended rules require a
 locally configured alias channel and support sender and text patterns, throttle,
 and hop bounds. A malformed or over-capacity part applies no rules. The
 [protocol diagrams](https://github.com/ElectroMW/meshcore-noc-protocol/tree/main)
@@ -68,7 +159,7 @@ The channel alias bytes are `01` Public, `02` #test, `03` #wardriving,
 channel, separate from the `#public` hashtag. Each alias requires a matching
 local filter channel key.
 Extended group text rules can instead select one exact local channel name or,
-with local opt-in, one channel tag. An E3 rule selects flooded packet types
+unless `noc chanhash` is off, one channel tag. An E3 rule selects flooded packet types
 and can also set hop limits or a throttle. E3 advert rules can use a verified
 origin key or independent throttle budgets for verified advert origins.
 Rules for requests and transit direct messages use aggregate throttles.
@@ -77,8 +168,8 @@ region and path width. Rules can set an order and a lease of 15 minutes to
 24 hours. E0 still needs a channel selector and E3 still needs a payload-type
 mask. Unsupported fields skip the rule and clear its previous version from
 the same publisher and schema. Malformed fields reject the matching part.
-This build skips exact sender name and node prefix rules because its local
-filter engine lacks those predicates.
+Exact sender name (`12`) and node prefix (`13`) rules apply here. Builds without
+`srcname=` and `src=` in their filter skip them, although their `noc caps` also reports `fields=18`.
 
 A matching admin rule is final. A feed forward exempts the packet from later
 rules by the same publisher and leaves the owner's controls in force. Feed
@@ -87,24 +178,60 @@ rules never edit the saved local rule table.
 See the [schema reference](https://github.com/ElectroMW/meshcore-noc-protocol/blob/main/docs/filter-schemas-v1.md)
 for the exact records.
 
-During a forwarding pause, a valid NOC signature from a publisher trusted
-by that repeater permits the packet to pass the pause, even if it targets another
-node. Replay checks govern local application. Local filters, hop limits,
-and routing checks still apply. The proof is
+During a forwarding pause, a fresh NOC part with a valid signature from a publisher
+trusted by that repeater permits the packet to pass the pause, even if it targets another
+node. Fresh means it passes the replay check: a revision and part this repeater already
+holds, or an older revision, is a replay and gets no exemption, even though its signature
+is good. A part refused as `tooold` or `toonew` gets none either. While the clock is unset
+the repeater can't judge age, so it still relays signed parts and applies none. Local filters, hop limits, and routing checks still apply. The proof is
 confined to that received packet. Public channel access alone grants no exception.
-Feed filters skip verified NOC packets in both forwarding modes.
+Feed filters skip fresh verified NOC packets in both forwarding modes.
+A replayed, too old or too new part can therefore be dropped by a feed rule.
 Local filter rules remain in force.
-
-Schema 02 version 01 adds `E1 02 <mode> <threshold>` for the firmware's spam engine.
-Enable the feed via `filter spam feed on`. Mode `01` requests shadow and `02`
-requests drop. A threshold is one byte from 1 to 100. In either field `00`
-clears the publisher's setting and `FF` leaves it alone. Each field expires
-independently. Feed settings cannot weaken local drop policy and are not saved.
-This standalone schema-02 branch uses Dale's Spam9b scorer. The standalone
-schema-01 branch carries jhuebert's scorer and does not accept feed spam controls.
 
 Disable the firmware receiver with `-DWITH_NOC_RECEIVER=0`.
 
+
+## Schema 02: the spam setting
+
+Schema 02 has every schema 01 record, and `E1 02 <mode> <threshold>` for the repeater's own spam
+scorer. Mode `01` asks for shadow and `02` for drop; the threshold is 1 to 100. `00` withdraws that
+half and `FF` leaves it as it is. Each half lasts one hour. It's kept in RAM only, so it's gone after a restart.
+
+**What you set always wins.**
+
+- Nothing happens until you turn it on: `filter spam feed on`.
+- If you have set the mode with `filter spam off`, `shadow` or `drop`, the feed changes nothing.
+- If you have only set `filter spam threshold`, the feed can turn the scorer on, at your threshold.
+- `filter spam default` takes your settings back, and the feed can then set both.
+- `filter spam feed` shows what applies now, and says so when a setting of yours is in the way.
+
+Settings saved by an older build count as set by you, "off" included, because those builds didn't note the
+difference. So after an upgrade the feed changes nothing until you type `filter spam default`.
+
+The feed can't change `filter flow`, `qos` or `req`.
+
+## Relays of NOC parts
+
+Airtime control (`qos`), the flow guard (`filter flow`) and request limits (`req`) never delay, drop
+or cancel the relay of a fresh part signed by a publisher you trust, whether or not the part is for this
+repeater. Your own filter rules, the hop limits and the duty cycle still apply to it.
+
+This isn't a way round those limits. Each signed part gets it once, and there's an allowance: 16 parts
+at once, then one more every 2 minutes. A part beyond that is treated like any other packet.
+`relay protection` shows how many were protected, how many were over the limit and how many are left.
+
+Old recordings can't use up the allowance. The repeater remembers the newest part it has heard from each
+publisher, and a part more than 10 minutes older gets no protection. It's still relayed, like any other packet.
+
+- **After a restart there's a short gap.** Until the first new part from that publisher arrives, the repeater can't
+  tell that a recording is old, unless its clock is set and the recording is more than 2 hours old. Someone who
+  replays recordings in that time can use up the allowance, which then fills again at one every 2 minutes.
+  The same gap opens when nothing new has come from the publisher for 2 hours and the clock isn't set or
+  `noc clockgate` is off.
+- **If the publisher's clock was once far ahead,** its later parts look old. With the repeater's clock set and the clock
+  check on, that makes no difference. Otherwise the parts lose their protection for up to 2 hours, and are relayed
+  as ordinary traffic meanwhile. Someone who replays such a recording can keep that going until the clock is set.
 
 ### Additive filter rules
 
@@ -115,3 +242,21 @@ apply, and local filter rules still run first. Use `noc rules [n]` over
 USB or as an authenticated admin. Its counters are held in RAM and renewals
 of the same rule preserve the counters. Changing the rule's match or
 renewal policy starts a fresh counter.
+
+## In the code
+
+All of it is in `examples/simple_repeater`, except the receiver itself
+(`src/helpers/NocReceiver.*`).
+
+| File | What it's for |
+| --- | --- |
+| `NocFeature.cpp` | Connects the NOC to the repeater's hooks |
+| `NocRepeater.*` | The `noc` commands, the channel and the saved settings, `/noc_cfg` |
+| `NocFilterSchema.*` | Reads schema 01 and 02 rules. Compiled only in a build with the packet filter |
+| `NocFilterLink.*` | The only code that calls the packet filter |
+| `NocFeedRules.h` | What the `noc` commands ask of the rules |
+
+`NocFilterLink.h` looks for the filter's `FilterFeature.h`. A branch that has both
+needs no more code to join them. The tests that need the filter are in
+`test/repeater/test_noc_filter`. Without the filter they show as one skipped test, so
+on a branch with both, check that nothing in that suite was skipped.

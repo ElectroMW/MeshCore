@@ -5,11 +5,12 @@ add, inspect, and remove filter rules over the repeater CLI: locally via serial,
 or remotely over the mesh as an authenticated admin. No rebuild or physical
 access to the repeater is required.
 
-> Maintained on the [jhuebert fork](https://github.com/jhuebert/MeshCore): prebuilt
-> firmware is on the fork's Releases page (`filter-v*` tags).
->
-> This repeater can also run an opt-in [chat bot](BOT.md) that answers `#test`
-> chatter on its own keyed channel.
+> This guide is for the NOC schema 02 build (`noc-schema-02-v1.1.0` and later), built
+> on [jhuebert's](https://github.com/jhuebert/MeshCore) packet filter and Dale Ruane's additions to it. Prebuilt firmware
+> is on this repository's [Releases page](https://github.com/ElectroMW/MeshCore/releases).
+> To install it, follow [RELEASE_NOTES.md](./RELEASE_NOTES.md). The spam
+> scorer has its own guide, [SPAM.md](./SPAM.md), and the mesh clock has
+> [MESHCLOCK.md](./MESHCLOCK.md).
 
 **Quick navigation:** [Quick start](#quick-start) ·
 [Common setups](#common-setups) ·
@@ -29,7 +30,7 @@ it. It governs *forwarding*, not every packet that arrives.
   removes traffic you explicitly target.
 - Rules that match on channel name, sender, or message text look at the
   *decrypted* message, so they only fire on traffic the repeater can actually
-  read. Other rules (type, route, hops, signal strength, …) work on every packet.
+  read. Other rules (type, route, hops, SNR, …) work on every packet.
 
 Two honest limits on what "every packet" means:
 
@@ -43,8 +44,9 @@ Two honest limits on what "every packet" means:
   (`route=`, `type=`, `chanhash=`) for that traffic.
 
 Rules, channels and settings are saved on the repeater and survive reboots.
-Runtime state (counters, advert cache and the dead-pair table) is RAM-only and
-starts fresh after a reboot.
+Runtime state (counters, the advert cache and each rule's rate state) is RAM-only and
+starts fresh after a reboot. The `settings` command says whether your changes are
+saved yet (see [Checking that your settings are saved](#checking-that-your-settings-are-saved)).
 
 ## Quick start
 
@@ -130,8 +132,7 @@ by spaces. Values containing spaces go in double quotes: `text="^RX in place"`.
 | `route` | `flood` or `direct` | How the packet travelled; omit to match either |
 | `hops` | interval | Flood hop count (direct packets never match) |
 | `len` | interval | Payload size in bytes |
-| `snr` | interval, dB | Received signal strength at your repeater |
-| `rssi` | interval, dBm | Received signal level at your repeater, whole dBm |
+| `snr` | interval, dB | Signal-to-noise ratio of the packet at your repeater |
 | `src` | 2 hex digits (comma-combine, up to 4) | Source hash byte carried by `req`, `response`, `msg` and `path` packets |
 | `path` | `[^]HEX>HEX>…[$]` | Repeater IDs on the flood path (see [path examples](#path)) |
 | `hsize` | `1..4` (comma-combine) | Path ID size used by the packet. `4` is accepted for completeness but is reserved by the protocol and never appears on air |
@@ -142,7 +143,7 @@ by spaces. Values containing spaces go in double quotes: `text="^RX in place"`.
 | `text` | pattern | Message text in group text |
 | `prob` | `1..100` | Match probability: the rule decides only that percentage of the packets its conditions match (see [prob examples](#prob)) |
 | `throttle` | seconds, `1..65535` | Rate gate: the rule decides only the matches that exceed one per N seconds; one per N seconds slips past (see [throttle examples](#throttle)) |
-| `action` | `drop` (default) or `forward` | What to do on a match: `drop` discards the packet, `forward` stops the rule list and lets it through (see [shadow mode](#trying-a-rule-before-enforcing-it-shadow-mode)). Upgrading from firmware that called this `logonly`: such rules now read as `forward`: the stored value is unchanged, only the keyword and display moved. The *rule ordering* around them is not identical on old firmware (see [Upgrading from earlier firmware](#upgrading-from-earlier-firmware)) |
+| `action` | `drop` (default) or `forward` | What to do on a match: `drop` discards the packet, `forward` stops the rule list and lets it through (see [shadow mode](#trying-a-rule-before-enforcing-it-shadow-mode)). Rules saved by firmware that called this `logonly` read as `forward` |
 
 `chan`, `sender`, and `text` are content conditions: they are checked after the
 message is decrypted. Everything else is checked before forwarding: `src` only
@@ -151,7 +152,7 @@ packet, including adverts.
 
 ### Interval syntax
 
-Used by `hops`, `len`, `snr`, and `rssi`:
+Used by `hops`, `len` and `snr`:
 
 | You type | Meaning |
 |---|---|
@@ -167,10 +168,12 @@ is rounded to the nearest one (`snr=-8.5` means −8.50 dB; `snr=-8.6` becomes
 −8.50). SNR is stored as signed quarter-dB values, so the usable range is
 −32768…32767 quarter-dB, far beyond any real radio reading. Plain numeric
 predicates (`hops=`, `len=`) are unsigned and top out at 32767; the endpoints you
-can usefully write are much lower than that. `rssi=` takes plain signed whole
-dBm values (−32768…32767) with no fractional steps: the radio reading is
-rounded to the nearest dBm, `rssi=-80` means exactly −80 dBm, and
-`rssi=[*,-100]` means −100 dBm or weaker.
+can usefully write are much lower than that.
+
+There is no `rssi=` condition in this build. `filter add rssi=...` answers
+`Err - rssi is not supported in this build`. A rule that another build saved with an
+`rssi=` condition is kept but does not act: see
+[Rules saved with an rssi condition](#rules-saved-with-an-rssi-condition).
 
 ## Channels, senders, and message text
 
@@ -262,11 +265,11 @@ node: *each node's advert is forwarded at most once every N hours.*
 
 The window counts adverts this repeater actually **admitted for relay**, not
 every advert it heard. An advert refused afterwards (by `set off`, a hop limit,
-an unknown region, loop detection, or the battery gate) does not use up the
+an unknown region or loop detection) does not use up the
 node's budget, so turning forwarding back on does not leave that node invisible
 for the rest of the window. The honest limit: an advert queued for transmission
 that never makes it onto the air still counts as admitted. Already-queued
-relays are not cancelled by turning the filter or the battery gate off.
+relays are not cancelled by turning the filter off.
 
 ```text
 filter ratelimit advert 48     # each origin forwarded at most every 48 h
@@ -301,54 +304,65 @@ outside the window. Changing the window clears the advert history, since the
 slice length changes with it. The history is RAM-only and starts empty after a
 reboot.
 
-## Dead-pair backoff (unanswered requests)
-
-Another adaptive part of the filter, off by default: `filter deadpair on`.
-It learns flood request pairs whose target never replies and backs them off.
-
-- `REQ` pairs are keyed by requester byte and target byte; `ANON_REQ` pairs by
-  the first 4 bytes of the sender key and target byte.
-- After 8 unanswered requests spanning at least 2 hours the pair is dead and
-  only one probe per 60 minutes is forwarded. A `RESPONSE`, `PATH` or `TXT_MSG`
-  from the target revives the pair.
-- Direct, group, advert, ACK and other traffic are never tracked; requests
-  addressed to this repeater are never tracked or refused. Tracking runs after
-  every other forwarding check, so requests dropped by rules, region, hop limit,
-  loop detection, battery or radio2 policy do not count.
-- The 128-slot table and its counters are RAM-only and start empty after a
-  reboot. Only the on/off flag is saved in the filter config.
-- Refusals add their estimated airtime to the airtime-saved total shown by
-  `filter stats`. `filter stats reset` zeroes the dead-pair counters but keeps
-  the learned table; `filter deadpair clear` empties both.
-
-```text
-filter deadpair on       # opt in (filter must also be on)
-filter deadpair status   # table/dead counts and refusal/probe/timeout counters
-filter deadpair clear
-```
-
-See [DEADPAIR.md](./DEADPAIR.md) for limits, pairing collisions and examples.
-Adapted from ZephCore's dead-pair filter (`liquidraver/ZephCore`, ADR 0018,
-MIT). Thresholds are fixed constants in `PacketFilterConfig.h`.
-
 ## Spam scorer
 
-A small behaviour-based scorer can flag or drop decrypted group-text floods:
-new or random-looking sender names, repeated lines and campaigns, fast resends,
-hub surges and a sender rate budget. It runs after the rule list, so an
-explicit `action=forward` rule always wins, and it is off by default. Learned
-state is RAM-only; mode and threshold are saved in `/fork_cfg`.
+A small model can flag or drop floods of group text the repeater can read. It judges how a
+message is sent: rotating sender names, bursts through one repeater, repeated lines. It runs after
+the rule list, so an explicit `action=forward` rule always wins, and it is off by default.
+
+Turn it on in two steps. First `shadow`, which counts flags but drops nothing. When `filter spam` no
+longer says `warming up`, which takes an hour from the first message, look at `filter spam last`. If
+you agree with what it flagged, switch to `drop`.
 
 ```text
-filter spam              # status and totals
 filter spam shadow       # score and count flags, do not drop
-filter spam drop         # drop flagged messages (after warm-up)
-filter spam threshold 90
-filter spam reset        # zero totals only
+filter spam              # ...spam shadow; threshold 90; scored 41; flagged 0; dropped 0; warmed up...
+filter spam last         # what it flagged lately
+filter spam drop         # drop flagged messages
 ```
 
-See **[SPAM.md](./SPAM.md)** for scoring details, warm-up, limits and memory
-use.
+What it learns is saved, so it carries on after a restart. A NOC can change its mode or threshold
+only if you allow that, and never what you have set yourself. See **[SPAM.md](./SPAM.md)**.
+
+## Flow guard
+
+Counts who is using the airtime, on channels the repeater can't read too. By default it only flags,
+and changes nothing that is sent. With `filter flow hold` it stops repeating far traffic from a source that
+is flooding a busy mesh. See **[FLOW.md](./FLOW.md)**.
+
+## Airtime control and request limits
+
+Two more ways to save airtime, both off by default. Start with `shadow`, which counts what it would
+have done and changes nothing.
+
+**`qos`** acts when the air around the repeater is busy. Local messages are never delayed or dropped at
+either level.
+
+| Level | When | What `active` does |
+|---|---|---|
+| 1 | At least 30% busy for a minute | Requests, adverts and traffic from 12 or more hops away wait up to 4 times longer |
+| 2 | At least 45% busy for 5 minutes | Also drops adverts from 3 or more hops and requests from 10 or more |
+| Any | At least 45% busy | Leaves out a relay that other repeaters have very likely covered already |
+
+It steps down one level after 5 minutes below 25%.
+
+**`req`** scores requests flooded by one sender again and again, and gives each sender an hourly budget:
+30 by default, half at level 1 and a quarter at level 2 of `qos active`, but always at least 1.
+
+| Command | Effect |
+|---|---|
+| `qos` | Status |
+| `qos off` / `shadow` / `active` | Set the mode (saved; default `off`) |
+| `qos feat` / `qos reset` | Average measurements of recent relays / zero the counters |
+| `req` | Status |
+| `req off` / `shadow` / `drop` | Set the mode (saved; default `off`) |
+| `req threshold <0-100>` | Score at which a request is flagged (saved; default 90) |
+| `req budget <0-1000>` | Requests an hour for each sender (saved; default 30; 0 is no budget) |
+| `req last` / `req reset` | The last flagged requests / zero history and counters |
+| `monitor` | The spam scorer, `req` and `qos` on one line |
+
+Neither touches signed messages from a NOC you trust, up to a limit: see
+[docs/noc_receiver.md](./docs/noc_receiver.md#relays-of-noc-parts). Both are Dale Ruane's.
 
 ## Command reference
 
@@ -364,7 +378,7 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter replace <idx> <cond>=<val> ...` | Overwrite rule `<idx>` in place with a freshly parsed rule (old conditions are gone; the new rule is enabled with zeroed counters and rate state) |
 | `filter list [<start-idx>]` | One readable line per rule, e.g. `0: drop advert`; a listing cut for space ends with a `...` line: re-run with the index it implies (see below). State and rule count come from `filter`, per-rule counters from `filter stats` |
 | `filter stats` | Totals: limiter drops, regex aborts, airtime saved, and a per-rule hit count |
-| `filter stats reset` | Zero the counters above (per-rule hits, airtime saved, limiter drops, regex aborts, dead-pair counters). Rate state is **not** reset: a throttled rule gets no free pass, advert history is kept, and the learned dead-pair table is kept |
+| `filter stats reset` | Zero the counters above (per-rule hits, airtime saved, limiter drops, regex aborts). Rate state is **not** reset: a throttled rule gets no free pass and advert history is kept |
 | `filter get <idx>` | Full detail of one rule, including its `throttle=`/`pass=` rate gate, hit count and saved-airtime stat |
 | `filter enable <idx>` / `filter disable <idx>` | Toggle a single rule |
 | `filter move <from> <to>` | Move a rule so it ends up **at** index `<to>` (the rules in between shift; hit counters travel with the rule) |
@@ -380,14 +394,16 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter pause on` / `filter pause off` | Start or renew a one-hour forwarding pause, or end it |
 | `filter pause add <public-key>` / `filter pause del <public-key>` | Add or remove an exact 64-digit hexadecimal public key |
 | `filter pause get <index>` | Show the full key at a zero-based whitelist index |
-| `filter deadpair` / `filter deadpair status` | Dead-pair backoff state: enable flag, pairs used, dead count, refusal/probe/timeout counters |
-| `filter deadpair on` / `filter deadpair off` | Enable or disable dead-pair backoff (saved in the filter config; off by default). Subject to `filter on` |
-| `filter deadpair clear` | Empty the RAM dead-pair table and zero its counters |
-| `filter spam` | Spam scorer status: mode, threshold, scored/flagged/dropped totals, warm-up state (see [SPAM.md](./SPAM.md)) |
+| `filter spam` | Spam scorer status: mode, threshold, scored/flagged/dropped totals, then more while the scorer is on (see [SPAM.md](./SPAM.md)) |
 | `filter spam off` / `shadow` / `drop` | Set the spam scorer mode (saved; off by default). Subject to `filter on` |
 | `filter spam threshold <1-100>` | Set the flag/drop threshold (saved; default 90) |
-| `filter spam reset` | Zero the spam scorer counters only; learned state stays |
-| `filter stats` | Per-rule hit counters, limiter/abort counters, dead-pair refusals in airtime saved, and total saved airtime with percentage (see below) |
+| `filter spam default` | Give up your own mode and threshold: back to the defaults, which a NOC may then change if the feed is on |
+| `filter spam feed` / `feed on` / `feed off` | Show or set whether a NOC you trust may set what you haven't (saved; default off) |
+| `filter spam last [model] [<skip>]` | The latest flagged messages, without their text |
+| `filter spam reset` | Zero the spam scorer counters and the list; learned state stays |
+| `filter flow ...` | The flow guard: see [FLOW.md](./FLOW.md#command-reference) |
+| `qos`, `req`, `monitor` | Not `filter` commands: see [Airtime control and request limits](#airtime-control-and-request-limits) |
+| `settings` | Says whether the repeater's settings are saved. Changes nothing. Not a `filter` command: see [Checking that your settings are saved](#checking-that-your-settings-are-saved) |
 | anything else | Error reply (`Err - usage`) |
 
 Notes:
@@ -433,11 +449,10 @@ Notes:
   the store is full; `filter replace` still works then.
 - The repeater replies with short lines; `filter get <idx>` gives the most
   detail about a rule.
-- Counters (`filter stats`), the advert cache, the dead-pair table and per-rule
-  rate state reset to zero on reboot: the rate state means each
-  [`throttle=`](#throttle) rule grants one free pass after a reboot; the rules
-  themselves do not. `filter stats reset` keeps the advert cache, rate state and
-  dead-pair table.
+- Counters (`filter stats`), the advert cache and per-rule rate state reset to
+  zero on reboot: the rate state means each [`throttle=`](#throttle) rule grants
+  one free pass after a reboot; the rules themselves do not. `filter stats reset`
+  keeps the advert cache and rate state.
 - `filter list` and `filter get` changed shape in 2026-10: the packed
   `<idx><e|d><D|F><digest>` listing and the `r0 en`/`r0 dis` prefix are gone,
   and a rule's digest is no longer printed anywhere. Rule indexes are unchanged,
@@ -649,7 +664,7 @@ only see the envelope: `req`, `response`, `anonreq` and `msg` packets carry no
 readable sender or text. `sender=`, `text=` and `chan=` cannot match them:
 the repeater rejects such a rule outright (`Err - value`) instead of accepting
 one that could never fire.
-Envelope predicates (`type`, `route`, `hops`, `len`, `snr`, `rssi`, `path`,
+Envelope predicates (`type`, `route`, `hops`, `len`, `snr`, `path`,
 `hsize`, `region`) all work normally on these types; `src` matches only `req`,
 `response`, `msg` and `path`, never `anonreq`.
 
@@ -705,37 +720,32 @@ not always unwanted, probe before you drop.
 | `filter add snr=(-8.5,0]` | Stronger than −8.5, up to 0 dB |
 | `filter add type=advert snr=[5,*]` | Adverts AND strong signal |
 
-### `rssi`
+### `src`, `dst` and `peer`
 
-Received signal level measured at **your** repeater, in whole dBm. Values are
-plain signed integers with no fractional steps; the radio's reading is rounded
-to the nearest dBm and captured when the packet arrives, so a delayed flood
-packet still compares against its own signal level. A packet with no recorded
-radio reading (for example, one injected through a bridge) does not match an
-`rssi=` condition.
+The node a packet is from (`src=`), for (`dst=`), or either (`peer=`). Give 1 to 8 IDs, each the first
+2, 4, 6 or 8 hex digits of a public key, separated by commas. Use one of the three in a rule.
 
-| Command | What matches |
-|---|---|
-| `filter add rssi=[*,-100]` | −100 dBm or weaker |
-| `filter add rssi=-50` | Exactly −50 dBm |
-| `filter add type=advert rssi=[-80,-50]` | Adverts AND signal between −80 and −50 dBm |
-
-### `src`
-
-The one-byte source hash carried by `req`, `response`, `msg` and `path`
-packets. `src=` takes up to 4 comma-separated 2-hex-digit bytes and matches
-`payload[1]` on those four packet types only. Every other packet type
-(adverts, group traffic, `anonreq`, whose second payload byte is an ephemeral
-key rather than a source hash) has no source hash to test, so a rule with
-`src=` does not match it. A packet of one of the four types too short to carry
-the byte does not match either. Because `chan=`, `chanhash=`, `sender=` and
-`text=` only match group traffic, a rule carrying both `src=` and any of them
-is rejected, as is a `type=` that names only other packet types.
+- `req`, `response`, `msg` and `path` packets carry only the first byte of each key, so only the first two
+  digits of an ID count, and other nodes can share them.
+- `anonreq` carries the sender's whole key and the first byte of the target's. An `advert` carries its own
+  whole key, and has no target.
+- Other packets, group messages among them, name no node. Such a rule never matches them, and is refused
+  if it also has `chan=`, `chanhash=`, `sender=`, `srcname=` or `text=`.
 
 | Command | What matches |
 |---|---|
-| `filter add src=A7` | Traffic whose source hash byte is `A7` |
-| `filter add type=req,response src=A7,11` | Requests or responses from either of two source hashes |
+| `filter add src=A7` | Traffic from nodes whose key starts `A7` |
+| `filter add type=req,response src=A7,11` | Requests or responses from either |
+| `filter add type=advert src=a1b2c3d4` | One node's adverts |
+| `filter add peer=a1b2 action=forward` | Everything from or for one node |
+
+A `src=` rule saved by an older build keeps to the four packet types it had there. Going back to an older
+build, a rule these builds can't check is kept but doesn't act.
+
+### `srcname`
+
+An exact sender name in group text: `filter add srcname="Bob Smith"`. Unlike `sender=` it isn't a pattern.
+Look-alike letters and invisible characters count as the plain ones. It can't be combined with `sender=`.
 
 ### `path`
 
@@ -1008,6 +1018,42 @@ await mc.commands.send_cmd(rep, "filter stats", dst_type=2)
 This is the normal management path for a repeater on a tower: the serial port
 is only needed for initial flashing and emergencies.
 
+## Checking that your settings are saved
+
+A change is written to flash about 3 seconds after you make it. `settings` says
+where things stand. It is a repeater command, not a `filter` command, and it
+changes nothing.
+
+| Reply | Meaning |
+|---|---|
+| `> saved` | Nothing is waiting, and every feature's settings are in the file |
+| `> saving soon` | A change will be written in a few seconds |
+| `> NOT SAVED: 3 failed, next try in 12 s` | The change is in use, but would be lost if the power went. It stays this way until a save works |
+| `> nothing waiting to save` | Not `saved`: some setting isn't kept in the shared file, or a group with bad values is still in it |
+
+After that it can say what happened at the last start, in plain words: `file was
+damaged, used the older copy`, `file was unreadable, all reset`, `1 reset` or `1 had
+bad values, reset` for a feature that started again from its defaults, and
+`2 for other builds kept` for settings of features this build does not have (they
+are written back with every save, so a move to another build and back loses
+nothing). If you change a setting and then cut the power, run `settings` first.
+
+## Rules saved with an rssi condition
+
+Some other builds based on jhuebert's filter have an `rssi=` condition. This one
+doesn't. If your repeater ran such a build before, a rule saved with one is **kept, but
+never matches**, because dropping just the condition would make the rule act on more
+packets than you meant.
+
+- `filter` ends with `; N unsupported` when there are such rules.
+- `filter list` and `filter get <idx>` put the word `unsupported` straight after the
+  action, for example `1: forward unsupported type=advert rssi=[-100,-60]`.
+- **A `forward` rule like this no longer protects its traffic.** The drop rules below it
+  now catch what it used to let through. Change those, or turn them off with
+  `filter disable <idx>`.
+- To remove one: `filter del <idx>`, or `filter replace <idx> ...` with a rule that
+  uses conditions this build has.
+
 ## Limits and good-to-knows
 
 | Limit | Value |
@@ -1018,7 +1064,6 @@ is only needed for initial flashing and emergencies.
 | Text pattern length | 63 characters |
 | Alternatives per pattern | 8 (`\|`-separated) |
 | Advert rate-limit window | 0–720 hours (0 = off) |
-| Dead-pair table | 128 pairs (RAM-only) |
 | CLI reply length | one short line; use `filter get <idx>` for detail |
 
 - Overly long or complex patterns are **rejected with an error**, not silently
@@ -1028,7 +1073,7 @@ is only needed for initial flashing and emergencies.
   28 of 31 characters) and `text=` about eight. Need more? Add a second rule, or
   use one broader alternative such as `^Bot`.
 - Rules, channels, and settings survive reboots. Counters, the advert cache and
-  the dead-pair table do not: they start fresh after every reboot.
+  rate state do not: they start fresh after every reboot.
 - An edit is written to flash about **3 seconds** after you make it (a burst of
   commands costs one write, not one each). Power the repeater off within that
   window and that edit is lost, everything before it is safe.
@@ -1087,8 +1132,8 @@ is only needed for initial flashing and emergencies.
   **content policy**, not authentication: it reduces noise, it does not prove an
   identity. Treat it that way, and do not rely on it as a security boundary.
 - **Keeping remote admin reachable.** A management request addressed *to this
-  repeater* is answered directly, so your own filter, and the battery gate,
-  never block logging in to it. Remote admin still depends on the path working:
+  repeater* is answered directly, so your own filter never blocks logging in to
+  it. Remote admin still depends on the path working:
   a drop rule on an *intermediate* repeater between your app and this one can
   silence the reply before it arrives. So before enabling a broad drop rule,
   add a higher-priority `forward` rule for the traffic you need relayed, e.g.
@@ -1099,40 +1144,34 @@ is only needed for initial flashing and emergencies.
 
 ## Config file format (for firmware forks and tooling)
 
-All fork feature config (filter, battery, fleet, bot, mesh clock, radio2,
-ham, MQTT observer) lives in one binary file, `/fork_cfg`, written lazily
-through a staged save (scratch, readback, backup, promote). The filter's
-rules and channels are field 1 in that file. You only need this section if
-you write firmware or tooling that touches the file.
+All settings of the features in this build live in one binary file, `/fork_cfg`,
+written lazily through a staged save (scratch copy, read back, backup, swap in). The
+filter is group 1, the mesh clock is group 5, and the flow guard, `qos` and `req` share group `0x8010`.
+What the scorer and flow guard learn is in `/spam_names`, `/spam_lines` and `/flow_base`. The NOC keeps its own file,
+`/noc_cfg`. You only need this section if you write firmware or tooling that touches
+the file.
 
-- The file starts with the magic `FRK1`, then fields of the form: u16
-  little-endian feature id, u16le length, message bytes, and a u16le
+- The file starts with the magic `FRK1`, then groups of the form: u16
+  little-endian group id, u16le length, message bytes, and a u16le
   CRC-16/CCITT-FALSE trailer over the message bytes. A message is a
   sequence of fields in the same shape (u16le id, u16le length, raw
-  primitive bytes); a channel or rule is a nested message. No stored value
-  is ever a whole struct image: each persisted member is its own field.
-  In the filter message, field 1 is the filter enabled flag, field 2 the
-  advert window, repeated fields 3 and 4 are channels and rules, and field 5
-  is the dead-pair enable flag. Learned dead-pair state is never stored.
-- Field ids are append-only within each message scope and are never
-  reused; names do not exist on disk, so renaming a field in code/docs
-  changes nothing in the file. Unknown fields are skipped by length, so a
-  newer file loads on older unified firmware (new fields ignored, missing
-  fields take defaults) and vice versa. Downstream forks should allocate
-  ids from `0x8000` upward in every scope so they never collide with core
-  ids when trees merge (see `ForkConfig.h` for the full spec).
-- **Older configs keep loading.** On the first boot with no `/fork_cfg`,
-  the previous per-feature files are imported once through their existing
-  loaders (for the filter that includes the stepwise v3 to v7 record
-  migration) and removed only after the unified file is written.
-- **Downgrading works within the unified format.** An earlier unified
-  firmware loads every field it knows and ignores the rest (new fields
-  inside a known feature are lost on that firmware's next save; whole new
-  features are preserved verbatim within a bounded stash of 4 fields,
-  2048 B each, 4096 B total). Downgrading to pre-unification firmware
-  resets fork config (that firmware ignores `/fork_cfg`), but the file is
-  preserved and wins again on re-upgrade; changes made while downgraded go
-  to that firmware's legacy files and are superseded by `/fork_cfg`.
+  primitive bytes); a channel or rule is a nested message.
+  In the filter message, field 1 is the filter enabled flag, field 2 the advert
+  window, repeated fields 3 and 4 are channels and rules, field 5 an old dead-pair
+  switch (kept and written back, no effect in this build), field 6 the spam mode, field
+  7 the spam threshold field `0x8000` repeats the forwarding-pause keys, `0x8001` is the spam feed switch and
+  `0x8002` says which of fields 6 and 7 you set (1 the mode, 2 the threshold; missing means both). A rule
+  that carries an `rssi` condition (fields 30 to 32) keeps it. In a rule, fields `0x8000` and `0x8001` hold
+  `src=`, `dst=`, `peer=` and `srcname=`.
+- Field ids are append-only within each message and are never reused. Unknown
+  fields inside a group are skipped, so a newer file loads on older firmware.
+- **Groups of features this build doesn't have** (battery 2, fleet 3, bot 4, radio2 6,
+  ham 7, MQTT observer 8) are kept as they are and written back with every save, up to
+  24 groups and 16,384 bytes in all. If one doesn't fit, `settings` says `LOST`. Moving to a build that has
+  them brings them back.
+- **Damaged files.** A group with a bad checksum, or a group id that appears twice,
+  makes the whole file fall back to its `.bak` copy. If that is damaged too, every
+  intact group in either copy is kept and only the damaged feature starts again.
 
 ## Writing sender/text patterns
 
@@ -1343,11 +1382,11 @@ filter stats
 |---|---|
 | Typo in a command did nothing | Nothing is ignored any more: a command with an unexpected extra word, unbalanced quotes, or an over-long line is refused with `Err - usage` and changes nothing |
 | A channel is missing from `filter chan list` | The store holds more than fits one reply: the listing ends with `next=N`; run `filter chan list N` for the rest |
-| `filter list` stops at a `...` line, or a rule ends with `..` | The listing did not fit one reply: run `filter list <last-index + 1>` (the number after the last line shown) for the rest. A rule ending in `..` was too large for its line: `filter get <idx>` shows more of it. A reply the fleet cut to fit one packet ends with `...` too. See [FLEET.md](./FLEET.md) |
+| `filter list` stops at a `...` line, or a rule ends with `..` | The listing did not fit one reply: run `filter list <last-index + 1>` (the number after the last line shown) for the rest. A rule ending in `..` was too large for its line: `filter get <idx>` shows more of it. A rule marked `unsupported` was saved with an `rssi=` condition by another build and does not act: see [Rules saved with an rssi condition](#rules-saved-with-an-rssi-condition) |
 | Rule gets no hits | Is the filter on (`filter on`)? Is the rule enabled? Did an earlier rule match first? |
 | Sender/text never matches | Can the repeater decrypt the channel? Is it group text? Are you matching the right field (sender without colon, text without name)? |
 | A `sender=^........$`-style length rule misses a name | `.` counts UTF-8 bytes, not characters, so accented letters and symbols count as several. Match `text=`/`len=`/`hops=` instead, or a byte-length pattern. See [Unicode and emoji notes](#unicode-and-emoji-notes) |
-| Message still arrives despite a matching rule | This repeater only controls its own relaying: another repeater or a direct path can still deliver it. On this node check `filter get <idx>` (hits), `filter stats`, `filter status`, and `battery` (suspension skips content rules) |
+| Message still arrives despite a matching rule | This repeater only controls its own relaying: another repeater or a direct path can still deliver it. On this node check `filter get <idx>` (hits), `filter stats`, and `filter` (is the filter on, and does it say `unsupported`?) |
 | Matches too broadly | Add `^`/`$` anchors; escape literal dots; remember `sender=Bot` matches `MyBot2` |
 | Combined rule matches nothing | Every condition must be true: test each one alone; check `route=`/case |
 | Pattern from an online tester misbehaves | Remove `/slashes/`, flags, groups, `{counts}`, `\b`. See the table above |
@@ -1357,6 +1396,6 @@ filter stats
 | `Err - value` from `sender=`/`text=` | Pattern too long (see [Limits](#limits-and-good-to-knows)) or broken syntax; shorten or simplify |
 | `aborted` counter grows | Pattern too complex, simplify it |
 | Drop rule never fires | An earlier overlapping rule (often a `forward` probe) is matching first |
-| A rule vanished after a reboot | The saved config was truncated or corrupt. Rules load only if each record is one this firmware could have written; the records that survived keep their indices, and everything from the first bad record on is dropped. Add the missing rules again with `filter add` |
+| A rule vanished after a reboot | The saved config was truncated or corrupt. Rules load only if each record is one this firmware could have written; the records that survived keep their indices, and everything from the first bad record on is dropped. Add the missing rules again with `filter add`. `settings` says if the file was damaged at the last start |
 | A rule with `chan=` matches nothing after removing a channel | Expected: deleting the last channel a rule named leaves the mask empty, and the rule stays inert rather than becoming a catch-all. Point it at a channel that exists, or drop the `chan=` |
 | The advert limiter holds back an unseen origin | A Bloom false positive. Check `filter ratelimit` for the live admission count. A large count or a burst of new origins makes false positives more likely |

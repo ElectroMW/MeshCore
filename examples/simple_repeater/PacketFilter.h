@@ -32,16 +32,39 @@
 #include "PacketFilterConfig.h"
 #include "PatternMatch.h"
 #include "PersistUtil.h"
+#include "ForkConfig.h"
 #include "AdvertRateLimiter.h"
-#include "DeadPairFilter.h"
-#include "FilterSpamScorer.h"
+#include "SpamScorer.h"
+#include "FlowGuard.h"
+#include <memory>
+
+// What the spam scorer and the flow guard have learned, each in a file of its
+// own (FilterMemory.cpp). The repeater works without them: it learns again.
+#define SPAM_NAMES_FILE        "/spam_names"   // scorer name memory, so a reboot does not make regulars look new
+// The scorer's memory is 8 KB on a 28 KB filesystem (nRF52), so it is written
+// rarely and as a single copy: an hour after the scorer starts, then every two
+// days if anything was scored. A failed save doubles its wait, 1 h up to 24 h.
+// Every save rewrites the flash page that holds the root directory about five
+// times: at one save a day, with the flow baselines, that page would reach its
+// rated 10,000 erases in under five years.
+#define SPAM_NAMES_FIRST_S     3600
+#define SPAM_NAMES_AGAIN_S     1800   // switched on again: learn for this long before a save that is due
+#define SPAM_NAMES_SAVE_S      (48UL * 3600UL)
+#define SPAM_NAMES_RETRY_MAX_S (24UL * 3600UL)
+#define SPAM_LINES_FILE        "/spam_lines"   // convicted-line memory (days), saved with the names
+#define SPAM_LAST_N            64     // about a day of drops on a busy repeater (~2.3 KB, only once something is flagged)
+// Flow guard baselines (FlowGuard::stateEncode), then a CRC-16: at most 123
+// bytes, written in place when FlowGuard::stateDue(): once a day at most. No
+// .tmp and no .bak: a torn write fails the CRC and the guard starts cold.
+#define FLOW_STATE_FILE        "/flow_base"
 
 // actions
 #define FILTER_ACT_ALLOW     0
 #define FILTER_ACT_DROP      1
+#define FILTER_STASH_NO_FLOOD 0x80   // on a stashed verdict only: the scorer read the text and did not flag it,
+                                   // so the flow guard must not hold it (never returned to a caller)
 #define FILTER_ACT_FORWARD   2   // value 2 = the old logonly byte; configs
                                  // load identically across the rename
-#define FILTER_RSSI_UNSET (-32769)   // outside int16: use captured RSSI
 
 // payload-type mask bits (indexed by mesh::Packet payload type, 4 bits).
 // All types a rule can name, low byte first: the filter sees every packet the
@@ -67,9 +90,26 @@
                               FILTER_TYPE_GRP_DATA | FILTER_TYPE_ANON_REQ | FILTER_TYPE_PATH | \
                               FILTER_TYPE_TRACE | FILTER_TYPE_MULTIPART | FILTER_TYPE_CONTROL | \
                               FILTER_TYPE_RAW)
-// Packet types whose payload[1] is a source hash byte (src=).
+
+// Types that name a source node on air (src=, peer=): its 1-byte hash at
+// payload[1] on req/response/msg/path, the leading bytes of its public key at
+// payload[1] on anonreq and at payload[0] on advert. All but advert also name
+// a destination (dst=, peer=): its 1-byte hash at payload[0].
 #define FILTER_TYPE_SRC_MASK (FILTER_TYPE_REQ | FILTER_TYPE_RESPONSE | FILTER_TYPE_TXT_MSG | \
-                              FILTER_TYPE_PATH)
+                              FILTER_TYPE_PATH | FILTER_TYPE_ANON_REQ | FILTER_TYPE_ADVERT)
+// The types src= matched in builds before anonreq and advert were added. A
+// rule saved by one of them keeps to these.
+#define FILTER_TYPE_OLD_SRC_MASK (FILTER_TYPE_REQ | FILTER_TYPE_RESPONSE | FILTER_TYPE_TXT_MSG | \
+                                  FILTER_TYPE_PATH)
+
+// FilterRule::ext bits (record byte 187). Firmware older than these refuses a
+// record with the byte set and ends its rule list there, so a rule is never
+// loaded without the condition it was written with.
+#define FILTER_EXT_SRC      0x01   // the node list matches the packet's source
+#define FILTER_EXT_DST      0x02   // the node list matches the packet's destination
+#define FILTER_EXT_PEER     (FILTER_EXT_SRC | FILTER_EXT_DST)
+#define FILTER_EXT_SRCNAME  0x04   // `sender` holds an exact folded name (srcname=), not a pattern
+#define FILTER_EXT_ALL      (FILTER_EXT_PEER | FILTER_EXT_SRCNAME)
 
 // route_mask bits
 #define FILTER_ROUTE_FLOOD   0x01
@@ -148,9 +188,9 @@ struct FilterRule {
                            // any there. Sits in the 2 bytes v6 records left as
                            // unguaranteed tail padding before `hits`: v7 owns
                            // them now, one field plus one reserved byte.
-  // byte 187 (the last before `hits`) is padding, format-guaranteed ZERO in
-  // v7: the writer forces it and the reader refuses a v7 record that has it
-  // set, so a future field can take the byte the way type_mask_hi took 186
+  uint8_t  ext;            // FILTER_EXT_* bits; 0 in every record written before
+                           // them. Byte 187, the last before `hits`: it was
+                           // padding, format-guaranteed zero, kept for this
   uint32_t hits;           // match counter (forward/drop telemetry + validation)
   uint64_t air_ms;         // estimated on-air time (ms) billed by this rule's
                            // DROP decisions; RAM-only stat, after `hits` so it
@@ -161,12 +201,14 @@ struct FilterRule {
                             // repeater's 64-bit monotonic clock (never persisted)
   uint32_t throttle_pass;    // within-budget passes (slipped past the rule)
   bool     throttle_seen;    // a pass has been stamped (first match = free pass)
-  // src/rssi: packet-level predicates, but the frozen v7 record ended at
-  // `hits`, so they live in the RAM-only tail and ride the fork-store codec
-  // (ids 28-32), never the on-disk record
-  uint8_t  src_count;        // entries in src[] (0 = unset); FILTER_SRC_MAX max
-  uint8_t  src[FILTER_SRC_MAX]; // source-hash bytes matched against payload[1]
-  Interval rssi;             // received signal, plain dBm endpoints (int16)
+  // The frozen v7 record ended at `hits`, so these two live in the RAM-only
+  // tail. The settings file has fields for them; the old record format gets the
+  // node list as an appended field and has no place for rssi.
+  uint8_t  peer_n;           // src=/dst=/peer= entries used; non-zero exactly when ext has a FILTER_EXT_PEER bit
+  uint8_t  peer[FILTER_PEER_MAX][5];   // per entry: byte count 1..4, then the leading ID bytes
+  Interval rssi;             // received signal in dBm (fork-store fields 30-32). Works once
+                             // setRssiSource() is called. Without it the rule is kept and
+                             // written back but never matches, and none can be created.
 };
 
 // The v7 record layout is frozen: the persisted payload (struct bytes 0..187)
@@ -181,6 +223,8 @@ static_assert(offsetof(FilterRule, throttle) == 184,
               "FilterRule::throttle must stay at 184 (v7 record layout)");
 static_assert(offsetof(FilterRule, type_mask_hi) == 186,
               "FilterRule::type_mask_hi must stay at 186 (v7 record layout)");
+static_assert(offsetof(FilterRule, ext) == 187,
+              "FilterRule::ext must stay at 187 (v7 record layout)");
 static_assert(offsetof(FilterRule, hits) == 188,
               "FilterRule::hits must stay at 188: the v7 payload is frozen at 188 B");
 // FILTER_PATH_HASH_SLOTS sizes FilterRule::path, so it moves every field after
@@ -240,8 +284,6 @@ public:
   virtual int ruleCount(uint64_t now) = 0;
   virtual FilterRule* ruleAt(int index) = 0;
   virtual uint16_t publisherBit(int index) const = 0;
-  virtual void applySpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const = 0;
-  virtual void clearSpamPolicy() = 0;
   virtual bool matchesChannel(int index, const mesh::GroupChannel& channel) = 0;
   virtual bool contentOnly(int) const { return false; }
   virtual bool customSender(int) const { return false; }
@@ -251,24 +293,64 @@ public:
   virtual void recordDrop(int, uint64_t) {}
   virtual bool matchesVerifiedOrigin(int index, const uint8_t* advertKey) const = 0;
   virtual bool admitsAdvert(int index, const uint8_t* advertKey, uint64_t now) = 0;
+  // The spam mode and threshold the overlay asks for. In: the owner's own. Asked only
+  // while the owner has `filter spam feed on`, and what it answers is used only where
+  // the owner hasn't chosen: see FilterRules::effectiveSpamPolicy().
+  virtual void applySpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const {}
+  virtual void clearSpamPolicy() {}
 
 protected:
   ~FilterRuleOverlay() = default;
 };
 
+// The signal strength a packet was received at, in dBm. False if it isn't known.
+typedef bool (*FilterRssiFn)(const mesh::Packet* packet, int16_t& dbm);
+
 class FilterRules {
   FilterRule rules[FILTER_MAX_RULES];
   int num_rules;
   FilterRuleOverlay* rule_overlay = nullptr;
-  bool spam_feed = false;
-  uint8_t local_spam_mode;
-  uint8_t local_spam_threshold;
-  void refreshSpamPolicy(uint64_t now);
+  FilterRssiFn rssi_source = nullptr;   // without one, rssi= rules are kept but match nothing
   FilterChannel channels[FILTER_MAX_CHANNELS];
   int num_channels;
   AdvertRateLimiter limiter;   // per-node advert repeat window
-  DeadPairFilter dead_pair;    // unanswered flood-request pair backoff (RAM-only)
-  FilterSpamScorer spam;             // behaviour-based group-text flood scorer (RAM-only heap state)
+  uint8_t dead_pair_carried;   // fork-store field 5 (dead-pair switch): no effect here, kept
+                               // through load and save. Dead-pair backoff, if the build has
+                               // it, uses it through deadPairEnabled().
+  SpamScorer spam;             // behaviour-based flood scorer; runs with the effective mode and threshold
+  uint8_t own_spam_mode;       // the owner's settings, or the defaults when not chosen
+  uint8_t own_spam_threshold;
+  bool spam_mode_chosen;       // the owner has set it, "off" included: nothing else may change it
+  bool spam_threshold_chosen;
+  bool spam_feed;              // the owner lets the overlay set what isn't chosen
+  void refreshSpamPolicy(uint64_t now);
+  uint32_t spam_drops = 0;       // packets dropped by the scorer (RAM-only)
+  uint32_t spam_reply_held = 0;  // replies to a just-flagged sender: dropped (drop mode) or counted (RAM-only)
+  FlowGuard flow;              // outcome-based mesh degradation tier; TrafficFeature saves its settings
+  const mesh::Packet* flow_read_pkt = NULL;   // the packet checkContent() last saw decrypted: not opaque to the flow guard
+  bool admin_pkt = false;      // this packet must get through: not scored, not held by either tier
+  uint32_t spam_names_saved_s = 0;   // uptime of the last name-memory save attempt
+  uint32_t spam_names_wait_s = SPAM_NAMES_FIRST_S;   // ...and how long after it the next one is due
+  bool spam_names_timed = false;     // those two are set: switching the scorer off and on doesn't start them again
+  uint32_t spam_on_s = 0;            // uptime when the scorer was last switched on
+  uint32_t spam_names_mark = 0;      // messages scored at the last good save: nothing new, nothing to write
+  bool spam_names_failed = false;    // the last attempt failed: the wait doubles
+  // Recent flagged group texts and held replies, for `filter spam last` (RAM-only;
+  // no message text). Allocated when the first one is recorded.
+  struct SpamFlag {
+    uint32_t t;                  // uptime seconds
+    uint8_t score, hops;
+    uint8_t first_hop;           // first repeater on a flood path (when hops > 0)
+    int8_t snr;                  // SNR x4 as received from the last hop
+    char what;                   // d dropped, f flagged only, h reply held, r reply counted (shadow)
+    bool floored;                // a spam-on-sight rule, not the model, set the score
+    char chan[10];               // channel store name, or "?xx" (on-air hash)
+    char sender[13];             // trimmed on a UTF-8 boundary
+  };
+  std::unique_ptr<SpamFlag[]> spam_last;
+  uint8_t spam_last_head = 0, spam_last_used = 0;
+  SpamFlag* recordSpamFlag(uint32_t now_s, uint8_t score, uint8_t hops, uint8_t chash,
+                           const mesh::GroupChannel& channel, const char* sender);
   // A 64-bit monotonic clock folded from the 32-bit millis(). Unsigned
   // subtraction handles exactly one wrap: it cannot tell 49.7 days + 1 s from
   // 1 s, so a repeater left up long enough would spuriously rate-limit a rule or
@@ -281,15 +363,12 @@ class FilterRules {
   struct {                    // verdict stashed by checkContent() for the packet
     const mesh::Packet* pkt;  // currently being relayed; consumed by checkPacket()
     uint8_t hash[MAX_HASH_SIZE];  // pointer + content hash guard against pool reuse
-    uint8_t verdict;          // FILTER_ACT_* (allow included)
+    uint8_t verdict;          // FILTER_ACT_* (allow included), with FILTER_STASH_NO_FLOOD
   } content_verdict;
-  // Receive-time RSSI keyed by packet pointer. A delayed flood packet can be
-  // processed long after the radio read another packet, so rssi= must use the
-  // value captured when this packet arrived. NULL pkt = empty slot.
-  const mesh::Packet* rx_rssi_pkt[FILTER_RSSI_SLOTS];
-  int16_t rx_rssi_dbm[FILTER_RSSI_SLOTS];
   bool enabled;
   LazySave save_flag;         // needs save, written back by loop()
+  bool (*fits_fn)(void* ctx, const char* file, uint32_t bytes) = nullptr;
+  void* fits_ctx = nullptr;
   bool fork_managed = false;  // ForkConfig owns the save when true
   uint8_t forwarding_keys[FILTER_FORWARDING_KEYS][PUB_KEY_SIZE];
   uint8_t forwarding_key_count;
@@ -297,7 +376,7 @@ class FilterRules {
   const mesh::Packet* verified_forwarding_packet;
   const mesh::Packet* verified_advert_packet;
   const mesh::Packet* verified_management_packet;
-  bool noc_channel_hash_enabled = false;
+  bool noc_channel_hash_enabled = true;   // same default as the NOC receiver's saved setting
   bool overlayCanMatch(int index, const mesh::Packet* packet, uint16_t exempt) const;
   bool decideOrderedMatch(FilterRule* rule, PacketHashCache& hash, uint64_t now, uint32_t air_ms,
                           int overlayIndex, uint16_t& exempt, uint8_t& action);
@@ -312,6 +391,22 @@ public:
   // MyMesh::onRecvPacket() brackets one receive with this so a verdict can never
   // outlive the operation that produced it; checkPacket() also consumes it.
   void clearContentVerdict() { content_verdict.pkt = NULL; }
+  // The end (and the start) of one receive: also forget which packet
+  // checkContent() decrypted. A packet that never reached checkPacket() (path
+  // full, direct route, a policy drop) would otherwise leave the mark for the
+  // next packet handed the same pool slot, and an unreadable group packet
+  // would be judged at the ordinary hold thresholds.
+  void endReceive() {
+    clearContentVerdict();
+    clearAuthenticatedForwardingSource();
+    flow_read_pkt = NULL;
+    admin_pkt = false;
+  }
+  // The packet being received is one that must get through (MyMesh::relayProtected),
+  // such as a checked management message. Those are short, repetitive and bursty by
+  // nature: until endReceive() the scorer does not see this packet and the flow
+  // guard does not hold it. The owner's own filter rules still apply.
+  void setAdminPacket(bool on) { admin_pkt = on; }
 
   // Fold the 32-bit millis() into the 64-bit accumulator and return it. Safe to
   // call as often as the loop runs — each call adds the time since the previous
@@ -323,17 +418,16 @@ public:
     return uptime_ms;
   }
 
+  // Rules kept from an older build with an rssi condition this build cannot check.
+  int unsupportedRuleCount() const {
+    int n = 0;
+    if (canMatchRssi()) return 0;
+    for (int i = 0; i < num_rules; i++) if (rules[i].rssi.flags != 0) n++;
+    return n;
+  }
+
   bool isEnabled() const { return enabled; }
   void setEnabled(bool on);
-
-  // True when an enabled rule carries rssi=. MyMesh gates its receive-time
-  // radio read on this so no extra radio access runs without an rssi= rule.
-  bool needsRssi() const;
-  // Record the received signal for this exact packet at receive time; rounded
-  // to whole dBm and clamped to the int16 endpoint range. RAM-only.
-  void noteRxRssi(const mesh::Packet* pkt, float rssi_dbm);
-  // Drop the recorded signal once the receive bracket for `pkt` ends.
-  void clearRxRssi(const mesh::Packet* pkt);
 
   // A pause controls transit only. An exception still goes through the
   // usual route, battery and filter checks.
@@ -347,6 +441,21 @@ public:
   bool nocChannelHashEnabled() const { return noc_channel_hash_enabled; }
   void setNocChannelHashEnabled(bool on) { noc_channel_hash_enabled = on; }
   void setRuleOverlay(FilterRuleOverlay& overlay) { rule_overlay = &overlay; }
+
+  // For a feature that knows each packet's signal strength: rssi= rules then work.
+  void setRssiSource(FilterRssiFn source) { rssi_source = source; }
+  bool canMatchRssi() const { return rssi_source != nullptr; }
+  bool needsRssi() const;   // an enabled rule has an rssi= condition
+
+  // For dead-pair backoff: its switch is saved with the filter's settings, and
+  // the airtime of the packets it stops counts as saved by the filter.
+  bool deadPairEnabled() const { return dead_pair_carried != 0; }
+  void setDeadPairEnabled(bool on) {
+    if (deadPairEnabled() == on) return;
+    dead_pair_carried = on ? 1 : 0;
+    markDirty();
+  }
+  void addAirSaved(uint32_t est_air_ms) { billSaved(est_air_ms); }
   void clearAuthenticatedForwardingSource() {
     verified_forwarding_packet = nullptr;
     verified_advert_packet = nullptr;
@@ -381,19 +490,17 @@ public:
 
   // For a packet whose verdict was stashed by checkContent() (same buffer and
   // content hash): return that verdict without rescanning. Otherwise
-  // match packet-level predicates (type/route/region/hops/len/snr/rssi/
-  // src/chanhash/path/hashsize; content rules are skipped) and apply the
+  // match packet-level predicates (type/route/region/hops/len/snr/chanhash/
+  // path/hashsize/src/dst/peer; content rules are skipped) and apply the
   // advert rate limiter, which runs unless the verdict is DROP, so it still
   // applies after a forward verdict. `region` is the region the packet
   // arrived in (NULL = direct-routed or unknown transport code).
   // `est_air_ms` is the estimated time-on-air of retransmitting the packet
   // (ms), billed to airtime telemetry on DROP decisions (0 = unknown: nothing
-  // billed). `rssi_dbm` is the received signal in dBm for rssi= matching;
-  // pass FILTER_RSSI_UNSET (default) to use the value noteRxRssi() recorded
-  // for this packet, or an explicit value for tests. With no value available,
-  // an rssi= condition does not match. Returns FILTER_ACT_*.
+  // billed). A rule with an rssi condition matches only if setRssiSource() was
+  // called and it knows this packet's. Returns FILTER_ACT_*.
   uint8_t checkPacket(const mesh::Packet* pkt, uint32_t now_millis, const RegionEntry* region,
-                      uint32_t est_air_ms = 0, int32_t rssi_dbm = FILTER_RSSI_UNSET);
+                      uint32_t est_air_ms = 0);
 
   // Commit a forwarding decision that actually succeeded: starts an advert's
   // rate-limit window. Called from the end of allowPacketForward(), never from
@@ -405,39 +512,66 @@ public:
   // sender / text), in listed order; first enabled match decides (first match
   // wins) and its verdict — allow, forward or drop — is stashed for
   // checkPacket(). Caller drops the packet if this returns FILTER_ACT_DROP.
-  // `est_air_ms`: see checkPacket(). `rssi_dbm`: see checkPacket().
+  // `est_air_ms`: see checkPacket().
   uint8_t checkContent(mesh::Packet* pkt, uint8_t type, const mesh::GroupChannel& channel,
                        const uint8_t* data, size_t len, const RegionEntry* region,
-                       uint32_t est_air_ms = 0, int32_t rssi_dbm = FILTER_RSSI_UNSET);
+                       uint32_t est_air_ms = 0);
 
   // supply keyed-channel candidates for core's group decryption
   int searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel dest[], int max_matches);
 
-  // dead-pair backoff (state lives in DeadPairFilter, RAM-only)
-  DeadPairFilter& deadPairs() { return dead_pair; }
-  const DeadPairFilter& deadPairs() const { return dead_pair; }
-  bool isDeadPairEnabled() const { return dead_pair.isEnabled(); }
-  void setDeadPairEnabled(bool on);
-  bool deadPairActive() const { return enabled && dead_pair.isEnabled(); }
-
-  // Spam scorer (state lives in SpamScorer, RAM-only; config in fork store)
-  FilterSpamScorer& spamScorer() { return spam; }
+  // Spam scorer. Scores every decrypted group text while its mode isn't off (and
+  // the filter is on), so its history is complete; it decides a packet only when
+  // no rule did, so an explicit forward or drop rule always wins. Shadow mode
+  // scores and counts but never drops.
+  //
+  // get/set are the owner's own settings, and setting one marks it as chosen.
+  // An overlay can only fill in what the owner hasn't chosen, and only while the
+  // owner has the feed on.
+  SpamScorer& spamScorer() { return spam; }
   bool isUnfamiliarName(const char* sender, uint32_t now) { return spam.isUnfamiliarName(sender, now); }
-  uint8_t getSpamMode() const { return local_spam_mode; }
-  void setSpamMode(uint8_t mode);
-  uint8_t getSpamThreshold() const { return local_spam_threshold; }
-  void setSpamThreshold(uint8_t threshold);
+  uint8_t getSpamMode() const { return own_spam_mode; }
+  void setSpamMode(uint8_t m);
+  uint8_t getSpamThreshold() const { return own_spam_threshold; }
+  void setSpamThreshold(uint8_t t);
+  bool spamModeChosen() const { return spam_mode_chosen; }
+  bool spamThresholdChosen() const { return spam_threshold_chosen; }
+  void setSpamDefault();   // back to the defaults, as if the owner had never chosen
   bool spamFeedEnabled() const { return spam_feed; }
   void setSpamFeed(bool on);
   void effectiveSpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const;
   uint32_t getSpamScored() const { return spam.getScored(); }
   uint32_t getSpamFlagged() const { return spam.getFlagged(); }
-  uint32_t getSpamDropped() const { return spam.getDropped(); }
-  void resetSpamCounters() { spam.resetCounters(); }
-  uint32_t spamWarmRemaining() { return spam.warmRemainingSeconds(uptimeSeconds()); }
-  bool checkDeadPairRequest(const mesh::Packet* pkt, uint32_t now_millis, uint8_t self_hash,
-                            uint32_t est_air_ms = 0);
-  void noteDeadPairReply(const mesh::Packet* pkt, uint32_t now_millis);
+  uint32_t getSpamDrops() const { return spam_drops; }
+  uint32_t getSpamRepliesHeld() const { return spam_reply_held; }
+  void resetSpamCounters() { spam.resetCounters(); spam_drops = 0; spam_reply_held = 0; spam_last_head = spam_last_used = 0; }
+  // The last flagged messages, newest first, after `skip` shown entries; model_only
+  // lists just the model's own flags and drops (no `*` rule, no replies), where any
+  // false drop would be.
+  void formatSpamLast(char* out, size_t out_len, uint32_t now_s, int skip = 0, bool model_only = false) const;
+  uint32_t uptimeSeconds() { return (uint32_t)(uptimeMillis(millis()) / 1000); }
+  uint16_t getSpamLines() { return spam.convCount(uptimeSeconds()); }
+  bool isSpamWarming() const { return spam.isWarming(); }
+  bool spamNamesLoaded() const { return spam.namesLoaded(); }
+  uint32_t spamWarmRemaining() { return spam.warmRemaining(uptimeSeconds()); }
+
+  // Flow guard: sees every packet the filter sees; in hold mode it decides a
+  // packet only when no rule did. The CLI changes RAM only.
+  FlowGuard& flowGuard() { return flow; }
+
+  // Learned state (FilterMemory.cpp).
+  void loadLearned(FILESYSTEM* fs);     // once at start-up, after the settings
+  void loopLearned(FILESYSTEM* fs);
+  bool dropLearned(FILESYSTEM* fs);     // frees the scorer's files for something that matters more; false: none there
+  void loadSpamState(FILESYSTEM* fs);   // names and lines, once the scorer has memory to hold them
+  bool saveSpamNames(FILESYSTEM* fs);
+  bool saveSpamLines(FILESYSTEM* fs);
+  uint32_t spamNamesNextSaveS() const { return spam_names_wait_s; }   // seconds from the last attempt to the next
+  void loadFlowState(FILESYSTEM* fs);
+  bool saveFlowState(FILESYSTEM* fs);
+  // Says whether the name memory fits (LearnedFiles.h). Unset means it does.
+  typedef bool (*StorageFitsFn)(void* ctx, const char* file, uint32_t bytes);
+  void setStorageProbe(StorageFitsFn fn, void* ctx) { fits_fn = fn; fits_ctx = ctx; }
 
   // advert rate limiter (state lives in AdvertRateLimiter)
   void setAdvertRatelimit(uint16_t hours) { limiter.setHours(hours); markDirty(); }
@@ -471,13 +605,16 @@ public:
   bool forkDirty() const { return save_flag.isDirty(); }
   void forkClearDirty() { save_flag.reset(); }
   void setForkManaged(bool managed) { fork_managed = managed; }
+  void forkImportLegacy(FILESYSTEM* fs) { begin(fs); }   // also adds Public on a new node
+  void forkRemoveLegacy(FILESYSTEM* fs) { forkLegacyRemove(fs, "/filter_cfg"); }
 
 private:
   // state of a fresh node, and the baseline load() resets to before reading
   void resetToDefaults();
   bool appendForwardingKey(const uint8_t* public_key);
   uint8_t findForwardingKey(const uint8_t* public_key) const;
-  uint32_t uptimeSeconds();
+  void loadSpamNames(FILESYSTEM* fs);
+  void loadSpamLines(FILESYSTEM* fs);
   // Airtime telemetry, both RAM-only. `billEvaluated` counts a packet that was
   // looked at exactly once per packet — checkPacket() bills every packet it
   // scans, except one checkContent() already dropped and billed there.
@@ -485,9 +622,11 @@ private:
   void billEvaluated(uint32_t est_air_ms) { air_evaluated_ms += est_air_ms; }
   void billSaved(uint32_t est_air_ms) { air_saved_ms += est_air_ms; }
   bool regexMatches(const char* pattern, const char* subject);
+  // sender= pattern, or the exact folded name of srcname=
+  bool senderMatches(const FilterRule* r, const char* sender);
+  // Feed the flow guard one heard packet; true when it holds the packet (airtime billed).
+  bool flowHolds(const mesh::Packet* pkt, uint64_t now_millis, uint32_t est_air_ms, bool may_hold);
   bool channelMatchesStore(const FilterRule* r, const mesh::GroupChannel& channel) const;
-  bool lookupRxRssi(const mesh::Packet* pkt, int16_t& out) const;
-  bool resolveRssi(const mesh::Packet* pkt, int32_t& rssi) const;
   // match gates + commit, shared by checkPacket()/checkContent(): run the prob
   // roll and the throttle gate; when the rule decides, record the hit, bill
   // the saved airtime, and store its action in `out`. Returns false when a

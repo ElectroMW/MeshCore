@@ -113,12 +113,31 @@ bool Receiver::matches(const TargetBlock& block) const {
 
 Result Receiver::receiveGroupData(const uint8_t* key, const uint8_t* data, size_t size, uint32_t* verifiedRevision) {
   if (verifiedRevision) *verifiedRevision = 0;
+  _current = false;
   if (size < 3 || size % 16) return Result::Invalid;
   const uint16_t app = uint16_t(data[0]) | uint16_t(data[1]) << 8;
   const size_t length = data[2];
   if (app != ApplicationId || length > size - 3 || size - 3 - length >= 16) return Result::Invalid;
   for (size_t i = length + 3; i < size; ++i) if (data[i] != 0) return Result::Invalid;
   return receive(key, data + 3, length, verifiedRevision);
+}
+
+void Receiver::setClock(ReadClock clock, void* context, uint32_t earliest) {
+  _readClock = clock;
+  _clockContext = context;
+  _earliestTime = earliest;
+}
+
+void Receiver::setClockCheck(bool on) {
+  if (on && !_clockCheck) {
+    for (size_t i = 0; i < _publisherCount; ++i) {
+      _publishers[i].revision = 0;
+      _publishers[i].parts = 0;
+      _publishers[i].total = 0;
+      _publishers[i].newest = 0;
+    }
+  }
+  _clockCheck = on;
 }
 
 Handler* Receiver::findHandler(uint8_t schema, uint8_t version) const {
@@ -128,8 +147,23 @@ Handler* Receiver::findHandler(uint8_t schema, uint8_t version) const {
   return nullptr;
 }
 
+bool Receiver::noteRevision(Publisher& publisher, uint32_t revision) {
+  const uint32_t uptime = _readUptime ? _readUptime() : 0;
+  if (_clockCheck && clockIsSet()) {
+    const uint32_t now = _readClock(_clockContext);
+    if (publisher.newest > now && publisher.newest - now > MaxPartAheadSeconds) publisher.newest = 0;
+  }
+  if (uptime - publisher.newestMillis >= NewestPartMillis) publisher.newest = 0;
+  if (revision > publisher.newest) {   // only a newer one starts the time again: a repeat must not
+    publisher.newest = revision;
+    publisher.newestMillis = uptime;
+  }
+  return publisher.newest - revision <= MaxPartLagSeconds;
+}
+
 Result Receiver::receive(const uint8_t* key, const uint8_t* payload, size_t size, uint32_t* verifiedRevision) {
   if (verifiedRevision) *verifiedRevision = 0;
+  _current = false;
   if (size < HeaderSize + SignatureSize + 3 || size > MaxPayloadSize) return Result::Invalid;
   const size_t first = key ? publisherIndex(key) : 0;
   if (first == _publisherCount) return Result::Untrusted;
@@ -163,20 +197,43 @@ Result Receiver::receive(const uint8_t* key, const uint8_t* payload, size_t size
   size_t index = first;
   while (index < limit && !_verify(_publishers[index].key, payload + signedSize, message, signedSize + 2)) ++index;
   if (index == limit) return Result::Untrusted;
-  if (verifiedRevision) *verifiedRevision = part.revision;
-  if (!handler) return Result::Unsupported;
-  if (!matched) return Result::NoTarget;
 
   Publisher& publisher = _publishers[index];
   part.publisher = publisher.key;
   const uint16_t bit = uint16_t(1u << part.index);
+
+  // Result::Applied here means that the part's age is acceptable.
+  Result age = Result::Applied;
+  if (_clockCheck) {
+    const uint32_t now = _readClock ? _readClock(_clockContext) : 0;
+    if (!_readClock || now < _earliestTime) {
+      age = Result::ClockUnset;
+    } else {
+      if (part.revision < now && now - part.revision > MaxPartAgeSeconds) age = Result::TooOld;
+      if (part.revision > now && part.revision - now > MaxPartAheadSeconds) age = Result::TooNew;
+    }
+  }
   // A restored revision has no live parts. Require a newer revision to
   // restore policy after boot, rather than giving old parts fresh leases.
-  if (part.revision < publisher.revision ||
+  // The clock plays no part here: a clock that moves back must not make old parts new.
+  const bool replay = part.revision < publisher.revision ||
       (part.revision == publisher.revision &&
-       (!publisher.parts || part.total != publisher.total || (publisher.parts & bit)))) {
-    return Result::Replay;
+       (!publisher.parts || part.total != publisher.total || (publisher.parts & bit)));
+  // Only a fresh part (one that passes the replay and age checks) is reported as verified.
+  // The caller exempts verified parts from feed drops and the forwarding pause,
+  // so an old but correctly signed part must not earn that exemption. A repeater
+  // whose clock is unset can't judge age, and still carries the feed to others.
+  if (verifiedRevision && !replay && (age == Result::Applied || age == Result::ClockUnset)) {
+    *verifiedRevision = part.revision;
   }
+  // A lower revision than the one applied is judged by noteRevision() alone. With the check
+  // off, one applied from the future would otherwise count against every part after it.
+  const bool repeated = replay && part.revision == publisher.revision;
+  if (!repeated && (age == Result::Applied || age == Result::ClockUnset)) _current = noteRevision(publisher, part.revision);
+  if (!handler) return Result::Unsupported;
+  if (!matched) return Result::NoTarget;
+  if (age != Result::Applied) return age;
+  if (replay) return Result::Replay;
   if (!handler->apply(part)) return Result::Rejected;
   if (part.revision != publisher.revision) publisher.parts = 0;
   publisher.revision = part.revision;

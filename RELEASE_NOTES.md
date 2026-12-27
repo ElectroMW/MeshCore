@@ -1,149 +1,173 @@
-- **FEM LNA bypass while RXPS sleeps.** On Heltec V4/V4.3, V4 R8 and Tracker
-  V2 boards, the repeater gates the FEM LNA through the ESP32-S3 ULP
-  co-processor during light sleep so the amplifier stops drawing current while
-  the radio's RXPS window sleeps (default on; `set radio.fem.rxps off`
-  disables it). It activates only when `powersaving on` and `radio.rxps` is
-  armed with a controllable, enabled LNA; `get radio.fem.rxps` reports the
-  state and gated-sleep count. Adapted from EasySkyMesh (D.Roberts, PR #38);
-  the Heltec T096 is not wired. See [POWER.md](./POWER.md).
-- **Behaviour-based group-text spam scorer (`filter spam`).** A compact
-  SpamGuard-lite scorer watches decrypted Public and #hashtag traffic for
-  rotating sender names, repeated lines and campaigns, fast resends, hub
-  new-name surges and sender rate floods. It can count flags in `shadow` mode
-  or drop in `drop` mode, is off by default, runs after manual rules so an
-  explicit `action=forward` always wins, and keeps learned state in a 4,048 B
-  lazily allocated heap object (mode and threshold persist in `/fork_cfg`).
-  A 6-hour or 128-name warm-up starts at boot (or when enabled) and never
-  drops while warming. Inspired by Dale Ruane's repeater SpamScorer work
-  (PR #41 and PR #54) and Flackrat's openHop SpamGuard, reimplemented
-  clean-room. See [SPAM.md](./SPAM.md).
-- **Filter rules can be inserted at a position and overwritten in place.**
-  `filter insert <idx> <cond>=<val> ...` adds a rule at index `<idx>`, shifting
-  later rules up with their counters and rate state. `filter replace <idx>
-  <cond>=<val> ...` overwrites an existing rule at the same index with a fresh
-  enabled rule and works even when the store is full. A refused insert or
-  replace leaves the rule list and channel store untouched. See
-  [FILTER.md](./FILTER.md).
-- **Filter rules can match source hash and received signal level.** `src=`
-  matches up to 4 source-hash bytes (2 hex digits each) on `req`, `response`,
-  `msg` and `path` packets; other packet types (including `anonreq`, whose
-  second payload byte is an ephemeral key) do not match it. `rssi=` is a plain
-  signed whole-dBm interval (`rssi=-80`, `rssi=[*,-100]`) using the same
-  bracket syntax as `snr=` without the quarter-dB steps. The radio reading is
-  rounded to whole dBm and captured per packet at receive time, so delayed
-  flood processing still sees the signal level of the packet that arrived.
-  Both fields persist in `/fork_cfg` with the rest of the rule. See
-  [FILTER.md](./FILTER.md).
-- **Dead-pair backoff for flood requests (`filter deadpair`).** A pair of
-  requester and target whose flood `REQ` or `ANON_REQ` requests never get a
-  reply is marked dead after 8 unanswered requests spanning at least 2 hours;
-  the repeater then forwards only one probe per 60 minutes until a reply
-  revives the pair. Off by default; `filter deadpair on|off`, `status` and
-  `clear`. The learned table and counters are RAM-only and rebuilt after a
-  reboot, and only the on/off flag is saved in the filter config. Refusals
-  contribute to the filter's airtime-saved counters. Adapted
-  from ZephCore's dead-pair filter (liquidraver/ZephCore, ADR 0018,
-  `zephcore/helpers/FwdFilter.*`, MIT). See [DEADPAIR.md](./DEADPAIR.md).
-- **Mesh clock sync gains trusted-key mode.** Pin up to 3 GPS or NTP-backed
-  nodes by public key (`clock mesh trusted add`, `clock mesh mode
-  trusted|auto`) and take time from their adverts as truth, like selecting an
-  NTP server. `auto` uses trusted time while heard and falls back to the mesh
-  median after a timeout in hours (default 72, `clock mesh timeout`), with
-  `clock mesh stats` showing the last mesh batch. The status `slots=` field
-  now reads quorum over capacity (`22/33`), a deliberate breaking change for
-  anyone parsing the old order. See [MESHCLOCK.md](./MESHCLOCK.md).
-- **One unified fork config file.** Filter rules and channels, battery thresholds, fleet channel/tags, bot config, mesh clock knobs, radio2 settings, ham settings and MQTT observer settings now persist together in `/fork_cfg` as individually identified fields, instead of eight per-feature files. Existing per-feature files are migrated automatically on first boot and then removed. Adding a field later needs no file migration: unknown fields are skipped by length, so newer files still load on older unified firmware. Power settings (`cpu.freq`, `radio.rxps`) remain in `/prefs.json` for now.
-- **BLE OTA ops for nRF52 repeater_ota builds.** `start ota` serves the LoRa
-  OTA op stream over a BLE GATT service instead of the seed-incompatible DFU
-  service, so the app can run the same verified staging, apply and rollback
-  pipeline without LoRa airtime. Plain non-OTA repeaters keep DFU. Stops on
-  abort, apply or a 120 s idle timeout; armed only by the admin `start ota`
-  command. See [BLE_OTA.md](./BLE_OTA.md).
-- **ESP32 BLE OTA ops and read-only ops queries.** ESP32 repeater and observer
-  builds serve the BLE GATT ops service with NimBLE-Arduino after
-  `start ota ble`, leaving WiFi, MQTT and the update page untouched; TLora V2.1
-  opts out with `DISABLE_BLE_OTA_OPS=1` to fit `min_spiffs`, and the Tbeam
-  SX1262 and SX1276 observer builds opt out because NimBLE plus the MQTT
-  observer stack overflows classic ESP32 static DRAM (they keep WiFi OTA and
-  observer downloads). BLE command 3 and
-  WiFi `POST /ota/query` add read-only `OP_INFO`, `OP_STATUS`, `OP_PING`,
-  `OP_BLOCK_HASH`, `OP_BLOCK_FIND` and `OP_STAGED_HASH` queries under the new
-  `OTA_FEAT_OPS_QUERY` (`0x800`) bit so the app can read block hashes before
-  planning a delta. See [BLE_OTA.md](./BLE_OTA.md) and [OTA.md](./OTA.md).
-- **WiFi OTA ops for ESP32 fork builds.** `start ota` keeps serving the
-  ElegantOTA update page and also starts a small HTTP server on port 8080
-  that feeds LoRa OTA ops to the same engine. The app prefers that verified
-  pipeline over WiFi when the firmware advertises `OTA_FEAT_WIFI_OTA`, with
-  windowed resume and the usual Commit step, and falls back to the update
-  page otherwise. See [OTA.md](./OTA.md).
-- **Fleet replies follow the scope the request arrived on.** An `!ack` reply,
-  including one from an `!at` job, now floods on the same region scope as the
-  message that asked for it instead of always using the default region. An
-  unscoped request is mirrored unscoped (unless the node refuses unscoped flood
-  on its wildcard Region); a direct or unresolved request still falls back to
-  the default scope. The byte-identical retry reuses the captured scope. Battery
-  alerts and adverts are unchanged. See [FLEET.md](./FLEET.md).
-- **nRF52 OTA has a one-command seed installer.** Releases ship a
-  `-seed.zip` serial DFU seed. `scripts/nrf52_seed_install.py` enters serial
-  DFU with the 1200-baud touch, writes Stage0 plus the app, and needs no BOOT
-  button. Later updates are LoRa only. See [OTA.md](./OTA.md).
-- **DEFLATE on QSPI nRF52 OTA.** QSPI repeater builds now inflate DEFLATE
-  like the dual-slot builds (4 KiB window, negotiated by the `0x04` codec
-  bit), and also advertise 124-byte LZ chunks and delta streaming. Older
-  apps keep sending raw literals. No wire-format change.
-- **Radio2 shares time symmetrically and learns its retune time.** The active/idle visit modes are gone: both presets now get equal clamped visits at the shortest safe length, so modeled packet loss is even on both and the scan cycle stays short instead of the secondary starving whenever the primary was busy. Each node measures its actual retunes and adapts its switch estimate in RAM (3 ms cold start, relearned every boot); if a radio is slower than the configured pair wants, `radio2 timing` reports `lossy` and visits stay at the pair ceiling instead of the secondary stopping. The `mode=` field is removed from `radio2 status` and `radio2 timing`. Existing `/radio2_cfg` files load unchanged, and radio2 off is untouched. See [RADIO2.md](./RADIO2.md).
-- **Radio2 deferred apply is bounded.** `radio2 off` used to wait for the outbound queue to drain before retuning to the primary preset. A reply the companion never acknowledged could keep that queue busy forever, leaving the node stuck on the secondary preset and unresponsive until a power cycle. The change now applies about ten seconds after the command even if a packet is still queued. See [RADIO2.md](./RADIO2.md).
-- **Radio2 status line is shorter.** The scanning status reply no longer carries `lossy`, `split`, `nf`, `sw`, `bdrop`, `drop` or `abrt`. Counters grow digits with uptime, and on a long-uptime node the line could reach the reply cap and lose the `preset=` field at the end, which MeshCoreRepeaterManager parses from status. `split` remains in `radio2 timing` and the noise floor in the stats summary. See [RADIO2.md](./RADIO2.md).
-- **Online OTA follows redirects and tolerates long headers.** GitHub release downloads redirect to `objects.githubusercontent.com` and send a large `Content-Security-Policy` header. The fetch now follows the redirect and no longer overflows its line buffer on a long header.
-- **Release artifacts keep the `v` prefix.** The local release build and `build.sh` now produce `<env>-v<version>.<ext>` names that match the firmware's download URL. Existing dev.12 and dev.13 assets were renamed in place so published URLs work again.
-- **RXPS catch-up from EasySkyMesh.** The noise-floor estimate now skips the
-  first 20 ms after every continuous-RX start, so an unsettled RSSI reading
-  cannot drag it to the clamp. On SX1262, a preamble with no packet behind it
-  now ends the receive window quickly instead of holding full receive current
-  until the post-preamble timer expires, and levels 1-9 round the RX window
-  down instead of up. Level 10 and raw periods are unchanged, and the off path
-  is untouched.
-- **Online OTA for repeater observer builds.** `ota fetch ver <version>`,
-  `ota fetch sha <digest>` and `ota fetch start` download a release over HTTPS,
-  stage it with the existing SHA-256 gate, and `ota apply` reboots into it with
-  the usual boot health check and rollback. No manifest, GitHub API call or
-  companion app change is needed. See [ONLINE_OTA.md](./ONLINE_OTA.md).
-- The observer only brings up WiFi at `ota fetch start`. Setting the version or
-  digest touches no network, the observer's clock and heap gate are reused, the
-  station is released when the job ends, and a suspended battery gate refuses or
-  aborts a download. A 15-second no-progress timeout stops a stalled server from
-  holding the node awake.
-- `ota abort` now cancels an in-flight online fetch as well as the LoRa session,
-  clears the stored version and digest, and releases the station. A failed fetch
-  is terminal for powersaving and reports a real error code, not `err=0`.
-- **Release naming changed.** Tags are now `v<version>` instead of
-  `filter-v<version>`, release titles say `Firmware <version>`, release app
-  assets are `<env>-v<version>.bin`, and the firmware version string is the
-  same sha-free `v<version>`. Existing tags, titles and assets were renamed in
-  place, so older asset URLs no longer work. Old tag refs remain as aliases and
-  branch names are unchanged.
-- `OP_INFO` reports one appended feature bit (`0x40`) for online fetch. No OTA
-  op codes, report layouts or frozen CLI replies changed.
-- The release build and local `build.sh` now produce matching sha-free version
-  strings and asset names. `scripts/rename-ota-tags.py`,
-  `scripts/rename-ota-assets.py` and `scripts/rename-ota-release-titles.py`
-  performed the one-time migration with dry-run reports.
-- **Advert rate limiter rebuilt as a time-bucketed Bloom filter.** It keeps the
-  same ~4 KiB of RAM, remembers admitted origins without early eviction, and
-  hashes the full 32-byte public key. With origins spread across the window,
-  the estimated false-positive rate is roughly 1 in 500 at 1,600 origins.
-  Windows are never shorter than configured (48 h means 48 h 04 m to
-  54 h 56 m). `cache N` reports live admissions even after an idle period and
-  is no longer capped at 512, so the `cache` field in the status and
-  `filter ratelimit` replies drops the old `/512` suffix. Changing the
-  rate-limit window clears the advert history.
-- **Docs:** new `ONLINE_OTA.md`, a README paragraph that describes the fork as
-  more than a packet filter, fleet recipes and updated user guides.
-- **Battery gate:** suspending and resuming now each require three consecutive
-  qualifying readings, about 60 seconds from the first qualifying reading to
-  confirmation. Suspend latency rises from about 30 seconds to 60 seconds;
-  resume goes from one reading to three.
-- **RXPS no longer probes a sleeping radio to estimate airtime.** A failed
-  RadioLib modem query could leave the duty-cycled receiver silent and stall
-  queued transmissions. SX1262 and LR1110 now calculate airtime from the
-  configured LoRa settings while RXPS is armed.
+# Release notes: NOC schema 02, v1.1.0
+
+This is [NOC schema 01](https://github.com/ElectroMW/MeshCore/releases) with Dale Ruane's filtering. It's standard
+MeshCore v1.19.0 with these additions for repeaters:
+
+- a **packet filter**, to choose what your repeater passes on
+- a **spam scorer**, to drop floods of junk messages. It's Dale's, and replaces the one in schema 01
+- a **flow guard**, **airtime control** and **request limits**, for a busy mesh
+- **clock sync** from the mesh, for repeaters with no clock of their own
+- a **NOC receiver**, to take filter rules from a network operations centre (NOC) you trust
+
+The filter starts switched on, but with no rules, so it drops nothing. The flow guard counts traffic and changes nothing.
+Everything else waits until you set it up. The [README](./README.md) says more about each one. Room servers and companion radios get
+standard MeshCore, with the two fixes below.
+
+It also has two fixes from the main MeshCore project that came after v1.19.0: one for radios with the
+SX1262 chip that stop receiving (PR 3824), and one for safer detection of sensors (PR 4067).
+
+## Before you start
+
+**Start with a repeater you can reach with a USB cable.** Run it for a few days before you update one that's hard
+to get to. This is a new release and few boards have been tested.
+
+**New board?** You have nothing to save. Go straight to [Over USB](#over-usb).
+
+**Save your repeater's key and settings.** The key is your repeater's identity. Without it, a repeater
+that loses its settings comes back as a new one.
+
+1. Connect the repeater by USB. In Chrome or Edge, open [flasher.meshcore.io](https://flasher.meshcore.io),
+   choose **Console** and select your device.
+2. Run `get prv.key` and save the result somewhere private. **Anyone who has this key can pose as your
+   repeater**, so never share it or post a screenshot. This command works only over USB.
+3. Save the results of `get name`, `get radio`, `get tx`, `get lat`, `get lon`, `get guest.password`,
+   `get acl` and `region`.
+4. Make a note of your admin password. The repeater can't show it.
+5. Close the console.
+
+Can't reach the USB port? The Wi-Fi and Bluetooth updates below keep the key and settings, but you
+won't have a copy if something goes wrong. In the app, send `get public.key` and save the reply, so that
+you can check the identity afterwards.
+
+**Find your file** on the [Releases page](https://github.com/ElectroMW/MeshCore/releases). Open this
+release, choose **Show all assets**, and search the page for your board. If the board comes with
+different radio chips, such as SX1262 and SX1276, pick the file for yours. A repeater with the wrong one
+won't start.
+
+| Your board | File ending | Use it for |
+|---|---|---|
+| ESP32 | `--esp32-wifi-update.bin` | The Wi-Fi update page, and nothing else |
+| ESP32 | `--esp32.bin` | USB, and nothing else |
+| nRF52, such as the RAK4631 | `--nrf52.zip` | Bluetooth |
+| nRF52 | `--nrf52.uf2` | USB |
+| RP2040, such as the Pico W | `--rp2040.uf2` | USB. These boards have no wireless update |
+
+**Never put the USB file on the Wi-Fi page.** It won't install. In our tests the repeater restarted on its old
+firmware, but don't rely on that.
+
+Is your board not there? See [Boards this build doesn't support](./README.md#boards-this-build-doesnt-support).
+
+## How to install
+
+| You have | Do this |
+|---|---|
+| An ESP32 repeater or room server on standard MeshCore | [Update over Wi-Fi](#from-standard-meshcore-over-wi-fi-esp32) |
+| An nRF52 repeater or room server on standard MeshCore | [Update over Bluetooth](#from-standard-meshcore-over-bluetooth-nrf52) |
+| A new board, a companion radio, an RP2040 board, or an M5Stack Unit C6L | [Flash over USB](#over-usb) |
+
+Whichever you use, **don't cut the power** during the update or while the repeater starts. Allow a minute
+for it to start, and longer after a full erase.
+
+### From standard MeshCore over Wi-Fi (ESP32)
+
+This keeps your repeater's identity and settings. On some boards, flashing over USB doesn't:
+[PARTITIONS.md](./PARTITIONS.md) lists them.
+
+1. Download the `--esp32-wifi-update.bin` file to a phone or laptop. You need to be close enough to the
+   repeater to join its Wi-Fi.
+2. In the MeshCore app, log in to the repeater as admin and open its command line. Send `start ota`. The
+   reply is `Started: http://192.168.4.1/update`.
+3. Join the Wi-Fi network `MeshCore-OTA`. It has no password. If your phone warns that it has no
+   internet, stay connected.
+4. Open the address from the reply in a browser. Leave **Firmware** selected, not Filesystem. Choose the file.
+5. Wait about a minute. **The page may stay at 100% or lose its connection**, whether the update worked or was
+   refused. The repeater restarts either way.
+6. Give the repeater a minute to start, then [check that it worked](#first-steps-afterwards). If it was refused, the repeater
+   is still running its old firmware. Check that you have the right file and try again.
+
+### From standard MeshCore over Bluetooth (nRF52)
+
+This keeps your repeater's identity and settings.
+
+**Do this only when you can stay close until it finishes, and could reach the repeater with a USB cable if you
+had to.** If the upload breaks off partway, most boards then turn Bluetooth off and wait for USB. The identity
+and settings are still safe. The MeshCore FAQ recommends the
+[OTAFIX bootloader](https://github.com/oltaco/Adafruit_nRF52_Bootloader_OTAFIX), which lets you try again over
+Bluetooth instead. Install it before you put a repeater somewhere hard to reach.
+
+1. Download the `--nrf52.zip` file to your phone. Don't unzip it.
+2. Install Nordic's free app, **nRF Device Firmware Update**. In its settings, turn on **Packet receipt
+   notifications** and set **Number of Packets** to 8.
+3. In the MeshCore app, log in to the repeater as admin and open its command line. Send `start ota`. The
+   reply starts `OK - mac:`.
+4. Stand near the repeater. In the Nordic app, choose the zip file, select your repeater and tap **Upload**.
+   It can take 5 to 10 minutes. Don't walk away or close the app.
+5. Give the repeater a minute to start, then [check that it worked](#first-steps-afterwards).
+
+**If the upload breaks off,** try it again once. If the app can't find the repeater, connect it by USB. It appears as
+a USB drive: copy the `--nrf52.uf2` file to it. If no drive appears, press **RESET** twice quickly. The
+[MeshCore FAQ](./docs/faq.md#7-other-questions) has more tips.
+
+### Over USB
+
+**ESP32 repeater already in service?** Look for it in [PARTITIONS.md](./PARTITIONS.md) first. If it's
+listed there, USB wipes its identity and settings.
+
+1. Open the [flasher](https://meshcore-flasher.thebuzzard.uk) in Chrome or Edge. For **Firmware type**, choose
+   the NOC schema 02 entry. Then choose this release and your board, connect the board, and follow the page.
+2. nRF52 and RP2040 boards can use the `.uf2` file instead. Put the board in update mode, so that it
+   appears as a USB drive, then copy the file to it. On most nRF52 boards, press **RESET** twice quickly.
+   On most RP2040 boards, hold **BOOTSEL** while you plug it in.
+3. Give the board a minute to start.
+
+**New repeater, or one that was wiped?** Open the console as in [Before you start](#before-you-start):
+
+- **To bring back an old identity,** run `set prv.key` followed by a space and your saved key, then `reboot`.
+- Set your radio with `set radio <frequency>,<bandwidth>,<spreading factor>,<coding rate>`, using the
+  values for your area or the ones you saved. Then run `reboot`.
+- Set its name with `set name <name>`.
+- **Change the admin password** with `password <new password>`. A new repeater starts with `password`.
+- Enter the rest of your saved settings.
+
+## First steps afterwards
+
+These are for repeaters. On a room server, send `ver` and check that the build date has changed.
+
+1. **Check the version.** Send `noc caps`. The reply should include `fw=schema-02-v1.1.0`. If it's
+   `Unknown command`, the repeater is still on its old firmware. (`ver` doesn't settle it: it says
+   `v1.19.0`, as standard MeshCore does.)
+2. **Check the identity.** The name and `get public.key` should be the same as before.
+3. **Set the clock.** Use the clock sync button in the MeshCore app. Over USB, send
+   `time <UTC Unix seconds>` instead. Then `noc caps` should end with `clock=ok`.
+4. **Turn on spam scoring, if you want it.** Send `filter spam shadow` on the first day. It counts spam but
+   drops nothing. When `filter spam` says `warmed up`, which takes an hour from the first message, look at
+   `filter spam last`. If you agree with it, send `filter spam drop`.
+   See [SPAM.md](./SPAM.md).
+5. **Join a NOC, if you want to.** See [docs/noc_receiver.md](./docs/noc_receiver.md).
+6. Send `settings`. It should say `> saved`.
+
+To write your own rules, start with [FILTER.md](./FILTER.md#quick-start).
+
+## Known limits
+
+- **Not tested on hardware yet.**
+- **Xiao C3 and Tenstar C3:** these builds haven't been run on a real board. Try one within easy reach
+  first, not one on a mast.
+- **Many boards forget the time.** nRF52 and RP2040 boards with no clock chip or GPS lose it at every
+  restart, including the one after an update. ESP32 boards lose it in a power cut. NOC rules do nothing until
+  the clock is set again.
+- **Coming from schema 01:** your spam mode and threshold are kept, and learning starts again. This scorer is
+  meant to run at a threshold of 90, not schema 01's 80. **Using `drop` or `shadow`? Send `filter spam threshold 90`.**
+  If you never set either, send `filter spam default` instead.
+- **If you fill the filter completely on a RAK4631**, it may not all save. `settings` then says `NOT SAVED`.
+
+## How to go back
+
+You can return to standard MeshCore. Use v1.19.0 or later, because older versions may not read the settings
+saved by this one. The filter, spam, clock sync and NOC settings stop working.
+
+- **ESP32 over Wi-Fi:** this keeps the identity and settings, on every board. Use the same steps as above, with
+  the standard file that does **not** have `merged` in its name.
+- **ESP32 over USB:** this can wipe the identity and settings. See
+  [PARTITIONS.md](./PARTITIONS.md#going-back-to-standard-meshcore).
+- **nRF52, over Bluetooth or USB:** this keeps the identity and settings.
