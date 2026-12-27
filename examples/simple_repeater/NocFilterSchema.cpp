@@ -318,6 +318,15 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
   return Decode::Apply;
 }
 
+// A let-through narrows a block, so leaving one out would let the block reach further than was
+// signed. Any action but 00 counts, known or not. The fields can already be told apart.
+bool mayLetThrough(const uint8_t* fields, size_t size) {
+  for (size_t at = 0; at < size; at += 2 + fields[at + 1]) {
+    if (fields[at] == 0x0C) return fields[at + 1] != 1 || fields[at + 2] != 0;
+  }
+  return false;
+}
+
 struct Update {
   const uint8_t* fields;
   uint8_t id;
@@ -389,6 +398,7 @@ bool NocFilterSchema::apply(const mesh::noc::Part& part) {
         // of the part still applies.
         const bool tagOff = (decoded.chan_flags & FILTER_CHANFLG_HASH_SET) && !_filter.nocChannelHashEnabled();
         if (result == Decode::Skip || tagOff) {
+          if (mayLetThrough(bytes, fieldCount)) return false;
           operation = ClearRule;
           ++skipped;
         }
@@ -525,6 +535,11 @@ FilterRule* NocFilterSchema::ruleAt(int index) {
 
 uint16_t NocFilterSchema::publisherBit(int index) const {
   return _publisherBits[_ordered[index]];
+}
+
+// The scorer learns names only on channels the owner stores. Anywhere else every name is new.
+bool NocFilterSchema::storedChannelsOnly(int index) const {
+  return _slots[_ordered[index]].match.shadowFresh;
 }
 
 bool NocFilterSchema::contentOnly(int index) const {

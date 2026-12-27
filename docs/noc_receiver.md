@@ -141,8 +141,15 @@ A rule can name a channel (field `07`) that you haven't added with `filter chan 
   `filter chan add #name` does, and holds it in RAM for as long as the rule runs. It isn't added to
   `filter chan list`, takes none of your 32 places and is never saved.
 - **Only the feed's rules see those messages.** Your own rules, the spam scorer, the flow guard, the bot and
-  the counters go on as if the repeater couldn't read the channel. A rule that counts unfamiliar names
-  (`15`) counts most names there, because the scorer never learns names from that channel.
+  the counters go on as if the repeater couldn't read the channel.
+- **The feed can't silence your bot.** If the bot, or another feature, listens on a channel you haven't added
+  to the filter, a feed rule can stop its messages being relayed, but the bot still sees and answers them. On a
+  channel you have added, a message that a rule drops is hidden from the bot, as before.
+- **New names are counted only on channels you've added.** A rule that counts unfamiliar names (`15`) matches
+  and counts nothing elsewhere, because the scorer doesn't learn the names there and would call everyone new.
+- **A readable channel is readable for every feed rule.** A rule on a tag and words (`06` with `02`, `03`, `12`,
+  `16` or `17`) does nothing while no key fits the message. Once any feed rule, from any publisher, names that
+  channel, the first rule starts acting on it too.
 - **Your own entry comes first.** If you add the channel, before or during the rule, your entry is used and your
   own filters see its messages.
 - **Any other name needs you to add it.** A private channel's key can't be worked out from its name. Until
@@ -204,6 +211,10 @@ filter engine lacks those predicates, even though `noc caps` reports `fields=18`
 - The whole part is refused, and nothing in it applies, when its bytes can't be told apart: field tag `00`,
   a field given twice, a length past the end, bytes left over, a rule ID that isn't allowed or is used twice, or
   a record that isn't a rule and isn't `E4` to `EF`. It's refused too if the rules that do apply don't fit.
+- It's refused as well if a rule that would be left out has an action (`0C`) other than `00`. That may be a
+  let-through, and a block beside it would then stop more than was signed. The rules from before stay until
+  they run out. This includes a let-through by channel tag while `chanhash` is `off`. The check covers one part, so a
+  publisher keeps a block and its let-throughs in the same part.
 - Anything else wrong or new inside one rule leaves out that whole rule: a length, flag, value, combination or
   field this build doesn't know. The other rules apply. The repeater never drops only the field, because the
   rest of the rule would then match more than was signed. A rule that is left out takes no place.

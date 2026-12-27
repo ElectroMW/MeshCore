@@ -29,6 +29,7 @@ public:
   // build doesn't accept, or channel-tag rules while chanhash is off. Stops at 99.
   unsigned skippedRules() const override { return _skipped; }
   void formatRuleStatus(const char* arg, char* reply) override;
+  bool storedChannelsOnly(int index) const override;
   bool contentOnly(int index) const override;
   bool customSender(int index) const override;
   bool customText(int index) const override;

@@ -87,9 +87,6 @@ const std::vector<BadRule>& badRules() {
     {"0A longer", record(0xE3, 0x31, Adverts + field(4, {60, 0}) + field(0x0A, {1}))},
     {"0B empty", packets(field(0x0B, {}))},
     {"0B longer", packets(field(0x0B, {1, 2, 3, 4}))},
-    {"0C a new action", packets(field(0x0C, {2}))},
-    {"0C empty", packets(field(0x0C, {}))},
-    {"0C longer", packets(field(0x0C, {0, 0}))},
     {"0D empty", packets(field(0x0D, {}))},
     {"0D longer", packets(field(0x0D, {1, 1}))},
     {"0E a new flag", packets(field(0x0E, {4, 1, 0xAA}))},
@@ -144,9 +141,7 @@ const std::vector<BadRule>& badRules() {
     {"03 with 16", text(field(3, {'a'}) + field(0x16, {1, 'a'}))},
     {"a tag on adverts", record(0xE3, 0x31, Adverts + field(6, {1}))},
     {"an origin on requests", packets(field(9, Bytes(32, 1)))},
-    {"let through and slow down", packets(field(0x0C, {1}) + field(4, {60, 0}))},
-    {"let through and count", text(field(0x0C, {1}) + field(0x15, {}))},
-    {"let through and renew", packets(field(0x0C, {1}) + field(0x18, {1, 1}))},
+    {"a block with a new field", packets(field(0x0C, {0}) + field(0x40, {}))},
     {"a lease past its renewals", packets(field(0x14, {4}) + field(0x18, {1, 2}))},
     {"count per node on requests", packets(field(4, {60, 0}) + field(0x0A, {}))},
   };
@@ -235,6 +230,45 @@ TEST(NocSkip, BrokenFramingStillRefusesTheWholePart) {
       EXPECT_EQ(r.filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_ALLOW) << bad.what;
     }
   }
+}
+
+// A let-through narrows a block. Leaving it out would let the block reach further than was
+// signed, so the part is refused and the rules from before stay.
+TEST(NocSkip, ALetThroughThatIsNotAcceptedRefusesTheWholePart) {
+  std::vector<BadRule> letThroughs = {
+    {"a new action", packets(field(0x0C, {2}))},
+    {"an action of no bytes", packets(field(0x0C, {}))},
+    {"an action of two bytes", packets(field(0x0C, {0, 0}))},
+    {"slow down", packets(field(0x0C, {1}) + field(4, {60, 0}))},
+    {"count", text(field(0x0C, {1}) + field(0x15, {}))},
+    {"renew", packets(field(0x0C, {1}) + field(0x18, {1, 1}))},
+    {"no channel", bare(field(0x0C, {1}))},
+  };
+  for (const Bytes& unaccepted : {field(0x40, {}), field(0xFF, {1, 2}), field(0x14, {0}), field(0x0D, {}), field(2, {'a'})}) {
+    letThroughs.push_back({"before it", packets(unaccepted + field(0x0C, {1}))});
+    letThroughs.push_back({"after it", packets(field(0x0C, {1}) + unaccepted)});
+    letThroughs.push_back({"a new action before it", packets(field(0x0C, {7}) + unaccepted)});
+  }
+  for (const auto& bad : letThroughs) {
+    for (bool first : {false, true}) {
+      Rules r;
+      ASSERT_EQ(r.send(record(0xE3, 0x55, Requests) + packets(field(0x0C, {1}))), mesh::noc::Result::Applied);
+      const Bytes good{0x13};
+      EXPECT_EQ(r.send(first ? bad.rule + good : good + bad.rule), mesh::noc::Result::Rejected) << bad.what;
+      EXPECT_EQ(r.count(), 2) << bad.what;
+      EXPECT_EQ(r.schema.skippedRules(), 0u) << bad.what;
+      auto advert = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT);
+      EXPECT_EQ(r.filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_ALLOW) << bad.what;
+    }
+  }
+  // With channel-tag rules turned off, a let-through by tag can't be left out either.
+  Rules r;
+  r.filter.setNocChannelHashEnabled(false);
+  const Bytes tag = field(6, {0xC3});
+  EXPECT_EQ(r.send(Bytes{0x13} + record(0xE0, 1, tag + field(0x0C, {1}))), mesh::noc::Result::Rejected);
+  EXPECT_EQ(r.count(), 0);
+  EXPECT_EQ(r.send(Bytes{0x13} + record(0xE0, 1, tag + field(0x0C, {0}))), mesh::noc::Result::Applied);
+  EXPECT_EQ(r.count(), 1);
 }
 
 // ------------------------------------------- a # channel the owner has never added
@@ -369,16 +403,32 @@ TEST(NocNames, SlowDownAndCountOnlyWork) {
   g_mock_millis += 60000;
   EXPECT_TRUE(r.relays("#far", "Bob", "three"));
 
-  ASSERT_EQ(r.feed(named(1, "#far", field(0x15, {}))), "applied");
-  r.filter.setSpamMode(1);
-  EXPECT_TRUE(r.relays("Public", "Alice", "hello"));   // starts the scorer
-  g_mock_millis += (SPAM_WARMUP_S + 1) * 1000;
-  EXPECT_TRUE(r.relays("Public", "Alice", "hello"));
-  ASSERT_EQ(r.feed(named(1, "#far", field(0x15, {}))), "applied");
-  EXPECT_TRUE(r.relays("#far", "Alice", "hello"));
-  EXPECT_TRUE(r.counts("shadow=0")) << r.rule();
-  EXPECT_TRUE(r.relays("#far", "Stranger", "hello"));
-  EXPECT_TRUE(r.counts("shadow=1")) << r.rule();
+}
+
+// The name memory never learns from a channel the owner hasn't stored, so a rule on new
+// names (15) has nothing to go by there. It counts nothing, whichever way it picks the
+// channel and even when another feature's key reads it.
+TEST(NocNames, NewNamesAreCountedOnlyOnChannelsTheOwnerStores) {
+  const auto far = hashtag("#far");
+  const Bytes byName = named(1, "#far", field(0x15, {}));
+  const Bytes byTag = record(0xE0, 1, field(6, {far.hash[0]}) + field(0x15, {}));
+  for (const Bytes& rule : {byName, byTag}) {
+    for (bool bot : {false, true}) {
+      Named r;
+      if (bot) r.bot = &far;
+      r.filter.setSpamMode(1);
+      EXPECT_TRUE(r.relays("Public", "Zed", "hello"));   // starts the scorer
+      g_mock_millis += (SPAM_WARMUP_S + 1) * 1000;
+      ASSERT_EQ(r.feed(rule), "applied");
+      for (int i = 0; i < 5; i++) EXPECT_TRUE(r.relays("#far", "Regular", "hello"));
+      EXPECT_TRUE(r.counts("shadow=0")) << r.rule();
+
+      r.bot = nullptr;
+      ASSERT_EQ(r.run("filter chan add #far").substr(0, 2), "OK");
+      EXPECT_TRUE(r.relays("#far", "Newcomer", "good evening"));
+      EXPECT_TRUE(r.counts("shadow=1")) << r.rule();
+    }
+  }
 }
 
 // Everything the owner can see of their own filtering.
@@ -463,6 +513,75 @@ TEST(NocNames, AChannelAnotherFeatureListensOnIsMatchedToo) {
   EXPECT_FALSE(r.relays("#far", "Spammer", "hello"));
   EXPECT_TRUE(r.relays("#far", "Alice", "hello"));
   EXPECT_TRUE(r.counts("drops=1")) << r.rule();
+}
+
+// A feature that comes after the filter, as the bot does.
+struct Listener : RepeaterFeature {
+  int heard = 0;
+  bool onGroupData(mesh::Packet*, uint8_t, const mesh::GroupChannel&, uint8_t*, size_t) override { heard++; return true; }
+};
+
+TEST(NocNames, AFeedRuleNeverHidesAMessageFromAnotherFeaturesOwnChannel) {
+  static Listener listener;
+  Named r;
+  r.features.add(listener);
+  const auto far = hashtag("#far");
+  const auto hears = [&](const char* sender, const char* words) {
+    listener.heard = 0;
+    EXPECT_FALSE(r.relays("#far", sender, words)) << words;   // never relayed
+    return listener.heard == 1;
+  };
+  r.bot = &far;
+  // By name, by tag, and by kind of packet.
+  for (const Bytes& rule : {named(1, "#far", field(3, str("ping"))), record(0xE0, 1, field(6, {far.hash[0]})),
+                            record(0xE3, 1, field(8, {0x20, 0}))}) {
+    ASSERT_EQ(r.feed(rule), "applied");
+    EXPECT_TRUE(hears("Alice", "ping"));
+    EXPECT_TRUE(r.counts("drops=1")) << r.rule();
+  }
+  // The owner's own rule hides it, as it always did, with the feed's rule there or not.
+  ASSERT_EQ(r.run("filter add action=drop text=secret").substr(0, 2), "OK");
+  EXPECT_FALSE(hears("Alice", "a secret ping"));
+  // So does any rule on a channel the owner stores.
+  r.bot = nullptr;
+  ASSERT_EQ(r.run("filter chan add #far").substr(0, 2), "OK");
+  EXPECT_FALSE(hears("Alice", "ping"));
+}
+
+// The owner's scorer would have hidden this one from the other features. It still does.
+TEST(NocNames, WhatTheOwnersScorerHoldsStaysHiddenWhenAFeedRuleDropsItFirst) {
+  static Listener listener;
+  std::string heard[2];
+  for (int with : {0, 1}) {
+    Named r;
+    r.features.add(listener);
+    const auto far = hashtag("#far");
+    r.bot = &far;
+    r.filter.setSpamMode(2);
+    r.relays("#far", "Zed", "hello");
+    g_mock_millis += (SPAM_WARMUP_S + 1) * 1000;
+    if (with) ASSERT_EQ(r.feed(record(0xE3, 1, field(8, {0x20, 0}))), "applied");
+    for (int i = 0; i < 60; i++) {
+      g_mock_millis += 700;
+      listener.heard = 0;
+      r.relays("#far", i % 10 ? "Eve" : "Alice", i % 10 ? "http://win.example/x free crypto now" : "good morning");
+      heard[with] += listener.heard ? '1' : '0';
+    }
+  }
+  EXPECT_NE(heard[0].find('0'), std::string::npos) << heard[0];
+  EXPECT_NE(heard[0].find('1'), std::string::npos) << heard[0];
+  EXPECT_EQ(heard[0], heard[1]);
+}
+
+// A rule on a tag and words can only look at words it can read. A rule that names the
+// channel, from any publisher, makes it readable for all the feed's rules.
+TEST(NocNames, ATagAndTextRuleActsOnceAnotherRuleMakesTheChannelReadable) {
+  Named r;
+  ASSERT_EQ(r.feed(record(0xE0, 2, field(6, {hashtag("#far").hash[0]}) + field(3, str("buy")))), "applied");
+  EXPECT_TRUE(r.relays("#far", "Alice", "buy"));
+  ASSERT_EQ(r.feed(named(9, "#far", field(2, str("^Nobody$")))), "applied");
+  EXPECT_FALSE(r.relays("#far", "Alice", "buy"));
+  EXPECT_TRUE(r.relays("#far", "Alice", "hello"));
 }
 
 TEST(NocNames, TwoChannelsWithOneTagAreToldApartAndStoredOnesComeFirst) {
