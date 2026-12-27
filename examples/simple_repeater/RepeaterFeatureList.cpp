@@ -21,6 +21,7 @@
 void addRepeaterFeatures(RepeaterFeatures& features) {
 
   // --- Network control: first, so its messages get through whatever follows ---
+  RepeaterFeature& nocFeature(); features.add(nocFeature());
 
 
   // --- Power, fleet management and dead-pair backoff: can stop a packet before the filter counts it ---
