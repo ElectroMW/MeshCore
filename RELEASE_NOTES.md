@@ -147,8 +147,8 @@ a USB drive: copy the `--nrf52.uf2` file to it. If no drive appears, press **RES
 ### Over USB
 
 **Board already in service?** Never choose a full erase: it wipes the identity and settings. Without one, a move from
-standard MeshCore keeps them. **Coming from BBN Brew 0.3.x on an ESP32 board?** Read
-[PARTITIONS.md](./PARTITIONS.md#coming-from-bbn-brew-03x) first.
+standard MeshCore keeps them on most boards. **Read [PARTITIONS.md](./PARTITIONS.md) first** if you have a Heltec CT62, a Xiao C3
+Bluetooth companion, a T-Beam S3 Supreme, or any ESP32 board on BBN Brew 0.3.x: USB can wipe those too.
 
 1. Open the [flasher](https://meshcore-flasher.thebuzzard.uk) in Chrome or Edge. For **Firmware type**, choose
    the BBN Brew entry. Then choose this release and your board, connect the board, and follow the page.
@@ -205,9 +205,8 @@ To write your own rules, start with [FILTER.md](./FILTER.md#quick-start).
 You can return to standard MeshCore. Use v1.19.0 or later, because older versions may not read the settings
 saved by this one. The settings of everything BBN Brew adds stop working.
 
-- **ESP32 over Wi-Fi:** this keeps the identity and settings, on every board. Use the same steps as above, with
+- **ESP32 over Wi-Fi:** this keeps the identity and settings. Use the same steps as above, with
   the standard file that does **not** have `merged` in its name.
-- **ESP32 over USB:** this keeps them too, with the standard file that has `merged` in its name and **no full erase**.
-  The exception is a board that got BBN Brew 0.3.x over USB and has been updated over Wi-Fi since: USB wipes that one. See
-  [PARTITIONS.md](./PARTITIONS.md#coming-from-bbn-brew-03x).
+- **ESP32 over USB:** on most boards this keeps them too, with the standard file that has `merged` in its name and **no full
+  erase**. [PARTITIONS.md](./PARTITIONS.md) lists the exceptions. Save the key first.
 - **nRF52, over Bluetooth or USB:** this keeps the identity and settings.
