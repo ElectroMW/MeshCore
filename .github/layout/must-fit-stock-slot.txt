@@ -1,8 +1,8 @@
-# Repeaters whose firmware .bin must fit stock MeshCore's app slot (1,310,720 bytes, 0x140000),
-# so owners can move from stock with the normal Wi-Fi update. One env name per line.
+# Repeaters whose firmware .bin is close to the size of stock MeshCore's app slot (1,310,720
+# bytes, 0x140000), which is what these boards have. One env name per line.
 # Checked on the real .bin after every build by check-image-size.py (PlatformIO post step;
-# a build that is too big FAILS). OFF while this list has no names, which is the default in the
-# shared code. A release branch switches it on by listing its targets here.
+# a build that is too big FAILS). PlatformIO's own size check isn't enough: on an ESP32-C3 the
+# file is up to 100 KB bigger than the size it works out.
 # Optional second column: a different limit in bytes.
 Ebyte_EoRa-S3_Repeater
 Generic_E22_sx1262_repeater

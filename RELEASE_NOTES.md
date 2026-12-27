@@ -70,8 +70,7 @@ for it to start, and longer after a full erase.
 
 ### From standard MeshCore over Wi-Fi (ESP32)
 
-This keeps your repeater's identity and settings. On some boards, flashing over USB doesn't:
-[PARTITIONS.md](./PARTITIONS.md) lists them.
+This keeps your repeater's identity and settings. So does [USB](#over-usb), if the repeater is easy to reach.
 
 1. Download the `--esp32-wifi-update.bin` file to a phone or laptop. You need to be close enough to the
    repeater to join its Wi-Fi.
@@ -110,8 +109,8 @@ a USB drive: copy the `--nrf52.uf2` file to it. If no drive appears, press **RES
 
 ### Over USB
 
-**ESP32 repeater already in service?** Look for it in [PARTITIONS.md](./PARTITIONS.md) first. If it's
-listed there, USB wipes its identity and settings.
+**Already in service with standard MeshCore?** The board keeps its identity and settings, as long as you don't
+choose a full erase.
 
 1. Open the [flasher](https://meshcore-flasher.thebuzzard.uk) in Chrome or Edge. For **Firmware type**, choose
    the NOC schema 02 entry. Then choose this release and your board, connect the board, and follow the page.
@@ -168,6 +167,6 @@ saved by this one. The filter, spam, clock sync and NOC settings stop working.
 
 - **ESP32 over Wi-Fi:** this keeps the identity and settings, on every board. Use the same steps as above, with
   the standard file that does **not** have `merged` in its name.
-- **ESP32 over USB:** this can wipe the identity and settings. See
-  [PARTITIONS.md](./PARTITIONS.md#going-back-to-standard-meshcore).
+- **ESP32 over USB:** this keeps them too, on every board, as long as you don't choose a full erase. Use the standard
+  file that has `merged` in its name.
 - **nRF52, over Bluetooth or USB:** this keeps the identity and settings.
