@@ -657,6 +657,68 @@ TEST(FilteringSlice, AnOwnersPacketRuleComesBeforeAnOverlayRuleOnAnUnstoredChann
   EXPECT_EQ(f.checkPacket(&packet, 1000, nullptr), FILTER_ACT_DROP);
 }
 
+// ------------------------------------------- conditions only an overlay knows
+
+TEST(FilteringSlice, AnOverlayCanLeaveAPacketAloneAfterEverythingElseFits) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& f = n.filter;
+  struct Picky : TestOverlay {
+    bool leave = true;
+    int asked = 0;
+    const mesh::Packet* packet = nullptr;
+    bool skips(int, PacketHashCache& hash, uint64_t) override { asked++; packet = &hash.packet(); return leave; }
+  } overlay;
+  overlay.rule.type_mask = FILTER_TYPE_REQ;
+  f.setRuleOverlay(overlay);
+  auto request = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ), text = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG);
+  EXPECT_EQ(f.checkPacket(&text, 1000, nullptr, 50), FILTER_ACT_ALLOW);
+  EXPECT_EQ(overlay.asked, 0);                      // another condition had already failed
+  EXPECT_EQ(f.checkPacket(&request, 1000, nullptr, 50), FILTER_ACT_ALLOW);
+  EXPECT_EQ(overlay.asked, 1);
+  EXPECT_EQ(overlay.packet, &request);
+  EXPECT_EQ(overlay.rule.hits, 0u);                 // nothing counted or billed
+  EXPECT_EQ(overlay.drops, 0);
+  EXPECT_EQ(f.getAirSavedMs(), 0u);
+  overlay.leave = false;
+  EXPECT_EQ(f.checkPacket(&request, 1000, nullptr, 50), FILTER_ACT_DROP);
+  EXPECT_EQ(overlay.rule.hits, 1u);
+  // The owner's own rules are never put to the overlay.
+  ASSERT_EQ(run(f, "add action=drop type=req").substr(0, 2), "OK");
+  overlay.leave = true;
+  overlay.asked = 0;
+  EXPECT_EQ(f.checkPacket(&request, 1000, nullptr), FILTER_ACT_DROP);
+  EXPECT_EQ(overlay.asked, 0);
+}
+
+TEST(FilteringSlice, SaysWhichStoredChannelsCoreWasNotOffered) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& f = n.filter;
+  while (f.getNumChannels()) f.delChannel(0);
+  mesh::GroupChannel first{}, found[4];
+  deriveChannelKey("#y", first.secret, first.hash);
+  f.addChannel("#y", nullptr);
+  for (int i = 0; f.getNumChannels() < 6; i++) {      // six channels with one tag
+    mesh::GroupChannel other{};
+    const std::string name = "#y" + std::to_string(i);
+    deriveChannelKey(name.c_str(), other.secret, other.hash);
+    if (other.hash[0] == first.hash[0]) ASSERT_NE(f.addChannel(name.c_str(), nullptr), nullptr);
+  }
+  EXPECT_EQ(f.firstUntriedChannel(), 0);
+  EXPECT_EQ(f.searchChannelsByHash(first.hash, found, 4), 4);
+  EXPECT_EQ(f.firstUntriedChannel(), 4);
+  EXPECT_EQ(f.searchChannelsByHash(first.hash, found, 3), 3);   // another feature took a place
+  EXPECT_EQ(f.firstUntriedChannel(), 3);
+  EXPECT_EQ(f.searchChannelsByHash(first.hash, found, 0), 0);
+  EXPECT_EQ(f.firstUntriedChannel(), 0);
+  const uint8_t other = first.hash[0] + 1;
+  EXPECT_EQ(f.searchChannelsByHash(&other, found, 4), 0);
+  EXPECT_EQ(f.firstUntriedChannel(), 6);                         // all of them were looked at
+  f.clearAuthenticatedForwardingSource();                        // the next packet
+  EXPECT_EQ(f.firstUntriedChannel(), 0);
+}
+
 // Another feature, such as the bot, can have core read a channel the owner hasn't stored.
 TEST(FilteringSlice, OnlyAnOverlayDropOnAnUnstoredChannelIsLeftForOtherFeatures) {
   NativeFS fs;
@@ -735,4 +797,40 @@ TEST(FilteringSlice, DeadPairSwitchCanBeSetAndIsSaved) {
   EXPECT_FALSE(m.filter.forkDirty());
   m.filter.setDeadPairEnabled(true);   // no change, no save
   EXPECT_FALSE(m.filter.forkDirty());
+}
+
+// The NOC keeps its own memory of names heard. It hears every sender on a stored channel while
+// the filter is on, whether or not a rule is active and whatever the spam scorer is doing.
+TEST(FilteringSlice, AnOverlayHearsEverySenderOnAStoredChannel) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& f = n.filter;
+  struct Listening : FarOverlay {
+    int count = 0;
+    std::vector<std::string> names;
+    int ruleCount(uint64_t) override { return count; }
+    void heardName(const mesh::Packet&, const char* sender, uint64_t) override { names.push_back(sender); }
+  } overlay;
+  f.setRuleOverlay(overlay);
+  auto packet = onAir(overlay.far, "Alice", "hello");
+  const auto body = makeGroupText("Alice", "hello");
+  const auto check = [&] { f.checkContent(&packet, PAYLOAD_TYPE_GRP_TXT, overlay.far, body.data, body.len, nullptr); };
+  check();
+  EXPECT_TRUE(overlay.names.empty());   // a channel the owner doesn't store
+  ASSERT_EQ(run(f, "chan add #far").substr(0, 2), "OK");
+  for (int mode = 0; mode < 3; mode++) {   // scorer off, shadow, drop
+    f.setSpamMode(mode);
+    for (int rules : {0, 1}) {
+      overlay.count = rules;
+      overlay.names.clear();
+      check();
+      ASSERT_EQ(overlay.names.size(), 1u) << mode << " rules " << rules;
+      EXPECT_EQ(overlay.names[0], "Alice");
+    }
+  }
+  overlay.names.clear();
+  f.checkContent(&packet, PAYLOAD_TYPE_GRP_DATA, overlay.far, body.data, body.len, nullptr);
+  run(f, "off");
+  check();
+  EXPECT_TRUE(overlay.names.empty());   // data, or the filter off
 }
