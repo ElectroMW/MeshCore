@@ -193,8 +193,11 @@ To write your own rules, start with [FILTER.md](./FILTER.md#quick-start).
 
 ## Known limits
 
-- **Tested on real boards: Heltec V4, RAK4631 and SenseCAP Solar P1, as repeaters.** The others build, but nobody has tried them yet:
-  try yours within easy reach first.
+- **Tested on real hardware, as repeaters:** Heltec V4 (ESP32-S3), RAK4631 (nRF52840) and SenseCAP Solar P1
+  (nRF52840), so both the ESP32 and the nRF52 chip families. Updates were tested over USB (RAK4631), Wi-Fi
+  (Heltec V4) and Bluetooth (RAK4631, SenseCAP Solar P1). From BBN Brew 0.1.0 (SenseCAP Solar P1) this build
+  was tested; from 0.3.2 and 0.3.3 (RAK4631, Heltec V4) an earlier test build of it, which stores settings the
+  same way. In each test the board kept its identity and settings.
 - **Xiao C3 and Tenstar C3:** these builds haven't been run on a real board. Try one within easy reach
   first, not one on a mast.
 - **Many boards forget the time.** nRF52 and RP2040 boards with no clock chip or GPS lose it at every
