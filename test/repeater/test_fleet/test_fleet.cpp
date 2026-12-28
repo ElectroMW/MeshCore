@@ -2179,6 +2179,19 @@ TEST_F(FleetHooksTest, ForeignChannelWithSameHashKeepsGateApplied) {
   EXPECT_FALSE(fleet.checkForward(&fleet_pkt)); // the fleet packet still is
 }
 
+// The saved key is listed whether the fleet is on or off.
+TEST_F(FleetHooksTest, TheSavedKeyIsListedOnOrOff) {
+  for (bool on : {false, true}) {
+    fleet.setEnabled(on);
+    mesh::GroupChannel dest[2];
+    memset(dest, 0, sizeof(dest));
+    ASSERT_EQ(fleet.savedKeys(chan.hash[0], dest, 2, 0), 1) << on;
+    EXPECT_EQ(memcmp(dest[0].secret, chan.secret, PUB_KEY_SIZE), 0);
+    EXPECT_EQ(fleet.savedKeys(chan.hash[0] ^ 1, dest, 2, 0), 0);
+    EXPECT_EQ(fleet.savedKeys(chan.hash[0], dest, 1, 1), 0);
+  }
+}
+
 TEST_F(FleetHooksTest, AppendChannelByHash) {
   mesh::GroupChannel dest[4];
   memset(dest, 0, sizeof(dest));

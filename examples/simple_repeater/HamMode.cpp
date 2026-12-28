@@ -251,6 +251,22 @@ void HamMode::setHamDbm(int8_t dbm) {
   markDirty();
 }
 
+int HamMode::savedKeys(uint8_t tag, mesh::GroupChannel dest[], int max_matches, int filled) const {
+  int added = 0;
+  const auto offer = [&](const KnownKey& key) {
+    if (!key.used || key.hash != tag) return;
+    uint8_t secret[PUB_KEY_SIZE] = {};   // a channel key is zero-padded to its full size
+    memcpy(secret, key.secret, sizeof(key.secret));
+    added += appendKeyedChannel(&tag, secret, key.hash, dest, max_matches, filled + added);
+  };
+  // Public is the owner's key for ham mode only once ham mode is on or set up.
+  bool setUp = cfg.enabled || cfg.callsign[0];
+  for (const KnownKey& key : tag_keys) setUp = setUp || key.used;
+  if (setUp) offer(public_key);
+  for (const KnownKey& key : tag_keys) offer(key);
+  return added;
+}
+
 bool HamMode::addTag(const char* name) {
   if (findTag(name) >= 0) return false;
   for (int i = 0; i < HAM_MAX_TAGS; i++) {

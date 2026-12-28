@@ -85,6 +85,9 @@ public:
   int addChannels(const uint8_t* hash, mesh::GroupChannel channels[], int max_matches, int count) override {
     return count + _fleet.appendChannelByHash(hash, channels, max_matches, count);
   }
+  int savedKeys(uint8_t tag, mesh::GroupChannel channels[], int max, int count) const override {
+    return count + _fleet.savedKeys(tag, channels, max, count);
+  }
 
   bool onGroupData(mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel,
                    uint8_t* data, size_t len) override {
