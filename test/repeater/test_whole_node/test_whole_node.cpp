@@ -592,6 +592,9 @@ TEST_F(WholeNode, PublicDeletedAndHamModeNeverSetUpIsUnreadable) {
   mesh::LocalIdentity noc(&rng);
   char hex[65];
   mesh::Utils::toHex(hex, noc.pub_key, 32);
+  // Ham mode in this rig outlives a test, and an earlier one set a callsign. An unreadable old
+  // ham file makes the next start load nothing, as on a node that never had ham mode set up.
+  LittleFS.files["/ham_cfg"] = {};
   start();
   const auto usb = [&](const std::string& command) {
     char in[200], reply[400] = "";
@@ -620,6 +623,7 @@ TEST_F(WholeNode, PublicDeletedAndHamModeNeverSetUpIsUnreadable) {
   };
   EXPECT_STARTS(cmd("filter on"), "OK");
   EXPECT_STARTS(cmd("filter chan del Public"), "OK");
+  ASSERT_EQ(cmd("ham callsign"), "no callsign set");
   EXPECT_STARTS(usb(std::string("noc trust ") + hex), "OK");
   radio_driver.in.push_back(feedPart(noc, rtc_clock.getCurrentTime(), feedRule(0xE3, {{8, 2, 0x60, 0}, {5, 2, 0, 0}, {0x1A, 1, 1}})));
   node.run(6000);
