@@ -518,11 +518,7 @@ TEST_F(NocFilterTest, ExactNameAndNodeFieldsAreMatchedOrSkippedByCapability) {
 #else
   EXPECT_EQ(verdict("Alice"), FILTER_ACT_ALLOW);
 #endif
-#ifdef FILTER_EXT_PEER
   EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_DROP);
-#else
-  EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_ALLOW);
-#endif
   EXPECT_EQ(verdict("Alice2"), FILTER_ACT_ALLOW);
   leavesOut(all({0xE0, 10, 0x37, 1, 1, 1, 2, 1, 'A', 0x12, 1, 'A'}), Epoch + 2);
   leavesOut(all({0xE3, 13, 0x3A, 8, 2, 0x10, 0, 6, 1, 1, 0x13, 3, 1, 1, 1}), Epoch + 3);
