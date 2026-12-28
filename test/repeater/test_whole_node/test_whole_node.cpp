@@ -542,6 +542,47 @@ TEST_F(WholeNode, AFeedRuleSilencesNeitherTheBotNorTheFleet) {
   cmd("bot off");
 }
 
+// A rule for messages nobody here can read counts the owner's fleet and bot channels as read,
+// with those features on and turned off.
+TEST_F(WholeNode, AnUnreadableRuleSparesTheFleetAndBotChannelsOnOrOff) {
+  mesh::LocalIdentity noc(&rng);
+  char hex[65];
+  mesh::Utils::toHex(hex, noc.pub_key, 32);
+  start();
+  const auto usb = [&](const std::string& command) {
+    char in[200], reply[400] = "";
+    strcpy(in, command.c_str());
+    node.mesh->handleCommand(0, in, reply, nullptr, &Serial);
+    return std::string(reply);
+  };
+  const auto relayed = [&](const Bytes& packet) {
+    node.run(60000);
+    radio_driver.out.clear();
+    radio_driver.in.push_back(packet);
+    node.run(9000);
+    int same = 0;   // the packet itself, not the bot's answer or an advert
+    for (const auto& out : radio_driver.out)   // relayed with a longer path: the same payload at the end
+      same += out.size() > packet.size() && memcmp(out.data() + out.size() - 20, packet.data() + packet.size() - 20, 20) == 0;
+    return same > 0;
+  };
+  EXPECT_STARTS(cmd("filter on"), "OK");
+  fleetOn();
+  EXPECT_STARTS(cmd("bot chan #botty"), "OK");
+  EXPECT_STARTS(usb(std::string("noc trust ") + hex), "OK");
+  radio_driver.in.push_back(feedPart(noc, rtc_clock.getCurrentTime(), feedRule(0xE3, {{8, 2, 0x60, 0}, {5, 2, 0, 0}, {0x1A, 1, 1}})));
+  node.run(6000);
+  ASSERT_NE(usb("noc rules").find("1/1 schema=01 id=31"), std::string::npos) << usb("noc rules");
+  EXPECT_FALSE(relayed(channelText("#stranger", "x: y", rtc_clock.getCurrentTime())));
+  int job = 0;
+  for (const char* state : {"on", "off"}) {
+    EXPECT_STARTS(cmd(std::string("fleet ") + state), "OK");
+    EXPECT_STARTS(cmd(std::string("bot ") + state), "OK");
+    EXPECT_TRUE(relayed(fleetPacket("!id saved" + std::to_string(++job) + "\nver", rtc_clock.getCurrentTime()))) << "fleet " << state;
+    EXPECT_TRUE(relayed(channelText("#botty", "Ann: hello all", rtc_clock.getCurrentTime()))) << "bot " << state;
+  }
+  usb("noc reset");
+}
+
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
