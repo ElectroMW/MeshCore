@@ -894,6 +894,81 @@ TEST(NocTargeting, NamesKeepTheirAgeAcrossTheMillisWrap) {
   EXPECT_EQ(nameRules().names().established(), 2);
 }
 
+// Each name twice, 200 seconds apart, through one first repeater: established.
+void establish(Node& r, int count, const char* prefix, uint8_t first) {
+  for (int round = 0; round < 2; round++) {
+    for (int i = 0; i < count; i++) speaks(r, prefix + std::to_string(i), first);
+    pauseFor(200);
+  }
+}
+
+// A start draws the name memory's key from the board's random source.
+TEST(NocTargeting, EachStartDrawsANewKeyForTheNames) {
+  Node r;
+  const size_t before = r.mesh.rng.drawn;
+  nameRules().startNames(&r.mesh.rng);
+  EXPECT_EQ(r.mesh.rng.drawn - before, 16u);
+}
+
+// For an hour after a start, a new name isn't new: ten at once all pass an allowance of one.
+TEST(NocTargeting, NoNameIsNewInTheFirstHourEvenTenAtOnce) {
+  Node r;
+  r.add("#far");
+  nameRules().startNames(&r.mesh.rng);
+  ASSERT_EQ(r.feed(newNamesRule(1, 1)), "applied");
+  int early = 0, late = 0;
+  for (int i = 0; i < 10; i++) early += speaks(r, "w" + std::to_string(i), 9);
+  pauseFor(NocNameMemory::WarmUp - 2);
+  for (int i = 0; i < 10; i++) early += speaks(r, "x" + std::to_string(i), 9);
+  pauseFor(2);
+  for (int i = 0; i < 10; i++) late += speaks(r, "y" + std::to_string(i), 9);
+  EXPECT_EQ(early, 20);
+  EXPECT_EQ(late, 1);
+}
+
+// Names are learned with no rule loaded, so regulars aren't new when the first who = 1 rule arrives.
+TEST(NocTargeting, NamesAreLearnedBeforeAnyRuleArrives) {
+  Node r;
+  r.add("#far");
+  for (int i = 0; i < 20; i++) speaks(r, "early" + std::to_string(i), 1 + i % 3);
+  pauseFor(130);
+  ASSERT_EQ(r.feed(newNamesRule(1, 1)), "applied");
+  int passed = 0;
+  for (int i = 0; i < 20; i++) passed += speaks(r, "early" + std::to_string(i), 1 + i % 3);
+  EXPECT_EQ(passed, 20);
+}
+
+// With 96 established, at most 8 an hour are pushed out.
+TEST(NocTargeting, AtMostEightEstablishedNamesAnHourArePushedOut) {
+  Node r;
+  r.add("#far");
+  ASSERT_EQ(r.feed(newNamesRule(1, 1)), "applied");
+  establish(r, 96, "e", 1);
+  ASSERT_EQ(nameRules().names().established(), 96);
+  establish(r, 16, "atk", 9);
+  const uint32_t now = r.filter.uptimeMillis(millis()) / 1000;
+  int kept = 0;
+  for (int i = 0; i < 96; i++) kept += nameRules().names().known(("e" + std::to_string(i)).c_str(), now);
+  EXPECT_EQ(kept, 88);
+}
+
+// The 4-a-repeater cap keeps a newcomer through another repeater, routed or direct, for hours of flood.
+TEST(NocTargeting, ANewcomerByAnotherRepeaterSurvivesHoursOfFlood) {
+  for (bool direct : {false, true}) {
+    Node r;
+    r.add("#far");
+    ASSERT_EQ(r.feed(newNamesRule(1, 1)), "applied");
+    r.relays(from(Node::text("#far", "Visitor", "hello", direct ? 0 : 2), 5));
+    pauseFor(130);
+    for (int k = 0; k < 20000; k++) {
+      g_mock_millis += 500;
+      speaks(r, "z" + std::to_string(k), 9);
+    }
+    const uint32_t now = r.filter.uptimeMillis(millis()) / 1000;
+    EXPECT_TRUE(nameRules().names().known("Visitor", now)) << "direct " << direct;
+  }
+}
+
 // The flood: invented names through one first repeater, about 1,000 a minute. Each step is 30
 // seconds; `turn` says who else speaks in it.
 struct Flood {
