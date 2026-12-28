@@ -11,7 +11,7 @@ project, hardware support, and getting-started guide.
 **Installing it?** Follow the **[release notes](./RELEASE_NOTES.md)** from the top. They cover saving your
 repeater's identity, choosing the right file, installing it, and what to do afterwards.
 
-**Tested on real boards: Heltec V4, RAK4631 and SenseCAP Solar P1, as repeaters.** The others build, but nobody has tried them yet.
+**Tested on real boards: Heltec V4, RAK4631 and SenseCAP Solar P1, as repeaters.**
 
 ## What this build adds
 
@@ -57,7 +57,7 @@ hears (`clock mesh on`; off by default). With the NOC, use `clock mesh mode trus
 and pin up to 3 of your own nodes' keys with `clock mesh trusted add`.
 Guide: **[MESHCLOCK.md](./MESHCLOCK.md)**.
 
-### Only in BBN Brew
+### BBN Brew extras
 
 - **Fleet management** (`fleet`): one message on a private channel runs commands on many repeaters. It can't change
   passwords or permissions, read or set the private key, sign, erase, or use admin recovery.
