@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include "MyMesh.h"
+#include "KeyedChannel.h"
 #include "PacketFilter.h"
 #include "old_files.h"
 
@@ -572,6 +573,8 @@ TEST_F(WholeNode, AnUnreadableRuleSparesTheFleetAndBotChannelsOnOrOff) {
   radio_driver.in.push_back(feedPart(noc, rtc_clock.getCurrentTime(), feedRule(0xE3, {{8, 2, 0x60, 0}, {5, 2, 0, 0}, {0x1A, 1, 1}})));
   node.run(6000);
   ASSERT_NE(usb("noc rules").find("1/1 schema=01 id=31"), std::string::npos) << usb("noc rules");
+  EXPECT_STARTS(cmd("filter chan add #mine"), "OK");
+  EXPECT_TRUE(relayed(channelText("#mine", "Ann: a stored channel", rtc_clock.getCurrentTime())));   // the check works
   EXPECT_FALSE(relayed(channelText("#stranger", "x: y", rtc_clock.getCurrentTime())));
   int job = 0;
   for (const char* state : {"on", "off"}) {
@@ -580,6 +583,54 @@ TEST_F(WholeNode, AnUnreadableRuleSparesTheFleetAndBotChannelsOnOrOff) {
     EXPECT_TRUE(relayed(fleetPacket("!id saved" + std::to_string(++job) + "\nver", rtc_clock.getCurrentTime()))) << "fleet " << state;
     EXPECT_TRUE(relayed(channelText("#botty", "Ann: hello all", rtc_clock.getCurrentTime()))) << "bot " << state;
   }
+  usb("noc reset");
+}
+
+// Public is spared as ham mode's key only once ham mode is on or set up. With Public deleted from
+// the filter and ham mode never used, nothing here reads it.
+TEST_F(WholeNode, PublicDeletedAndHamModeNeverSetUpIsUnreadable) {
+  mesh::LocalIdentity noc(&rng);
+  char hex[65];
+  mesh::Utils::toHex(hex, noc.pub_key, 32);
+  start();
+  const auto usb = [&](const std::string& command) {
+    char in[200], reply[400] = "";
+    strcpy(in, command.c_str());
+    node.mesh->handleCommand(0, in, reply, nullptr, &Serial);
+    return std::string(reply);
+  };
+  const auto publicText = [&](const std::string& body) {
+    uint8_t secret[32] = {}, data[200] = {}, p[255];
+    mesh::Utils::fromHex(secret, 16, MESHCORE_PUBLIC_PSK_HEX);
+    mesh::Utils::sha256(p, 1, secret, 16);
+    const uint32_t ts = rtc_clock.getCurrentTime();
+    memcpy(data, &ts, 4);
+    memcpy(data + 5, body.data(), body.size());
+    return wire(PAYLOAD_TYPE_GRP_TXT, p, 1 + mesh::Utils::encryptThenMAC(secret, p + 1, data, 5 + body.size()));
+  };
+  const auto relayed = [&](const Bytes& packet) {
+    node.run(60000);
+    radio_driver.out.clear();
+    radio_driver.in.push_back(packet);
+    node.run(20000);   // the relay waits a random while
+    int same = 0;
+    for (const auto& out : radio_driver.out)
+      same += out.size() > packet.size() && memcmp(out.data() + out.size() - 20, packet.data() + packet.size() - 20, 20) == 0;
+    return same > 0;
+  };
+  EXPECT_STARTS(cmd("filter on"), "OK");
+  EXPECT_STARTS(cmd("filter chan del Public"), "OK");
+  EXPECT_STARTS(usb(std::string("noc trust ") + hex), "OK");
+  radio_driver.in.push_back(feedPart(noc, rtc_clock.getCurrentTime(), feedRule(0xE3, {{8, 2, 0x60, 0}, {5, 2, 0, 0}, {0x1A, 1, 1}})));
+  node.run(6000);
+  ASSERT_NE(usb("noc rules").find("1/1 schema=01 id=31"), std::string::npos) << usb("noc rules");
+  EXPECT_STARTS(cmd("filter chan add #mine"), "OK");
+  EXPECT_TRUE(relayed(channelText("#mine", "Ann: a stored channel", rtc_clock.getCurrentTime())));   // the check works
+  relayed(publicText("Ann: hello"));
+  EXPECT_NE(usb("noc rules").find(" drops=1 "), std::string::npos) << usb("noc rules");   // the rule stopped it
+  EXPECT_STARTS(cmd("filter chan add Public " MESHCORE_PUBLIC_PSK_HEX), "OK");
+  relayed(publicText("Ann: hello again"));
+  EXPECT_NE(usb("noc rules").find(" drops=1 "), std::string::npos) << usb("noc rules");   // stored again: readable
   usb("noc reset");
 }
 
