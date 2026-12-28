@@ -28,6 +28,7 @@ public:
   bool handleCommand(uint32_t sender_timestamp, char* command, char* reply,
                      const ClientInfo* client, Stream* usb);
   int addChannels(const uint8_t* hash, mesh::GroupChannel channels[], int max);
+  int savedKeys(uint8_t tag, mesh::GroupChannel channels[], int max) const;
   void onGroupData(mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel,
                    uint8_t* data, size_t len);
   void onAdvert(mesh::Packet* packet, const mesh::Identity& id, uint32_t timestamp);
