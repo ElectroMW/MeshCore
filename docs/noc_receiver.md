@@ -53,7 +53,7 @@ send `clkreboot`, wait a minute, then set the time again.
 | `noc reset` | Clear all publisher and group enrollment, restore `#noc`, and turn on channel-tag rules and the clock check |
 
 `noc caps` returns one line, for example
-`NOC schemas=01,02 chanhash=on spamfeed=off fields=18 fw=bbn-brew-v0.7.0 last=applied rev=1798333323 ago=34s clock=ok`.
+`NOC schemas=01,02 chanhash=on spamfeed=off fields=1D fw=bbn-brew-v0.7.0 last=applied rev=1798333323 ago=34s clock=ok`.
 `fields` is the highest rule field the build understands, as two hex digits. A rule that carries a
 higher field is skipped whole, so a publisher can use it to decide whether to send a fallback rule.
 `fw` is the NOC firmware version. `last` is the result of the most recent
@@ -145,8 +145,11 @@ A rule can name a channel (field `07`) that you haven't added with `filter chan 
 - **The feed can't silence your bot.** If the bot, or another feature, listens on a channel you haven't added
   to the filter, a feed rule can stop its messages being relayed, but the bot still sees and answers them. On a
   channel you have added, a message that a rule drops is hidden from the bot, as before.
-- **New names are counted only on channels you've added.** A rule that counts unfamiliar names (`15`) matches
-  and counts nothing elsewhere, because the scorer doesn't learn the names there and would call everyone new.
+- **New names are counted only on channels you've added.** A rule that counts unfamiliar names (`15`), or slows
+  only those (`1B`), matches nothing elsewhere, because names are learned only there and everyone would be new.
+  `noc rules` ends such a rule with `channel=not-added` until you add the channel.
+- **Long names work too.** The name can have up to 31 bytes, and the key comes from its exact bytes, so capitals
+  count. `filter chan add` takes names of up to 15.
 - **A readable channel is readable for every feed rule.** A rule on a tag and words (`06` with `02`, `03`, `12`,
   `16` or `17`) does nothing while no key fits the message. Once any feed rule, from any publisher, names that
   channel, the first rule starts acting on it too.
@@ -162,7 +165,8 @@ A rule can name a channel (field `07`) that you haven't added with `filter chan 
 Some rules match a channel by its one-byte on-air tag (field `06`), for channels whose key the
 repeater doesn't have. Other channels can share the tag. `noc chanhash off` turns these rules off.
 The repeater then skips each one, removes an earlier rule with the same ID from the same publisher,
-and applies the rest of the part. `noc caps` counts the skipped rules.
+and applies the rest of the part. `noc caps` counts the skipped rules. It turns off every
+"not readable here" rule (field `1A`) as well.
 
 After `noc chanhash on`, skipped rules arrive with the publisher's next update. The update the
 repeater already holds isn't applied again, even if it's repeated.
@@ -192,8 +196,9 @@ region and path width. Rules can set an order and a lease of 15 minutes to
 24 hours. E0 still needs a channel selector and E3 still needs a payload-type
 mask. A rule this build doesn't accept is left out, and its previous version
 from the same publisher and schema is cleared.
-Exact sender name (`12`) and node prefix (`13`) rules apply here. Builds without
-`srcname=` and `src=` in their filter skip them, although their `noc caps` also reports `fields=18`.
+Exact sender name (`12`) rules apply here. A build without `srcname=` in its filter skips them, although its
+`noc caps` also reports `fields=1D`. Node (`13`) rules work in every build, for ordinary packets by the first
+byte of a node's key, and for adverts and anonymous requests by up to four.
 
 **What is refused and what is left out**
 
@@ -205,6 +210,10 @@ Exact sender name (`12`) and node prefix (`13`) rules apply here. Builds without
   let-through, and a block beside it would then stop more than was signed. The rules from before stay until
   they run out. This includes a let-through by channel tag while `chanhash` is `off`. The check covers one part, so a
   publisher keeps a block and its let-throughs in the same part.
+- A let-through that is accepted can still do nothing while the block beside it acts. One for a channel you
+  haven't added (`Public`, say) matches nothing until you add it, and one by channel tag matches nothing while
+  `chanhash` is turned `off` during its lease. The block goes on stopping what it names. Both are shown in
+  `noc rules`: `channel=not-added`, or the tag rule's count staying still.
 - Anything else wrong or new inside one rule leaves out that whole rule: a length, flag, value, combination or
   field this build doesn't know. The other rules apply. The repeater never drops only the field, because the
   rest of the rule would then match more than was signed. A rule that is left out takes no place.
@@ -224,8 +233,9 @@ holds, or an older revision, is a replay and gets no exemption, even though its 
 is good. A part refused as `tooold` or `toonew` gets none either. While the clock is unset
 the repeater can't judge age, so it still relays signed parts and applies none. Local filters, hop limits, and routing checks still apply. The proof is
 confined to that received packet. Public channel access alone grants no exception.
-Feed filters skip fresh verified NOC packets in both forwarding modes.
-A replayed, too old or too new part can therefore be dropped by a feed rule.
+Feed filters skip fresh verified NOC packets in both forwarding modes. They skip a repeat of the revision
+the repeater holds as well, because a publisher sends its parts more than once.
+An older revision, or a part that is too old or too new, can therefore be dropped by a feed rule.
 Local filter rules remain in force.
 
 Disable the firmware receiver with `-DWITH_NOC_RECEIVER=0`.
@@ -282,6 +292,46 @@ USB or as an authenticated admin. Its counters are held in RAM and renewals
 of the same rule preserve the counters. Changing the rule's match or
 renewal policy starts a fresh counter.
 
+Fields `19` to `1D` aim rules at spam that the repeater can't read, and limit what they cost everyone else:
+
+- **Repeated blocks (`19`).** Stops messages on one channel tag that hold a given piece of encrypted data. A channel
+  encrypts the same words the same way, so a repeated advert has the same data each time. It needs no key.
+- **Not readable here (`1A`).** Stops messages that no key held here can read, on one tag or from one first
+  repeater. That means your stored channels, the up to four `#` channels the rule names to spare (64 bytes for
+  the field at most), and every key a feature has saved: the bot's channel, the fleet's, and ham mode's `Public`
+  and tags, whether that feature is on or off. Only the message's check is worked out for this: nothing is
+  decrypted, and your own filters, the spam scorer and the counters don't see it. Core tries four keys for a
+  message at most. A feature's channel that shares its tag with four of your stored ones isn't tried by core,
+  so the feature never sees its messages, but the rule tries the saved key itself and leaves them alone.
+- **Allowance (`1B`).** Lets a number of messages through before slowing starts, for everyone together or for each
+  first repeater by itself. The count for each first repeater is kept for 16 at a time, over all rules. When
+  those are in use, others share one allowance per rule.
+- **Only names not heard before (`1B` with who = 1).** The repeater keeps its own memory of the names it hears on
+  channels you have added, while `filter` is on. The spam scorer, on, off or in shadow, makes no difference. A
+  name counts as heard once it's established, or after 2 minutes on probation:
+  - A new name goes on probation. Heard again at least 3 minutes after the first time, it's established.
+  - The memory has 112 places, about 1 KB of RAM. At most 96 are established, so at least 16 are always left
+    for probation. A new name takes a free place or the oldest on probation, never an established one, so a
+    flood of invented names can't push out the regulars.
+  - When no place is free, a first repeater with 4 names on probation replaces its own oldest. So a flood
+    through one repeater can't push out a new name that came by another. The path's first entry can be forged,
+    though, and a flood with invented first repeaters can still use every place on probation.
+  - With 96 established, a newly established name pushes out the one heard longest ago, 8 an hour at most.
+  - Names are kept as 32-bit hashes, keyed with a random value chosen at each start, so nobody can work out a
+    name that would be taken for a regular's. Neither is ever shown or saved.
+  - The memory is in RAM only. After a restart every name is new, and for the first hour no name is treated as
+    new, so the rule slows nobody.
+  - The limit: a name whose first message arrives during a flood through the same repeater is treated as new for
+    as long as the flood lasts. The allowance is all it gets.
+  - Nothing is learned on a channel you haven't added, so there the rule matches nothing.
+- **Routed packets (`1C`).** Lets a rule slow or count direct text messages and traces. It can't block them outright.
+  A packet let through is remembered for 60 seconds, or until 16 more routed packets have been let through,
+  whichever comes first. Sent again while remembered, it counts once.
+- **Count only (`1D`).** Counts what the rule would have stopped, as `shadow` in `noc rules`, and stops nothing. Later
+  rules still decide.
+
+Rules and all their counts are in RAM only. A restart clears them.
+
 ## In the code
 
 All of it is in `examples/simple_repeater`, except the receiver itself
@@ -297,5 +347,5 @@ All of it is in `examples/simple_repeater`, except the receiver itself
 
 `NocFilterLink.h` looks for the filter's `FilterFeature.h`. A branch that has both
 needs no more code to join them. The tests that need the filter are in
-`test/repeater/test_noc_filter`. Without the filter they show as one skipped test, so
-on a branch with both, check that nothing in that suite was skipped.
+`test/repeater/test_noc_filter` and `test/repeater/test_noc_targeting`. Without the filter each shows as one
+skipped test, so on a branch with both, check that nothing in those suites was skipped.

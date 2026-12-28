@@ -50,7 +50,7 @@ TEST(NocFilterLink, CapsReportSchema01AndItsFields) {
   Joined r;
   const std::string caps = r.run("noc caps");
   EXPECT_EQ(caps.find("NOC schemas=01"), 0u) << caps;
-  EXPECT_EQ(r.caps("fields"), "18");
+  EXPECT_EQ(r.caps("fields"), "1D");
   EXPECT_EQ(r.caps("fw"), NOC_FIRMWARE_VERSION);
   EXPECT_NE(r.run("noc").find("schemas 1;"), std::string::npos);
   EXPECT_EQ(r.run("noc rules"), "NOC has no active rules");

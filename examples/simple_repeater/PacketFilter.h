@@ -268,6 +268,7 @@ class PacketHashCache {
   bool valid;
 public:
   explicit PacketHashCache(const mesh::Packet* p) : pkt(p), valid(false) { memset(hash, 0, sizeof(hash)); }
+  const mesh::Packet& packet() const { return *pkt; }
   const uint8_t* get() {
     if (!valid) { pkt->calculatePacketHash(hash); valid = true; }
     return hash;
@@ -296,6 +297,12 @@ public:
   virtual bool matchesContent(int, const char*, const char*, uint64_t) const { return true; }
   virtual bool shadowMatch(int) { return false; }
   virtual void recordDrop(int, uint64_t) {}
+  // Asked last, once everything the filter knows of the rule fits the packet. True: the rule
+  // leaves this packet alone, because of a condition or an allowance only the overlay knows.
+  virtual bool skips(int, PacketHashCache&, uint64_t /*now*/) { return false; }
+  // A message with a sender name, read on a channel the owner stores, while the filter is on.
+  // Told of every one, whether or not any rule is active.
+  virtual void heardName(const mesh::Packet&, const char* /*sender*/, uint64_t /*now*/) {}
   virtual bool matchesVerifiedOrigin(int index, const uint8_t* advertKey) const = 0;
   virtual bool admitsAdvert(int index, const uint8_t* advertKey, uint64_t now) = 0;
   // The spam mode and threshold the overlay asks for. In: the owner's own. Asked only
@@ -318,6 +325,7 @@ class FilterRules {
   FilterRssiFn rssi_source = nullptr;   // without one, rssi= rules are kept but match nothing
   FilterChannel channels[FILTER_MAX_CHANNELS];
   int num_channels;
+  uint8_t first_untried_channel = 0;
   AdvertRateLimiter limiter;   // per-node advert repeat window
   uint8_t dead_pair_carried;   // fork-store field 5 (dead-pair switch): no effect here, kept
                                // through load and save. Dead-pair backoff, if the build has
@@ -465,6 +473,7 @@ public:
     verified_forwarding_packet = nullptr;
     verified_advert_packet = nullptr;
     verified_management_packet = nullptr;
+    first_untried_channel = 0;
   }
   uint8_t forwardingKeyCount() const { return forwarding_key_count; }
   const uint8_t* forwardingKey(uint8_t index) const {
@@ -524,6 +533,9 @@ public:
 
   // supply keyed-channel candidates for core's group decryption
   int searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel dest[], int max_matches);
+  // Core tries four keys at most. Stored channels from this index on weren't offered to it
+  // for the packet being received, so one of them may still be able to read it.
+  int firstUntriedChannel() const { return first_untried_channel; }
   // Is this channel, by its key, one the owner has stored? The scorer learns names on those.
   bool storesChannel(const mesh::GroupChannel& channel) const;
   // checkContent() just dropped a message on a channel the owner hasn't stored, and only an
