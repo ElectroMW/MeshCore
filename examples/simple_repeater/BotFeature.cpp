@@ -49,6 +49,10 @@ public:
     return count + _bot.appendChannelByHash(hash, channels, max_matches, count);
   }
 
+  int savedKeys(uint8_t tag, mesh::GroupChannel channels[], int max, int count) const override {
+    return count + _bot.savedKeys(tag, channels, max, count);
+  }
+
   bool onGroupData(mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel,
                    uint8_t* data, size_t len) override {
     _bot.onGroupData(packet, type, channel, data, len, NULL, _mesh->getNodeName());

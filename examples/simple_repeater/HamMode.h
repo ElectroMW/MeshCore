@@ -13,6 +13,7 @@
 #define _HAM_MODE_H
 
 #include <Arduino.h>
+#include <Mesh.h>   // GroupChannel
 #include <Packet.h>
 #include <helpers/IdentityStore.h>   // FILESYSTEM typedef
 #include <helpers/TxPower.h>
@@ -125,6 +126,9 @@ public:
   void setCallsign(const char* call);
   void setHamDbm(int8_t dbm);
   bool addTag(const char* name);     // false on duplicate or a full list
+  // Public's key and those of the listed tags, on or off, for telling whether the owner can
+  // read a message. `filled` and the return as for appendKeyedChannel().
+  int savedKeys(uint8_t tag, mesh::GroupChannel dest[], int max_matches, int filled) const;
   bool removeTag(const char* name);  // false when the name is not listed
   void markDirty() { save_flag.markDirty(); }
 

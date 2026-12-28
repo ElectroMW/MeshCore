@@ -77,6 +77,11 @@ int ChatBot::appendChannelByHash(const uint8_t* hash, mesh::GroupChannel dest[],
   return appendKeyedChannel(hash, psk, chan_hash, dest, max_matches, filled);
 }
 
+int ChatBot::savedKeys(uint8_t tag, mesh::GroupChannel dest[], int max_matches, int filled) const {
+  if (psk_len == 0) return 0;
+  return appendKeyedChannel(&tag, psk, chan_hash, dest, max_matches, filled);
+}
+
 // ---------------------------------------------------------------- matching
 
 enum BotReply { BOT_NONE, BOT_PING, BOT_HELP, BOT_PATH };

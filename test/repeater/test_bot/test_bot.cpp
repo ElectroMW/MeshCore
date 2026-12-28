@@ -221,6 +221,25 @@ TEST_F(BotTest, AppendChannelByHashOffersOnlyWhenEnabledAndSet) {
   EXPECT_EQ(bot.appendChannelByHash(hash, dest, 1, 1), 0);   // list full
 }
 
+// The saved key is listed whether the bot is on or off, never offered to core while off.
+TEST_F(BotTest, TheSavedKeyIsListedOnOrOff) {
+  mesh::GroupChannel dest[2];
+  EXPECT_EQ(bot.savedKeys(0x00, dest, 2, 0), 0);   // no key yet
+  ASSERT_TRUE(bot.setChannel(HEX16));
+  const uint8_t tag = bot.getChanHash();
+  for (bool on : {false, true}) {
+    bot.setEnabled(on);
+    memset(dest, 0, sizeof(dest));
+    ASSERT_EQ(bot.savedKeys(tag, dest, 2, 0), 1) << on;
+    EXPECT_EQ(dest[0].hash[0], tag);
+    EXPECT_EQ(memcmp(dest[0].secret, bot.getPsk(), 32), 0);
+    EXPECT_EQ(bot.savedKeys(tag ^ 1, dest, 2, 0), 0);
+    EXPECT_EQ(bot.savedKeys(tag, dest, 1, 1), 0);   // full
+    uint8_t hash[1] = {tag};
+    EXPECT_EQ(bot.appendChannelByHash(hash, dest, 2, 0), on ? 1 : 0);
+  }
+}
+
 // ---------------------------------------------------------------- matching
 
 TEST_F(BotTest, UnifiedAliasesAllReachThePathReply) {

@@ -316,6 +316,8 @@ public:
   // at dest[filled]; returns how many entries were appended.
   int appendChannelByHash(const uint8_t* hash, mesh::GroupChannel dest[], int max_matches,
                           int filled);
+  // The same key, on or off, for telling whether the owner can read a message.
+  int savedKeys(uint8_t tag, mesh::GroupChannel dest[], int max_matches, int filled) const;
 
   void markDirty() { save_flag.markDirty(); }
 
