@@ -14,6 +14,7 @@
 
 class ForkConfig;
 class MyMesh;
+class RepeaterFeatures;
 struct ClientInfo;
 
 class RepeaterFeature {
@@ -44,6 +45,16 @@ public:
   virtual int addChannels(const uint8_t* hash, mesh::GroupChannel channels[], int max, int count) {
     return count;
   }
+
+  // Keys the feature has saved for group channels with this on-air tag, whether it is turned
+  // on or off. Only to tell whether the owner could read a message: nothing is decrypted with
+  // them. `count` and `max` as for addChannels().
+  virtual int savedKeys(uint8_t tag, mesh::GroupChannel channels[], int max, int count) const {
+    return count;
+  }
+
+  // The list the feature has just been added to, for a feature that asks the others something.
+  virtual void joined(const RepeaterFeatures& features) { }
 
   // A group packet decrypted with one of those keys. Return false to keep it
   // from the features after this one. That alone doesn't stop it being relayed:

@@ -7,6 +7,7 @@ bool RepeaterFeatures::add(RepeaterFeature& feature) {
     return false;
   }
   _items[_num++] = &feature;
+  feature.joined(*this);
   return true;
 }
 
@@ -88,6 +89,12 @@ void RepeaterFeatures::showSettings(char* reply) const {
 int RepeaterFeatures::addChannels(const uint8_t* hash, mesh::GroupChannel channels[], int max) {
   int count = 0;
   for (int i = 0; i < _num && count < max; i++) count = _items[i]->addChannels(hash, channels, max, count);
+  return count;
+}
+
+int RepeaterFeatures::savedKeys(uint8_t tag, mesh::GroupChannel channels[], int max) const {
+  int count = 0;
+  for (int i = 0; i < _num && count < max; i++) count = _items[i]->savedKeys(tag, channels, max, count);
   return count;
 }
 

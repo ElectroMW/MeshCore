@@ -139,6 +139,42 @@ TEST_F(RepeaterFeaturesTest, ChannelsStopWhenFull) {
   EXPECT_EQ(take(), "achan ");
 }
 
+// Keys a feature has saved, asked of every feature whether it is on or off. Never by addChannels().
+TEST_F(RepeaterFeaturesTest, SavedKeysAreAskedOfEveryFeatureUntilFull) {
+  struct Keeper : Probe {
+    const RepeaterFeatures* list = nullptr;
+    explicit Keeper(char n) : Probe(n) { }
+    int savedKeys(uint8_t tag, mesh::GroupChannel channels[], int max, int count) const override {
+      calls += name;
+      calls += "saved ";
+      if (count >= max) return count;
+      channels[count] = mesh::GroupChannel{};
+      channels[count].hash[0] = tag;
+      return count + 1;
+    }
+    void joined(const RepeaterFeatures& features) override { list = &features; }
+  } a('a'), b('b');
+  Probe plain('p');
+  installed[0] = &a; installed[1] = &plain;
+  RepeaterFeatures f;
+  f.begin(mesh, &fs);
+  EXPECT_EQ(a.list, &f);
+  take();
+  const RepeaterFeatures& asked = f;
+  EXPECT_EQ(asked.savedKeys(7, channels, 4), 1);   // the plain feature has none
+  EXPECT_EQ(take(), "asaved ");
+  EXPECT_EQ(channels[0].hash[0], 7);
+  uint8_t hash = 7;
+  f.addChannels(&hash, channels, 4);
+  EXPECT_EQ(take(), "achan pchan ");                 // not asked for saved keys
+  RepeaterFeatures two;
+  two.add(a);
+  two.add(b);
+  EXPECT_EQ(two.savedKeys(7, channels, 1), 1);
+  EXPECT_EQ(take(), "asaved ");                      // full after the first
+  EXPECT_EQ(two.savedKeys(7, channels, 0), 0);
+}
+
 TEST_F(RepeaterFeaturesTest, EveryFeatureSeesRawPacketsAndTransmitPower) {
   Probe a('a'), b('b');
   installed[0] = &a; installed[1] = &b;
