@@ -39,8 +39,8 @@ struct Boot {
     EXPECT_TRUE(repeater.addHandler(schema));
     repeater.setClock(readTestClock, &clock);
     repeater.begin(&fs, LocalKey);
-    EXPECT_EQ(filter.nocChannelHashEnabled(), NocRepeater().channelHashEnabled());  // before NocFeature links them
-    filter.setNocChannelHashEnabled(repeater.channelHashEnabled());
+    EXPECT_EQ(schema.channelHashEnabled(), NocRepeater().channelHashEnabled());  // before NocFeature links them
+    schema.setChannelHash(repeater.channelHashEnabled());
     filter.setEnabled(true);
   }
 };
@@ -77,7 +77,7 @@ protected:
   std::string run(const std::string& text) {
     char reply[CLI_REPLY_BUFFER_MAX] = {};
     EXPECT_TRUE(node->repeater.handleCommand(text.c_str(), reply, &admin, nullptr, false, &node->schema));
-    node->filter.setNocChannelHashEnabled(node->repeater.channelHashEnabled());  // as NocFeature does
+    node->schema.setChannelHash(node->repeater.channelHashEnabled());  // as NocFeature does
     return reply;
   }
 
@@ -628,12 +628,12 @@ TEST_F(NocChannelTag, OnByDefaultOnANewRepeaterAndAfterReset) {
   ASSERT_EQ(run("noc chanhash off"), "OK");
   reboot();
   EXPECT_EQ(field("chanhash"), "off");
-  EXPECT_FALSE(node->filter.nocChannelHashEnabled());
+  EXPECT_FALSE(node->schema.channelHashEnabled());
   ASSERT_EQ(run("noc reset"), "OK");
   EXPECT_EQ(field("chanhash"), "on");
   reboot();
   EXPECT_EQ(field("chanhash"), "on");
-  EXPECT_TRUE(node->filter.nocChannelHashEnabled());
+  EXPECT_TRUE(node->schema.channelHashEnabled());
 }
 
 TEST_F(NocChannelTag, OldFilesWithoutTheSettingGetOnAndASavedValueIsKept) {

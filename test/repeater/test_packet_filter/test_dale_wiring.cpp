@@ -19,15 +19,13 @@ namespace {
 typedef std::vector<uint8_t> Bytes;
 
 // Stands in for the NOC: asks for a spam policy, as an E1 record would.
-struct FakeOverlay : FilterRuleOverlay {
+// It has no rules of its own, and is set as the rule source too, as the NOC is.
+struct FakeOverlay : FilterRuleSource, FilterPolicySource {
   uint8_t mode = SPAM_MODE_OFF, threshold = 0;
   int cleared = 0;
-  int ruleCount(uint64_t) override { return 0; }
-  FilterRule* ruleAt(int) override { return nullptr; }
-  uint16_t publisherBit(int) const override { return 0; }
-  bool matchesChannel(int, const mesh::GroupChannel&) override { return false; }
-  bool matchesVerifiedOrigin(int, const uint8_t*) const override { return false; }
-  bool admitsAdvert(int, const uint8_t*, uint64_t) override { return false; }
+  int count(uint64_t) override { return 0; }
+  FilterRule* at(int) override { return nullptr; }
+  bool alsoMatches(int, PacketHashCache&, const FilterMessage*, uint64_t) override { return false; }
   void applySpamPolicy(uint64_t, uint8_t& m, uint8_t& t) const override {
     if (mode) m = mode;
     if (threshold) t = threshold;
@@ -66,7 +64,7 @@ struct Node {
     start();
   }
   void start() {
-    filter.setRuleOverlay(nobody);
+    filter.setRuleSource(&nobody); filter.setPolicySource(&nobody);
     store.reset(new ForkConfig);
     filter_f.setup(mesh, *store);
     traffic_f.setup(mesh, *store);
@@ -123,7 +121,7 @@ Bytes group(NativeFS& fs, uint16_t id) { return fields(fs.files[FORK_CFG_FILE], 
 
 TEST(SpamOwner, NothingChangesUntilTheOwnerLetsTheFeedIn) {
   FilterRules f; FakeOverlay noc;
-  f.setRuleOverlay(noc);
+  f.setRuleSource(&noc); f.setPolicySource(&noc);
   noc.mode = SPAM_MODE_DROP; noc.threshold = 60;
   EXPECT_FALSE(f.spamFeedEnabled());
   EXPECT_POLICY(f, SPAM_MODE_OFF, 90);
@@ -146,7 +144,7 @@ TEST(SpamOwner, EveryChoiceOfModeBeatsEveryNocPolicyInEitherOrder) {
         for (bool noc_first : { false, true }) {
           SCOPED_TRACE(testing::Message() << words[own] << " noc " << noc_mode << "/" << noc_threshold << " first " << noc_first);
           FilterRules f; FakeOverlay noc;
-          f.setRuleOverlay(noc);
+          f.setRuleSource(&noc); f.setPolicySource(&noc);
           cli(f, "spam feed on");
           if (noc_first) { noc.mode = noc_mode; noc.threshold = noc_threshold; f.loop(&scratch_fs); }
           cli(f, (std::string("spam ") + words[own]).c_str());
@@ -163,7 +161,7 @@ TEST(SpamOwner, EveryChoiceOfModeBeatsEveryNocPolicyInEitherOrder) {
 TEST(SpamOwner, AThresholdChosenAloneHoldsWhenTheNocTurnsTheScorerOn) {
   for (bool noc_first : { false, true }) {
     FilterRules f; FakeOverlay noc;
-    f.setRuleOverlay(noc);
+    f.setRuleSource(&noc); f.setPolicySource(&noc);
     cli(f, "spam feed on");
     if (noc_first) { noc.mode = SPAM_MODE_DROP; noc.threshold = 40; EXPECT_POLICY(f, SPAM_MODE_DROP, 40); }
     cli(f, "spam threshold 95");
@@ -175,7 +173,7 @@ TEST(SpamOwner, AThresholdChosenAloneHoldsWhenTheNocTurnsTheScorerOn) {
 
 TEST(SpamOwner, WhenThePolicyEndsTheOwnersSettingsAreBack) {
   FilterRules f; FakeOverlay noc;
-  f.setRuleOverlay(noc);
+  f.setRuleSource(&noc); f.setPolicySource(&noc);
   cli(f, "spam feed on");
   noc.mode = SPAM_MODE_SHADOW; noc.threshold = 40;
   EXPECT_POLICY(f, SPAM_MODE_SHADOW, 40);
@@ -187,7 +185,7 @@ TEST(SpamOwner, WhenThePolicyEndsTheOwnersSettingsAreBack) {
 
 TEST(SpamOwner, AnOverlayCannotAnswerNonsense) {
   FilterRules f; FakeOverlay noc;
-  f.setRuleOverlay(noc);
+  f.setRuleSource(&noc); f.setPolicySource(&noc);
   cli(f, "spam feed on");
   noc.mode = 7; noc.threshold = 101;
   EXPECT_POLICY(f, SPAM_MODE_OFF, 90);
@@ -199,18 +197,18 @@ TEST(SpamOwner, TheChoiceSurvivesARestartAndCanBeGivenUp) {
   n.cmd("filter spam feed on");
   n.cmd("filter spam off");             // chosen, though it is also the default
   n.restart();
-  n.filter.setRuleOverlay(noc);
+  n.filter.setRuleSource(&noc); n.filter.setPolicySource(&noc);
   EXPECT_TRUE(n.filter.spamFeedEnabled());
   EXPECT_POLICY(n.filter, SPAM_MODE_OFF, 90);
   EXPECT_EQ(n.cmd("filter spam feed"), "spam feed on; effective off; threshold 90; you set the mode, so the feed changes nothing");
   EXPECT_EQ(n.cmd("filter spam default"), "OK - spam off; threshold 90; not set by you");
   EXPECT_POLICY(n.filter, SPAM_MODE_DROP, 40);
   n.restart();
-  n.filter.setRuleOverlay(noc);
+  n.filter.setRuleSource(&noc); n.filter.setPolicySource(&noc);
   EXPECT_POLICY(n.filter, SPAM_MODE_DROP, 40);   // still not chosen
   n.cmd("filter spam threshold 88");
   n.restart();
-  n.filter.setRuleOverlay(noc);
+  n.filter.setRuleSource(&noc); n.filter.setPolicySource(&noc);
   EXPECT_POLICY(n.filter, SPAM_MODE_DROP, 88);
 }
 
@@ -553,7 +551,7 @@ struct NameWrites {
 
 TEST(LearnedFiles, ASpamLeaseThatKeepsLapsingDoesNotKeepWritingTheNames) {
   Node n; FakeOverlay noc;
-  n.filter.setRuleOverlay(noc);
+  n.filter.setRuleSource(&noc); n.filter.setPolicySource(&noc);
   n.cmd("filter spam feed on");
   NameWrites w{ n, {} };
   mesh::GroupChannel chan;

@@ -23,6 +23,10 @@ NocFeedRules* nocFilterAttach();
 bool nocFilterSpamFeed();
 // Passes on the owner's `noc chanhash` setting.
 void nocFilterSetChannelHash(bool on);
-// This packet holds a fresh, signed part from a trusted publisher. Feed rules and the
-// forwarding pause let it through. The filter forgets it before and after each packet.
-void nocFilterAllowPart(const mesh::Packet* packet);
+
+// The feature that tells the NOC every sender on a channel the owner stores (1B who = 1). It goes
+// directly above filterFeature() in the list, so that it sees exactly the messages the filter
+// reads. In a build without the filter it does nothing.
+class RepeaterFeature;
+RepeaterFeature& nocNamesFeature();
+#define NOC_NAMES_FEATURE 1

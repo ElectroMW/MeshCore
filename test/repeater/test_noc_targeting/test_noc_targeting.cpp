@@ -46,6 +46,7 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
 #ifdef FILTER_EXT_PEER
   features.add(relayProtection());
 #endif
+  features.add(nocNamesFeature());   // directly above the filter, as in RepeaterFeatureList.cpp
   features.add(filterFeature());
 #ifdef FILTER_EXT_PEER
   features.add(trafficFeature());
