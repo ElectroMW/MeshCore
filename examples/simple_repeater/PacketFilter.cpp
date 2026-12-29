@@ -588,12 +588,29 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
   uint8_t payload_type = pkt->getPayloadType();
   int32_t rssi = rssi_dbm;
   const bool rssi_known = resolveRssi(pkt, rssi);
+  // one matcher for manual and source rules alike
+  auto matches = [&](const FilterRule* r) {
+    if (!r || !r->enabled || ruleIsDeferred(r)) return false;   // deferred rules decide on decrypted content
+    return ruleMatchesPacket(r, pkt, payload_type, region, rssi, rssi_known);
+  };
   uint8_t action = FILTER_ACT_ALLOW;
+  bool decided = false;
   for (int i = 0; enabled && i < num_rules; i++) {
     FilterRule* r = &rules[i];
-    if (!r->enabled || ruleIsDeferred(r)) continue;   // deferred rules decide on decrypted content
-    if (!ruleMatchesPacket(r, pkt, payload_type, region, rssi, rssi_known)) continue;
-    if (decideMatch(r, pkt_hash, now, est_air_ms, action)) break;   // first match wins
+    if (!matches(r)) continue;
+    if (decideMatch(r, pkt_hash, now, est_air_ms, action)) { decided = true; break; }   // first match wins
+  }
+  // Source rules: asked only when no manual rule decided, behind the same switch.
+  if (enabled && source && !decided) {
+    const int n = source->count(now);
+    for (int i = 0; i < n; i++) {
+      FilterRule* r = source->at(i);
+      if (!matches(r) || !source->alsoMatches(i, pkt_hash, nullptr, now)) continue;
+      if (decideMatch(r, pkt_hash, now, est_air_ms, action)) {
+        source->applied(i, pkt, action, now);
+        break;
+      }
+    }
   }
   if (action == FILTER_ACT_DROP) return FILTER_ACT_DROP;
 
@@ -638,7 +655,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   // nothing, so a fresh node does no content work at all unless the spam
   // scorer is active: no parse, no stack buffers, no packet hash for the stash.
   const bool spam_on = spam.getMode() != SpamScorer::MODE_OFF;
-  if (!spam_on && (!enabled || num_rules == 0)) return FILTER_ACT_ALLOW;
+  if (!spam_on && (!enabled || (num_rules == 0 && !source))) return FILTER_ACT_ALLOW;
 
   // single pass over the WHOLE rule list in listed order: packet-level
   // predicates and content predicates alike — every predicate is computable
@@ -659,17 +676,36 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   const uint64_t now = uptimeMillis(millis());
   int32_t rssi = rssi_dbm;
   const bool rssi_known = resolveRssi(pkt, rssi);
+  // one matcher for manual and source rules alike
+  auto matches = [&](const FilterRule* r) {
+    if (!r || !r->enabled) return false;
+    if (!ruleMatchesPacket(r, pkt, type, region, rssi, rssi_known)) return false;
+    uint8_t cp = contentPredicates(r);
+    if ((cp & FILTER_CONTENT_CHAN) && !channelMatchesStore(r, channel)) return false;
+    if ((cp & FILTER_CONTENT_SENDER) && (!parsed || !has_sender || !regexMatches(r->sender, sender))) return false;
+    if ((cp & FILTER_CONTENT_TEXT) && (!parsed || !has_text || !regexMatches(r->text, text))) return false;
+    return true;
+  };
   for (int i = 0; enabled && i < num_rules; i++) {
     FilterRule* r = &rules[i];
-    if (!r->enabled) continue;
-    if (!ruleMatchesPacket(r, pkt, type, region, rssi, rssi_known)) continue;
-    uint8_t cp = contentPredicates(r);
-    if ((cp & FILTER_CONTENT_CHAN) && !channelMatchesStore(r, channel)) continue;
-    if ((cp & FILTER_CONTENT_SENDER) && (!parsed || !has_sender || !regexMatches(r->sender, sender))) continue;
-    if ((cp & FILTER_CONTENT_TEXT) && (!parsed || !has_text || !regexMatches(r->text, text))) continue;
+    if (!matches(r)) continue;
     if (decideMatch(r, pkt_hash, now, est_air_ms, verdict)) {   // first match wins
       rule_decided = true;
       break;
+    }
+  }
+  // Source rules: asked only when no manual rule decided, behind the same switch.
+  if (enabled && source && !rule_decided) {
+    const FilterMessage msg = { has_sender ? sender : nullptr, has_text ? text : nullptr, &channel };
+    const int n = source->count(now);
+    for (int i = 0; i < n; i++) {
+      FilterRule* r = source->at(i);
+      if (!matches(r) || !source->alsoMatches(i, pkt_hash, &msg, now)) continue;
+      if (decideMatch(r, pkt_hash, now, est_air_ms, verdict)) {
+        rule_decided = true;
+        source->applied(i, pkt, verdict, now);
+        break;
+      }
     }
   }
 

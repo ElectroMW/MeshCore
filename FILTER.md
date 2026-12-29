@@ -1129,6 +1129,29 @@ you write firmware or tooling that touches the file.
   preserved and wins again on re-upgrade; changes made while downgraded go
   to that firmware's legacy files and are superseded by `/fork_cfg`.
 
+## Rules supplied by other firmware code
+
+Firmware code can add rules of its own at run time, for example a bot mute,
+a test harness or a second list, by implementing `FilterRuleSource`
+(`PacketFilter.h`) and installing it with `setRuleSource()`. You only need
+this section if you write firmware.
+
+- **The owner's rules come first.** Source rules run after the `filter` list,
+  and only when no listed rule decided. A listed `drop` or `forward` that
+  decides means the source is not asked at all.
+- **Same switch.** `filter off` stops source rules too.
+- **Same matcher.** A source hands over ordinary `FilterRule`s; every
+  condition means what it means in `filter add`. Rules with `chan=`,
+  `sender=` or `text=` decide only on decrypted group traffic, as usual.
+- **The source's own say.** `alsoMatches()` is asked last, after every
+  condition the filter knows has matched and before the `prob=` roll and the
+  `throttle=` gate. It gets the sender, text and channel in the content pass,
+  and null in the packet pass. `applied()` reports the rule that decided.
+- **RAM only.** Source rules are never saved, listed or edited by `filter`
+  commands, and they go when the source is removed. Their hits and rate
+  state live in the source's own rules. `rssi=` in a source rule sees a
+  reading only when a listed rule also uses `rssi=`.
+
 ## Writing sender/text patterns
 
 `sender=` and `text=` use a small pattern language (**TinyRegex**) built into

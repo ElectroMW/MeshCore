@@ -9,7 +9,9 @@
 // wildcard. On top of the predicates, prob= and throttle= are match gates: a
 // rule whose predicates match still only decides a packet its gates admit
 // (see probDecides/throttleDecides). Actions: drop (enforce) and forward
-// (terminal: stop the list, count the hit, let the packet through).
+// (terminal: stop the list, count the hit, let the packet through). Other code
+// may add rules at run time through FilterRuleSource: they run after the
+// manual list, under the same switch and the same matcher.
 //
 // For a decrypted group packet the whole rule list — packet-level and content
 // predicates alike — is evaluated once in checkContent() (called from
@@ -230,6 +232,23 @@ public:
   }
 };
 
+// Rules supplied by other code at run time. Held in its RAM: never saved, shown or edited by
+// `filter` commands; gated by the same root switch as manual rules; run after them, only when no
+// manual rule decided, first match wins, same matcher.
+struct FilterMessage { const char* sender; const char* text; const mesh::GroupChannel* channel; };
+class FilterRuleSource {
+public:
+  virtual int count(uint64_t now) = 0;          // start of one evaluation pass
+  virtual FilterRule* at(int index) = 0;
+  // Asked last, after every condition the filter knows matched, before the prob roll and the
+  // throttle. `msg` is null in the packet pass. Pure virtual: a source must say how its own
+  // conditions decide; there is no "match by default".
+  virtual bool alsoMatches(int index, PacketHashCache& hash, const FilterMessage* msg, uint64_t now) = 0;
+  virtual void applied(int index, const mesh::Packet* packet, uint8_t action, uint64_t now) {}
+protected:
+  ~FilterRuleSource() = default;
+};
+
 class ForkReader;
 class ForkWriter;
 
@@ -264,6 +283,7 @@ class FilterRules {
                               // the advert limiter follow their own settings
   LazySave save_flag;         // needs save, written back by loop()
   bool fork_managed = false;  // ForkConfig owns the save when true
+  FilterRuleSource* source = nullptr;   // extra rules from other code; not owned, never saved
 
 public:
   FilterRules();
@@ -288,6 +308,10 @@ public:
 
   bool isEnabled() const { return enabled; }
   void setEnabled(bool on);
+
+  // Install (or, with NULL, remove) the source of extra rules. A verdict
+  // stashed under the old set must not answer for the new one.
+  void setRuleSource(FilterRuleSource* s) { source = s; clearContentVerdict(); }
 
   // True when any filter subfeature can act or bill airtime: manual rules,
   // the spam scorer, dead-pair backoff or the advert limiter each count on
