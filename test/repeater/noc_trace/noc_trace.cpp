@@ -433,6 +433,8 @@ void burst(Trace& t, const char* why) {
   }
 }
 void pause(Trace& t);
+void names(Trace& t);
+void collide(Trace& t);
 void extras(Trace& t) {
   const uint8_t prefix[4] = {0xC0, 0xC1, 0xC2, 0xC3};
   const auto advert = makeAdvert(prefix, 0);
@@ -449,6 +451,7 @@ void extras(Trace& t) {
     {0xE0, "0704" + hx("#far") + "0204" + hx("^Ann") + "0C0101" "0D0110"},
     {0xE0, "010101" "160501" + hx("spam")},
     {0xE0, "010101" "170403" + hx("Bob")},
+    {0xE0, "010101" "171A" "03" + hx("Bob") + "05" + hx("Alice") + "07" + hx("Spammer") + "07" + hx("Visitor")},
     {0xE0, "010101" "1500"},
     {0xE3, "08020400" "0B0111"},
     {0xE0, "010102" "0311" + hx("a*a*a*a*a*a*a*a*c")},
@@ -458,6 +461,8 @@ void extras(Trace& t) {
     {0xE3, "08020100" "0D0120"},
     {0xE0, "010101" "04023C00" "1B03010003"},   // 1B who = 1: only names not heard before are slowed
     {0xE0, "010101" "04023C00" "1B03000103"},   // and each first repeater with an allowance of its own
+    {0xE0, "0704" + hx("#far") + "04023C00" "1B03010003"},   // the same two on a channel only the listener
+    {0xE0, "0704" + hx("#far") + "1500"},                    // holds: no name is learnt there
   };
   // Each extra rule alone, with and without stored channels, the scorer's shadow (for 15) and an
   // owner's rule, adverts verified.
@@ -543,6 +548,53 @@ void extras(Trace& t) {
     }
   }
   pause(t);
+  names(t);
+  collide(t);
+}
+
+// Names heard while no feed rule is active, and names heard only on a channel the owner hasn't
+// stored; then a 1B who = 1 rule on Public. The first are known, the second are new.
+void names(Trace& t) {
+  t.clean();
+  t.run(AddPublic); t.run("filter chan add #test");
+  traceListener.name = "#far";
+  t.retrust();
+  t.say("names untrust %s", t.run("noc untrust " + t.second.hex()).c_str());
+  t.say("names trust %s", t.run("noc trust " + t.second.hex()).c_str());
+  t.say("names held=%d", t.held());
+  for (int round = 0; round < 2; ++round) {
+    for (int i = 0; i < 4; ++i) {
+      t.packet("names quiet", Trace::text("Public", ("Quiet" + std::to_string(i)).c_str(), "hello"));
+      t.packet("names far", Trace::text("#far", ("Far" + std::to_string(i)).c_str(), "hello"));
+    }
+    t.advance(181);
+  }
+  t.say("names last=%s", t.feed(rec(0xE0, 0x31, "010101" "04023C00" "1B03010001")).c_str());
+  for (int i = 0; i < 4; ++i) {
+    t.packet("names quiet", Trace::text("Public", ("Quiet" + std::to_string(i)).c_str(), "hello again"));
+    t.packet("names far", Trace::text("Public", ("Far" + std::to_string(i)).c_str(), "hello again"));
+  }
+  t.state("names");
+  t.advance(61);
+}
+
+// Six stored channels on one tag: the mesh tries four keys, and the core reads with the rest
+// itself, for a rule on messages no stored channel can read (1A).
+void collide(Trace& t) {
+  const uint8_t tag = hashtag("#test").hash[0];
+  std::vector<std::string> names;
+  for (int i = 0; names.size() < 6; ++i) {
+    const std::string name = "#c" + std::to_string(i);
+    if (hashtag(name).hash[0] == tag) names.push_back(name);
+  }
+  t.clean();
+  for (const auto& name : names) t.say("collide %s %s", name.c_str(), t.run("filter chan add " + name).c_str());
+  t.retrust();
+  t.say("collide last=%s", t.feed(rec(0xE0, 0x31, "0601" + hex(&tag, 1) + "1A0101")).c_str());
+  for (const auto& name : names) t.packet(("collide " + name).c_str(), Trace::text(name, "Alice", "hello"));
+  t.packet("collide other", Trace::text("#test", "Alice", "hello"));
+  t.state("collide");
+  t.advance(61);
 }
 
 // The owner's forwarding pause: only a fresh part passes it. Not a repeat of the newest, not an
