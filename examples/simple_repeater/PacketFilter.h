@@ -237,34 +237,36 @@ class ForkWriter;
 
 constexpr uint8_t FILTER_FORWARDING_KEYS = 5;
 
-class FilterRuleOverlay {
+// Rules supplied by other code at run time. Held in its RAM: never saved, shown or edited by
+// `filter` commands; gated by the same root switch as manual rules; run after them, only when no
+// manual rule decided, first match wins, same matcher.
+struct FilterMessage {
+  const char* sender;                 // NULL: the message has none
+  const char* text;                   // NULL: the message has none
+  const mesh::GroupChannel* channel;  // the key that read it
+};
+
+class FilterRuleSource {
 public:
-  virtual int ruleCount(uint64_t now) = 0;
-  virtual FilterRule* ruleAt(int index) = 0;
-  virtual uint16_t publisherBit(int index) const = 0;
-  virtual bool matchesChannel(int index, const mesh::GroupChannel& channel) = 0;
-  // The key of a channel the rule names and the owner hasn't stored, if its on-air
-  // tag is `tag`. The filter reads such a message for the overlay's rules only.
-  virtual bool unstoredChannel(int, uint8_t /*tag*/, mesh::GroupChannel&) const { return false; }
-  // The rule only makes sense on a channel the owner stores: it matches nothing elsewhere.
-  virtual bool storedChannelsOnly(int) const { return false; }
-  virtual bool contentOnly(int) const { return false; }
-  virtual bool customSender(int) const { return false; }
-  virtual bool customText(int) const { return false; }
-  virtual bool matchesContent(int, const char*, const char*, uint64_t) const { return true; }
-  virtual bool shadowMatch(int) { return false; }
-  virtual void recordDrop(int, uint64_t) {}
-  // Asked last, once everything the filter knows of the rule fits the packet. True: the rule
-  // leaves this packet alone, because of a condition or an allowance only the overlay knows.
-  virtual bool skips(int, PacketHashCache&, uint64_t /*now*/) { return false; }
+  // The start of one evaluation pass. Asked at most once a pass, and only when no manual rule
+  // has decided (or there are none).
+  virtual int count(uint64_t now) = 0;
+  virtual FilterRule* at(int index) = 0;
+  // Asked last, after every condition the filter knows matched, before the prob roll and the
+  // throttle. `msg` is null in the packet pass. Pure virtual: a source must say how its own
+  // conditions decide; there is no "match by default".
+  virtual bool alsoMatches(int index, PacketHashCache& hash, const FilterMessage* msg, uint64_t now) = 0;
+  // The rule decided the packet: `action` is what it did.
+  virtual void applied(int index, const mesh::Packet* packet, uint8_t action, uint64_t now) {}
+  // The key of a channel the rule names and the owner hasn't stored, if its on-air tag is
+  // `tag`. The filter reads such a message for the source's rules only.
+  virtual bool extraKey(int, uint8_t /*tag*/, mesh::GroupChannel&) const { return false; }
   // A message with a sender name, read on a channel the owner stores, while the filter is on.
   // Told of every one, whether or not any rule is active.
   virtual void heardName(const mesh::Packet&, const char* /*sender*/, uint64_t /*now*/) {}
-  virtual bool matchesVerifiedOrigin(int index, const uint8_t* advertKey) const = 0;
-  virtual bool admitsAdvert(int index, const uint8_t* advertKey, uint64_t now) = 0;
 
 protected:
-  ~FilterRuleOverlay() = default;
+  ~FilterRuleSource() = default;
 };
 
 // The signal strength a packet was received at, in dBm. False if it isn't known.
@@ -273,7 +275,7 @@ typedef bool (*FilterRssiFn)(const mesh::Packet* packet, int16_t& dbm);
 class FilterRules {
   FilterRule rules[FILTER_MAX_RULES];
   int num_rules;
-  FilterRuleOverlay* rule_overlay = nullptr;
+  FilterRuleSource* rule_source = nullptr;
   FilterRssiFn rssi_source = nullptr;   // without one, rssi= rules are kept but match nothing
   FilterChannel channels[FILTER_MAX_CHANNELS];
   int num_channels;
@@ -307,9 +309,8 @@ class FilterRules {
   const mesh::Packet* verified_advert_packet;
   const mesh::Packet* verified_management_packet;
   bool noc_channel_hash_enabled = true;   // same default as the NOC receiver's saved setting
-  bool overlayCanMatch(int index, const mesh::Packet* packet, uint16_t exempt) const;
-  bool decideOrderedMatch(FilterRule* rule, PacketHashCache& hash, uint64_t now, uint32_t air_ms,
-                          int overlayIndex, uint16_t& exempt, uint8_t& action);
+  bool decideSourceMatch(int index, FilterRule* rule, PacketHashCache& hash, const FilterMessage* msg,
+                         uint64_t now, uint32_t air_ms, uint8_t& action);
 
 public:
   FilterRules();
@@ -354,7 +355,11 @@ public:
   void allowAuthenticatedManagementForward(const mesh::Packet* packet) { verified_management_packet = packet; }
   bool nocChannelHashEnabled() const { return noc_channel_hash_enabled; }
   void setNocChannelHashEnabled(bool on) { noc_channel_hash_enabled = on; }
-  void setRuleOverlay(FilterRuleOverlay& overlay) { rule_overlay = &overlay; }
+  void setRuleSource(FilterRuleSource* source) { rule_source = source; }
+  // The packet being received is the advert recordAuthenticatedForwardingSource() was told of,
+  // or the management packet allowAuthenticatedManagementForward() was.
+  bool isVerifiedAdvert(const mesh::Packet* packet) const { return packet && packet == verified_advert_packet; }
+  bool isVerifiedManagement(const mesh::Packet* packet) const { return packet && packet == verified_management_packet; }
 
   // For a feature that knows each packet's signal strength: rssi= rules then work.
   void setRssiSource(FilterRssiFn source) { rssi_source = source; }
@@ -439,8 +444,8 @@ public:
   int firstUntriedChannel() const { return first_untried_channel; }
   // Is this channel, by its key, one the owner has stored? The scorer learns names on those.
   bool storesChannel(const mesh::GroupChannel& channel) const;
-  // checkContent() just dropped a message on a channel the owner hasn't stored, and only an
-  // overlay rule wanted that. It isn't relayed, but the feature whose key read it still gets
+  // checkContent() just dropped a message on a channel the owner hasn't stored, and only a
+  // source rule wanted that. It isn't relayed, but the feature whose key read it still gets
   // to see it: a feed mustn't silence the owner's bot.
   bool droppedForOverlayOnly() const { return overlay_only_drop; }
 
@@ -511,9 +516,11 @@ private:
   bool channelMatchesStore(const FilterRule* r, const mesh::GroupChannel& channel) const;
   bool overlay_only_drop = false;   // see droppedForOverlayOnly()
   // The content half of a rule, on a message that has been read: channel, sender
-  // and text (NULL = the message has none). `overlay` < 0 for an owner's rule.
-  bool ruleMatchesContent(const FilterRule* r, int overlay, const mesh::GroupChannel& channel,
-                          const char* sender, const char* text, uint64_t now);
+  // and text (NULL = the message has none).
+  bool ruleMatchesContent(const FilterRule* r, const mesh::GroupChannel& channel,
+                          const char* sender, const char* text);
+  void checkSourcePacket(const mesh::Packet* pkt, PacketHashCache& pkt_hash, uint64_t now,
+                         const RegionEntry* region, uint32_t est_air_ms, uint8_t& action);
   bool decideUnstoredChannel(const mesh::Packet* pkt, PacketHashCache& pkt_hash, uint64_t now,
                              const RegionEntry* region, uint32_t est_air_ms, int count, uint8_t& action);
   // match gates + commit, shared by checkPacket()/checkContent(): run the prob

@@ -3,7 +3,7 @@
 // Code that attaches to the filter (the NOC feed) includes this and calls
 // filterRules() from its own feature's setup() or hooks, for example:
 //
-//   filterRules().setRuleOverlay(myOverlay);
+//   filterRules().setRuleSource(&mySource);
 //   filterRules().setNocChannelHashEnabled(on);
 //   filterRules().allowAuthenticatedManagementForward(packet);
 //   filterRules().setRssiSource(myFunction);
