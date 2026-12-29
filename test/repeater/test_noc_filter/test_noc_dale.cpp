@@ -464,7 +464,8 @@ TEST(NocSchema02, NameAndNodeRulesAreAppliedHere) {
 
 TEST(NocSchema02, SixteenRulesFit) {
   Busy r;
-  for (uint8_t id = 1; id <= 16; ++id) EXPECT_EQ(noc(r, {0xE0, 6, id, 6, 1, id, 5, 0}), "rejected");   // empty hops: malformed
+  for (uint8_t id = 1; id <= 16; ++id) EXPECT_EQ(noc(r, {0xE0, 6, id, 6, 1, id, 5, 0}), "applied");   // empty hops: left out
+  EXPECT_EQ(r.run("noc rules"), "NOC has no active rules");
   for (uint8_t id = 1; id <= 16; ++id) EXPECT_EQ(noc(r, {0xE0, 4, id, 6, 1, id}), "applied") << (int)id;
   EXPECT_NE(r.run("noc rules").find("1/16 "), std::string::npos) << r.run("noc rules");
   EXPECT_EQ(noc(r, {0xE0, 4, 17, 6, 1, 17}), "rejected");

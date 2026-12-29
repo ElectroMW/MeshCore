@@ -40,7 +40,7 @@ struct Boot {
     repeater.setClock(readTestClock, &clock);
     repeater.begin(&fs, LocalKey);
     EXPECT_EQ(filter.nocChannelHashEnabled(), NocRepeater().channelHashEnabled());  // before NocFeature links them
-    filter.setNocChannelHashEnabled(repeater.channelHashEnabled());
+    schema.setChannelHash(repeater.channelHashEnabled());
     filter.setEnabled(true);
   }
 };
@@ -77,7 +77,7 @@ protected:
   std::string run(const std::string& text) {
     char reply[CLI_REPLY_BUFFER_MAX] = {};
     EXPECT_TRUE(node->repeater.handleCommand(text.c_str(), reply, &admin, nullptr, false, &node->schema));
-    node->filter.setNocChannelHashEnabled(node->repeater.channelHashEnabled());  // as NocFeature does
+    node->schema.setChannelHash(node->repeater.channelHashEnabled());  // as NocFeature does
     return reply;
   }
 
@@ -595,16 +595,17 @@ TEST_F(NocChannelTag, OffRemovesAnEarlierRuleWithTheSameId) {
   EXPECT_NE(run("noc rules 1").find("id=13"), std::string::npos);
 }
 
-TEST_F(NocChannelTag, MalformedTagStillRejectsThePart) {
+TEST_F(NocChannelTag, ATagOfTheWrongLengthLeavesOutOnlyItsRule) {
   const std::vector<uint8_t> twoBytes{0, 8, 0xE0, 5, 0x31, 6, 2, 0xC3, 0xC4, 0x13};
   const std::vector<uint8_t> empty{0, 6, 0xE0, 3, 0x31, 6, 0, 0x13};
+  uint32_t revision = real;
   for (const char* setting : {"noc chanhash off", "noc chanhash on"}) {
     ASSERT_EQ(run(setting).substr(0, 2), "OK");
     for (const auto& bad : {twoBytes, empty}) {
-      hear(real, bad);
-      EXPECT_EQ(field("last"), "rejected") << setting;
-      EXPECT_EQ(field("skipped"), "(none)");
-      EXPECT_EQ(rules(), 0);
+      hear(revision++, bad);
+      EXPECT_EQ(field("last"), "applied") << setting;
+      EXPECT_EQ(field("skipped"), "1");
+      EXPECT_EQ(rules(), 1);
     }
   }
 }

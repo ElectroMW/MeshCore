@@ -219,6 +219,9 @@ Result Receiver::receive(const uint8_t* key, const uint8_t* payload, size_t size
   const bool replay = part.revision < publisher.revision ||
       (part.revision == publisher.revision &&
        (!publisher.parts || part.total != publisher.total || (publisher.parts & bit)));
+  if (part.revision >= publisher.revision && (age == Result::Applied || age == Result::ClockUnset)) {
+    for (size_t i = 0; i < _handlerCount; ++i) _handlers[i]->partIsCurrent();
+  }
   // Only a fresh part (one that passes the replay and age checks) is reported as verified.
   // The caller exempts verified parts from feed drops and the forwarding pause,
   // so an old but correctly signed part must not earn that exemption. A repeater

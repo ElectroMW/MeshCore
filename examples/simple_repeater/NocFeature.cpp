@@ -6,6 +6,7 @@
 #endif
 #include NOC_FEATURE_HOST_HEADER
 #include "NocFilterLink.h"
+#include "RepeaterFeatures.h"
 #include "NocRepeater.h"
 #include "RelayProtection.h"
 
@@ -14,17 +15,27 @@ class NocFeature : public RepeaterFeature {
   MyMesh* _mesh = nullptr;
   NocRepeater _noc;
   NocFeedRules* _rules = nullptr;
+  const RepeaterFeatures* _features = nullptr;
 
   static uint32_t readClock(void* mesh) { return static_cast<MyMesh*>(mesh)->getRTCClock()->getCurrentTime(); }
 
+  static int savedKeys(const void* features, uint8_t tag, mesh::GroupChannel channels[], int max) {
+    return static_cast<const RepeaterFeatures*>(features)->savedKeys(tag, channels, max);
+  }
+
 public:
   void setup(MyMesh& mesh, ForkConfig&) override { _mesh = &mesh; }
+  void joined(const RepeaterFeatures& features) override { _features = &features; }
 
   // The NOC keeps its settings in a file of its own, /noc_cfg. Each command writes it
   // before it replies and says if that failed, so nothing waits for beforeReboot().
   void begin(FILESYSTEM* fs) override {
     _rules = nocFilterAttach();
-    if (_rules) _noc.addHandler(*_rules);
+    if (_rules) {
+      _noc.addHandler(*_rules);
+      _rules->startNames(_mesh->getRNG());
+      if (_features) _rules->savedKeysFrom(savedKeys, _features);
+    }
     _noc.setClock(readClock, _mesh);
     _noc.begin(fs, _mesh->self_id.pub_key);
     nocFilterSetChannelHash(_noc.channelHashEnabled());
@@ -49,8 +60,11 @@ public:
       // An old recording isn't protected, or someone could use up the allowance with them.
       if (_noc.lastWasCurrent()) protectRelay(packet, RELAY_NOC, data, 3 + data[2] - mesh::noc::SignatureSize);
     }
+    if (_rules) _rules->packetRead(packet);
     return true;
   }
+  void beforeReceive(mesh::Packet*) override { if (_rules) _rules->receiving(true); }
+  void afterReceive(mesh::Packet*) override { if (_rules) _rules->receiving(false); }
 };
 #else
 class NocFeature : public RepeaterFeature {};

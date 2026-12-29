@@ -4,14 +4,24 @@
 #include "FilterFeature.h"
 #include "NocFilterSchema.h"
 
-NocFeedRules* nocFilterAttach() {
+namespace {
+NocFilterSchema& schema() {
   static NocFilterSchema schema(filterRules());
-  schema.begin();
-  return &schema;
+  return schema;
 }
-bool nocFilterSpamFeed() { return filterRules().spamFeedEnabled(); }
-void nocFilterSetChannelHash(bool on) { filterRules().setNocChannelHashEnabled(on); }
-void nocFilterAllowPart(const mesh::Packet* packet) { filterRules().allowAuthenticatedManagementForward(packet); }
+}  // namespace
+
+NocFeedRules* nocFilterAttach() {
+  schema().begin();
+  return &schema();
+}
+NocHost* nocHost() { return &schema().adapter(); }
+// Does the owner let the feed set the spam scorer (`filter spam feed on`)? Asked of the host.
+bool nocFilterSpamFeed() { return schema().adapter().spamFeedAllowed(); }
+// The core keeps the setting and passes it on to the host.
+void nocFilterSetChannelHash(bool on) { schema().setChannelHash(on); }
+// The core lets it through every feed rule, and the host's forwarding pause too.
+void nocFilterAllowPart(const mesh::Packet* packet) { schema().partVerified(packet); }
 
 #else
 

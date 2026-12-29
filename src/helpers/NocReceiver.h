@@ -64,6 +64,10 @@ public:
   virtual bool supports(uint8_t schema, uint8_t version) const = 0;
   virtual bool apply(const Part& part) = 0;
   virtual void publisherRemoved(const uint8_t* publisher) {}
+  // The packet being received is a genuine part from a trusted publisher, whoever it is for:
+  // not refused for its age, and of the revision held here or a newer one. A repeat of the
+  // held revision counts, because the NOC sends its parts more than once.
+  virtual void partIsCurrent() {}
 };
 
 enum class Result { Applied, Invalid, Untrusted, Unsupported, Replay, NoTarget, Rejected,
