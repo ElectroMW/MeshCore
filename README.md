@@ -117,27 +117,18 @@ Standard MeshCore has firmware for these boards, but this build ships no file fo
 
 These boards use the STM32WL chip, which has 256 KB of program space. The repeater firmware in this build is far bigger than that, so it can't be built for them.
 
-- **LilyGo T3-STM32** (`LilyGo_T3_STM32_repeater`): no repeater firmware (about 78 KB too big). Still in the release as companion radio firmware.
-- **LilyGo T3-STM32 with INA219 power monitor** (`LilyGo_T3_STM32_repeater_ina219`): no repeater firmware (about 82 KB too big). Still in the release as companion radio firmware.
-- **RAKwireless RAK3172 (RAK3x72)** (`RAK_3x72_repeater`): no repeater firmware (about 62 KB too big). Still in the release as companion radio firmware.
-- **Seeed Wio-E5 dev board** (`wio-e5_repeater`): no repeater firmware (about 62 KB too big). Still in the release as companion radio firmware.
-- **Seeed Wio-E5 mini** (`wio-e5-mini_repeater`): no repeater firmware (about 69 KB too big). Still in the release as companion radio firmware.
-- **ST NUCLEO-WL55JC dev board** (`nucleo_wl55jc_repeater`): no repeater firmware (about 59 KB too big). Still in the release as companion radio and room server firmware.
-- **Tiny Relay** (`Tiny_Relay_repeater`): no repeater firmware (about 62 KB too big). Still in the release as companion radio firmware.
+- **RAKwireless RAK3172 (RAK3x72)** (`RAK_3x72_repeater`): no repeater firmware (about 97 KB too big). Still in the release as companion radio firmware.
+- **Seeed Wio-E5 dev board** (`wio-e5_repeater`): no repeater firmware (about 97 KB too big). Still in the release as companion radio firmware.
+- **Seeed Wio-E5 mini** (`wio-e5-mini_repeater`): no repeater firmware (about 104 KB too big). Still in the release as companion radio firmware.
+- **ST NUCLEO-WL55JC dev board** (`nucleo_wl55jc_repeater`): no repeater firmware (about 94 KB too big). Still in the release as companion radio and room server firmware.
+- **Tiny Relay** (`Tiny_Relay_repeater`): no repeater firmware (about 97 KB too big). Still in the release as companion radio firmware.
 
-### Companions that are too big for the board
+### Boards the repeater firmware does not build for
 
-The Bluetooth companion firmware is bigger than the 1.25 MB slot these boards have for it. Standard MeshCore's own version is too big as well, and isn't in its releases either.
+These boards use the STM32WL chip, which has 256 KB of program space. This build's spam scoring code doesn't compile for the chip, and the repeater would be far too big for it anyway.
 
-- **B&Q Station G2** (`Station_G2_companion_radio_ble`): no Bluetooth companion radio firmware (about 17 KB too big). Still in the release as repeater, USB companion radio and room server firmware.
-- **B&Q Station G3** (`Station_G3_ESP32_companion_radio_ble`): no Bluetooth companion radio firmware (about 18 KB too big). Still in the release as repeater, USB companion radio and room server firmware.
-
-### Companions that don't compile
-
-The companion firmware clashes with the library that runs this board's solar charger, so it doesn't compile. Standard MeshCore has the same fault, and has no companion for this board in its releases either.
-
-- **Heltec MeshSolar** (`Heltec_mesh_solar_companion_radio_ble`): no Bluetooth companion radio firmware. Still in the release as repeater and room server firmware.
-- **Heltec MeshSolar** (`Heltec_mesh_solar_companion_radio_usb`): no USB companion radio firmware. Still in the release as repeater and room server firmware.
+- **LilyGo T3-STM32** (`LilyGo_T3_STM32_repeater`): no repeater firmware. Still in the release as companion radio firmware.
+- **LilyGo T3-STM32 with INA219 power monitor** (`LilyGo_T3_STM32_repeater_ina219`): no repeater firmware. Still in the release as companion radio firmware.
 
 This build only makes repeater, room server and companion radio (USB and Bluetooth) firmware. Other kinds of firmware that standard MeshCore offers for some boards, such as KISS modem, sensor, terminal chat and Wi-Fi, Ethernet or serial companions, aren't built here.
 

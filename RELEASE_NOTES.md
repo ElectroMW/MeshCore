@@ -137,7 +137,8 @@ This keeps your repeater's identity and settings.
 had to.** If the upload breaks off partway, most boards then turn Bluetooth off and wait for USB. The identity
 and settings are still safe. The MeshCore FAQ recommends the
 [OTAFIX bootloader](https://github.com/oltaco/Adafruit_nRF52_Bootloader_OTAFIX), which lets you try again over
-Bluetooth instead. Install it before you put a repeater somewhere hard to reach.
+Bluetooth instead. If the board then doesn't show up for the retry, press its reset button once. Install it
+before you put a repeater somewhere hard to reach.
 
 1. Download the `--nrf52.zip` file to your phone. Don't unzip it.
 2. Install Nordic's free app, **nRF Device Firmware Update**. In its settings, turn on **Packet receipt
