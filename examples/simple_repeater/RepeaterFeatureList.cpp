@@ -12,6 +12,9 @@
 //   everything below it while the battery is low, and that's when the owner
 //   most needs fleet commands to get through.
 //
+// The NOC's names feature (nocNamesFeature) is the one line outside its heading: it must be the
+// last feature above the filter, so it stands just above the filter's heading.
+//
 // Network control's channel key is offered before the filter's keys. It used
 // to come last unless forwarding was paused. That only matters when more
 // channels share one tag byte than the four the mesh code will try.
@@ -31,6 +34,7 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
   RepeaterFeature& relayProtection(); features.add(relayProtection());
 
 
+  RepeaterFeature& nocNamesFeature(); features.add(nocNamesFeature());   // the NOC's: directly above the filter
   // --- Packet filter ---
   RepeaterFeature& filterFeature(); features.add(filterFeature());
 

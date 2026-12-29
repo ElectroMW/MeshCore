@@ -472,3 +472,9 @@ TEST(NocSchema02, SixteenRulesFit) {
 }
 }  // namespace
 #endif
+
+TEST(NocSchema02, TheHostIsJh2) {
+  Busy r;
+  ASSERT_NE(nocHost(), nullptr);
+  EXPECT_STREQ(nocHost()->hostName(), "jh2");
+}
