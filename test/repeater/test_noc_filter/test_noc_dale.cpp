@@ -135,6 +135,25 @@ TEST(RelayProtection, OnlyAGenuineFreshPartGetsIt) {
   EXPECT_NE(r.run("relay protection").find("over limit 0"), std::string::npos);
 }
 
+// A part that is current but not fresh (behind the newest, within the lag) has its relay
+// protected, but it doesn't open the owner's forwarding pause: only a fresh one does.
+TEST(RelayProtection, ACurrentPartIsProtectedButOnlyAFreshOneOpensThePause) {
+  Busy r;
+  const Bytes older = r.next(), newer = r.next();
+  EXPECT_TRUE(r.isProtected(newer));
+  EXPECT_TRUE(r.isProtected(older));   // current, not fresh
+  ASSERT_EQ(r.run("filter pause on"), "OK - forwarding pause on");
+  const Bytes behind = r.next(), newest = r.next();
+  auto fresh = nocPacket();
+  memcpy(fresh.payload, newest.data(), 60);
+  EXPECT_TRUE(r.receive(fresh, newest));
+  auto current = nocPacket();
+  memcpy(current.payload, behind.data(), 60);
+  EXPECT_FALSE(r.receive(current, behind));
+  EXPECT_EQ(r.caps("last"), "replay");
+  EXPECT_EQ(r.run("filter pause off"), "OK - forwarding pause off");
+}
+
 TEST(RelayProtection, AsManyWaitTogetherAsTheAllowanceLetsIn) {
   Busy r;
   std::vector<mesh::Packet> waiting(RELAY_PROTECT_BURST);

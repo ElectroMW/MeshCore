@@ -24,6 +24,9 @@ RepeaterFeature& trafficFeature();
 #endif
 
 static bool g_x = false;
+static bool g_unverified = false;   // the next adverts' signatures don't check out
+// Public's key isn't derived from its name, so it is added with the key.
+static const char* const AddPublic = "filter chan add Public " MESHCORE_PUBLIC_PSK_HEX;
 static std::vector<std::pair<uint8_t, std::string>> g_extra;
 // Stands in for the bot: a feature after the filter that holds a key the owner's filter hasn't.
 struct TraceListener : public RepeaterFeature {
@@ -172,7 +175,7 @@ public:
   bool relays(mesh::Packet packet) {
     const uint8_t type = packet.getPayloadType();
     features.beforeReceive(&packet);
-    if (g_x && type == PAYLOAD_TYPE_ADVERT) { mesh::Identity id(packet.payload); features.onAdvert(&packet, id, 1); }
+    if (g_x && !g_unverified && type == PAYLOAD_TYPE_ADVERT) { mesh::Identity id(packet.payload); features.onAdvert(&packet, id, 1); }
     if (packet.isRouteFlood() && (type == PAYLOAD_TYPE_GRP_TXT || type == PAYLOAD_TYPE_GRP_DATA)) {
       mesh::GroupChannel found[4];
       const int n = features.addChannels(packet.payload, found, 4);
@@ -290,7 +293,7 @@ void vectors(Trace& t, int setting) {
   for (const auto& v : Vectors) {
     t.clean();
     if (setting & 1) {
-      t.run("filter chan add Public");
+      t.run(AddPublic);
       t.run("filter chan add #test");
     }
     if (setting & 2) t.run("filter spam shadow");
@@ -405,6 +408,22 @@ void burst(Trace& t, const char* why) {
     const uint8_t prefix[4] = {0xC0, 0xC1, 0xC2, last};
     for (int i = 0; i < 3; ++i) t.packet("advert", makeAdvert(prefix, 0));
   }
+  // Names never heard before, a few of them on each stored channel: for 15 and 1B's who = 1.
+  static unsigned newcomers = 0;
+  for (const char* ch : {"Public", "#test"}) {
+    for (int i = 0; i < 4; ++i) {
+      char who[16];
+      snprintf(who, sizeof(who), "New%u", newcomers++);
+      t.packet((std::string(why) + " " + ch + " new").c_str(), Trace::text(ch, who, i & 1 ? "free spam" : "hello", 2));
+    }
+  }
+  // The same adverts with a signature the mesh hasn't verified: rules on their origin can't use it.
+  g_unverified = true;
+  for (uint8_t last : {uint8_t(0xC3), uint8_t(0xC4)}) {
+    const uint8_t prefix[4] = {0xC0, 0xC1, 0xC2, last};
+    t.packet("advert unverified", makeAdvert(prefix, 0));
+  }
+  g_unverified = false;
   for (uint8_t type : {uint8_t(PAYLOAD_TYPE_REQ), uint8_t(PAYLOAD_TYPE_TXT_MSG), uint8_t(PAYLOAD_TYPE_PATH)}) {
     for (uint8_t hops : {uint8_t(0), uint8_t(1), uint8_t(4)}) {
       auto packet = makePacket(ROUTE_TYPE_FLOOD, type, 20, 1, hops);
@@ -413,6 +432,7 @@ void burst(Trace& t, const char* why) {
     }
   }
 }
+void pause(Trace& t);
 void extras(Trace& t) {
   const uint8_t prefix[4] = {0xC0, 0xC1, 0xC2, 0xC3};
   const auto advert = makeAdvert(prefix, 0);
@@ -436,12 +456,21 @@ void extras(Trace& t) {
     {0xE3, "08020100" "140101" "18020102"},
     {0xE3, "08020100" "0C0101" "05020000" "0D0110"},
     {0xE3, "08020100" "0D0120"},
+    {0xE0, "010101" "04023C00" "1B03010003"},   // 1B who = 1: only names not heard before are slowed
+    {0xE0, "010101" "04023C00" "1B03000103"},   // and each first repeater with an allowance of its own
   };
-  // Each extra rule alone, with and without stored channels and an owner's rule, adverts verified.
-  for (int setting : {0, 1, 5, 9}) {
+  // Each extra rule alone, with and without stored channels, the scorer's shadow (for 15) and an
+  // owner's rule, adverts verified.
+  for (int setting : {0, 1, 5, 9, 3}) {
     for (size_t i = 0; i < g_extra.size(); ++i) {
       t.clean();
-      if (setting & 1) { t.run("filter chan add Public"); t.run("filter chan add #test"); }
+      if (setting & 1) { t.run(AddPublic); t.run("filter chan add #test"); }
+      if (setting & 2) {   // the scorer starts afresh, and has to warm up (6 hours) before 15 acts
+        t.run("filter spam shadow");
+        t.packet("warm", Trace::text("Public", "Zed", "hello"));
+        t.advance(6 * 3600 + 1);
+        t.packet("warm", Trace::text("Public", "Zed", "hello"));
+      }
       if (setting & 4) traceListener.name = "#far";
       if (setting & 8) t.run("filter add action=forward type=txt sender=^Zed");
       t.retrust();
@@ -458,7 +487,7 @@ void extras(Trace& t) {
   // on one only the listener holds, and at packet level; then with the owner's rules in front.
   for (int owner = 0; owner < 3; ++owner) {
     t.clean();
-    t.run("filter chan add Public"); t.run("filter chan add #test");
+    t.run(AddPublic); t.run("filter chan add #test");
     traceListener.name = "#far";
     if (owner == 1) t.run("filter add action=forward type=txt sender=^Zed");
     if (owner == 2) { t.run("filter add action=forward type=txt,req,msg,path,advert"); }
@@ -513,11 +542,45 @@ void extras(Trace& t) {
       t.state("tag");
     }
   }
+  pause(t);
+}
+
+// The owner's forwarding pause: only a fresh part passes it. Not a repeat of the newest, not an
+// older part that is still current (on schema 02 its relay is protected from Dale's filtering),
+// not an old one, and nothing else. Then the same parts again with the pause off. With a feed rule
+// that stops flood requests, and one that stops group data, where only the core's exemption helps.
+void pause(Trace& t) {
+  for (const Bytes& one : {Bytes{0x12}, rec(0xE3, 1, "08024000")})
+  for (uint8_t schema : {uint8_t(1), uint8_t(2)}) {
+    t.clean();
+    t.run(AddPublic); t.run("filter chan add #test");
+    t.retrust();
+    if (t.mesh.clock.now < t.revision) t.mesh.clock.now = t.revision;
+    const uint32_t newest = t.mesh.clock.now;
+    t.say("pause rule last=%s", t.feed(one, &t.first, schema).c_str());
+    uint32_t top = newest;
+    for (const char* set : {"filter pause on", "filter pause off"}) {
+      t.say("pause %s", t.run(set).c_str());
+      ++top;   // fresh, a repeat of it (not current), current, current, not current, too old
+      for (uint32_t back : {0u, 0u, 1u, 300u, 700u, 8000u}) {
+        const Bytes data = t.part(t.first, top - back, schema, Bytes{0, uint8_t(one.size())} + one);
+        t.packet("pause part", Trace::message(t.channel, data.data(), data.size(), PAYLOAD_TYPE_GRP_DATA, 2));
+        t.say("pause back=%u last=%s", back, t.caps("last").c_str());
+      }
+      const Bytes data = t.part(t.second, top, schema, Bytes{0, uint8_t(one.size())} + one);
+      t.packet("pause other", Trace::message(t.channel, data.data(), data.size(), PAYLOAD_TYPE_GRP_DATA, 2));
+      t.packet("pause chat", Trace::text("Public", "Alice", "hello"));
+      t.say("pause state %s", t.run("filter pause").c_str());
+    }
+    t.state("pause");
+    t.revision = top + 1;
+    t.advance(61);
+  }
 }
 
 void fuzz(Trace& t, Random& r, long parts) {
   t.clean();
-  t.run("filter chan add Public");
+  t.run(AddPublic);
   t.run("filter chan add #test");
   traceListener.name = "#far";
   if (g_x) { t.say("own %s", t.run("filter add action=forward type=txt sender=^Zed").c_str()); t.say("own %s", t.run("filter add type=req hops=3-").c_str()); t.say("own %s", t.run("filter add action=forward type=path").c_str()); }
@@ -555,19 +618,22 @@ TEST(NocTrace, WritesTheTrace) {
   {
     Trace t(out);
     t.state("start");
+    // The base's vector sweep, with and without stored channels, the shadow, the listener's key
+    // and an owner's rule. Then the extras, which also see verified adverts.
+    for (int setting : path ? std::vector<int>{0, 1, 3, 5, 9, 15} : std::vector<int>{1}) vectors(t, setting);
     g_x = true;
     extras(t);
     Random r(20261229);
     t.clean();
     for (int setting = 0; setting < 2; ++setting) {
       if (setting) {
-        t.run("filter chan add Public");
+        t.run(AddPublic);
         t.run("filter spam shadow");
       }
-      for (int i = 0; i < (path ? 5000 : 200); ++i) t.packet("random", randomPacket(r));
+      for (int i = 0; i < (path ? 20000 : 200); ++i) t.packet("random", randomPacket(r));
       t.state("random");
     }
-    fuzz(t, r, path ? 40000 : 300);
+    fuzz(t, r, path ? 100000 : 300);
   }
   fclose(out);
 }
