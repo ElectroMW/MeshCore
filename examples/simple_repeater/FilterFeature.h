@@ -4,7 +4,6 @@
 // filterRules() from its own feature's setup() or hooks, for example:
 //
 //   filterRules().setRuleSource(&mySource);
-//   filterRules().setNocChannelHashEnabled(on);
 //   filterRules().allowAuthenticatedManagementForward(packet);
 //   filterRules().setRssiSource(myFunction);
 //
