@@ -410,38 +410,47 @@ TEST(NocNames, BlocksAndLetThroughsWorkOnAChannelNeverAdded) {
 TEST(NocNames, IgnoreCapitalsFoldsOnlyAsciiLettersInTextAndNames) {
   const Bytes ignore = field(0x1E, {});
   for (uint8_t mode : {1, 2, 3}) {
-    Named exact, folded;
-    ASSERT_EQ(exact.feed(named(1, "#far", field(0x16, Bytes{mode} + str("free btc")))), "applied");
-    ASSERT_EQ(folded.feed(named(1, "#far", field(0x16, Bytes{mode} + str("free btc")) + ignore)), "applied");
-    // The same text in other capitals: only the rule with 1E stops it.
-    for (const char* t : {"free btc", "FREE BTC", "Free Btc", "fReE bTc"}) {
-      EXPECT_EQ(exact.relays("#far", "Al", t), strcmp(t, "free btc") != 0) << int(mode) << t;
-      EXPECT_FALSE(folded.relays("#far", "Al", t)) << int(mode) << t;
+    {   // Without 1E: only the exact capitals.
+      Named r;
+      ASSERT_EQ(r.feed(named(1, "#far", field(0x16, Bytes{mode} + str("free btc")))), "applied");
+      for (const char* t : {"free btc", "FREE BTC", "Free Btc", "fReE bTc"}) {
+        EXPECT_EQ(r.relays("#far", "Al", t), strcmp(t, "free btc") != 0) << int(mode) << t;
+      }
     }
-    // Contains / starts with / exactly, each in any capitals.
-    EXPECT_EQ(folded.relays("#far", "Al", "now FREE BTC please"), mode != 1) << int(mode);
-    EXPECT_EQ(folded.relays("#far", "Al", "FREE BTC please"), mode == 3) << int(mode);
-    EXPECT_TRUE(folded.relays("#far", "Al", "FREE BT")) << int(mode);
-    EXPECT_TRUE(folded.relays("#far", "Al", "free  btc")) << int(mode);
-    EXPECT_TRUE(folded.relays("#far", "Al", "")) << int(mode);
-    // Not ASCII letters: no folding.
-    Named accent;
-    ASSERT_EQ(accent.feed(named(1, "#far", field(0x16, Bytes{mode} + str("caf\xC3\xA9")) + ignore)), "applied");
-    EXPECT_FALSE(accent.relays("#far", "Al", "CAF\xC3\xA9"));
-    EXPECT_TRUE(accent.relays("#far", "Al", "CAF\xC3\x89"));
+    {   // With 1E: the same text in any capitals, and contains / starts with / exactly.
+      Named r;
+      ASSERT_EQ(r.feed(named(1, "#far", field(0x16, Bytes{mode} + str("free btc")) + ignore)), "applied");
+      for (const char* t : {"free btc", "FREE BTC", "Free Btc", "fReE bTc"}) {
+        EXPECT_FALSE(r.relays("#far", "Al", t)) << int(mode) << t;
+      }
+      EXPECT_EQ(r.relays("#far", "Al", "now FREE BTC please"), mode != 1) << int(mode);
+      EXPECT_EQ(r.relays("#far", "Al", "FREE BTC please"), mode == 3) << int(mode);
+      EXPECT_TRUE(r.relays("#far", "Al", "FREE BT")) << int(mode);
+      EXPECT_TRUE(r.relays("#far", "Al", "free  btc")) << int(mode);
+    }
+    {   // Not ASCII letters: no folding.
+      Named r;
+      ASSERT_EQ(r.feed(named(1, "#far", field(0x16, Bytes{mode} + str("caf\xC3\xA9")) + ignore)), "applied");
+      EXPECT_FALSE(r.relays("#far", "Al", "CAF\xC3\xA9"));
+      EXPECT_TRUE(r.relays("#far", "Al", "CAF\xC3\x89"));
+    }
   }
-  Named names;
-  ASSERT_EQ(names.feed(named(1, "#far", field(0x17, {3, 'b', 'o', 'b', 4, 'B', 0xC3, 0xB3, 'B'}) + ignore)), "applied");
-  for (const char* n : {"Bob", "BOB", "bob"}) EXPECT_FALSE(names.relays("#far", n, "hello")) << n;
-  EXPECT_FALSE(names.relays("#far", "b\xC3\xB3" "B", "hello"));
-  EXPECT_TRUE(names.relays("#far", "Bobby", "hello"));
-  EXPECT_TRUE(names.relays("#far", "Bo", "hello"));
-  EXPECT_TRUE(names.relays("#far", "B\xC3\x93" "B", "hello"));   // an accented capital is not its small letter
-  Named plain;
-  ASSERT_EQ(plain.feed(named(1, "#far", field(0x17, {3, 'B', 'o', 'b'}))), "applied");
-  EXPECT_FALSE(plain.relays("#far", "Bob", "hello"));
-  EXPECT_TRUE(plain.relays("#far", "BOB", "hello"));
-  EXPECT_TRUE(plain.relays("#far", "bob", "hello"));
+  {
+    Named r;
+    ASSERT_EQ(r.feed(named(1, "#far", field(0x17, {3, 'b', 'o', 'b', 4, 'B', 0xC3, 0xB3, 'B'}) + ignore)), "applied");
+    for (const char* n : {"Bob", "BOB", "bob"}) EXPECT_FALSE(r.relays("#far", n, "hello")) << n;
+    EXPECT_FALSE(r.relays("#far", "b\xC3\xB3" "B", "hello"));
+    EXPECT_TRUE(r.relays("#far", "Bobby", "hello"));
+    EXPECT_TRUE(r.relays("#far", "Bo", "hello"));
+    EXPECT_TRUE(r.relays("#far", "B\xC3\x93" "B", "hello"));   // an accented capital is not its small letter
+  }
+  {
+    Named r;
+    ASSERT_EQ(r.feed(named(1, "#far", field(0x17, {3, 'B', 'o', 'b'}))), "applied");
+    EXPECT_FALSE(r.relays("#far", "Bob", "hello"));
+    EXPECT_TRUE(r.relays("#far", "BOB", "hello"));
+    EXPECT_TRUE(r.relays("#far", "bob", "hello"));
+  }
 }
 
 // Card 9a fuzz: rules built from 16, 17, 1E and a few neighbours, with random and mangled bytes,

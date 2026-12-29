@@ -631,7 +631,7 @@ TEST_F(NocFilterTest, LiteralAndNameListRequireDecryptedText) {
 
 TEST_F(NocFilterTest, InvalidAdditiveFieldsLeaveOutOnlyTheirOwnRule) {
   const std::vector<uint8_t> bad[] = {
-    all({0x13, 0xE0, 8, 0x31, 1, 1, 1, 0x16, 2, 3, 'a'}),
+    all({0x13, 0xE0, 8, 0x31, 1, 1, 1, 0x16, 2, 4, 'a'}),
     all({0x13, 0xE0, 8, 0x31, 1, 1, 1, 0x17, 2, 2, 'a'}),
     all({0x13, 0xE0, 8, 0x31, 1, 1, 1, 0x18, 2, 2, 1}),
   };
