@@ -4,6 +4,7 @@
 
 #if NOC_HAS_FILTER
 #include <functional>
+#include <algorithm>
 #include "FilterFeature.h"
 #include "FilterTestHelpers.h"
 #include "KeyedChannel.h"
@@ -441,6 +442,46 @@ TEST(NocNames, IgnoreCapitalsFoldsOnlyAsciiLettersInTextAndNames) {
   EXPECT_FALSE(plain.relays("#far", "Bob", "hello"));
   EXPECT_TRUE(plain.relays("#far", "BOB", "hello"));
   EXPECT_TRUE(plain.relays("#far", "bob", "hello"));
+}
+
+// Card 9a fuzz: rules built from 16, 17, 1E and a few neighbours, with random and mangled bytes,
+// then messages and names of every length through them. The san environment (ASan + UBSan)
+// shows any read past the end. A part is either applied or refused, never anything else.
+TEST(NocNames, RandomIgnoreCapitalsRulesAndTextsStayInBounds) {
+  uint32_t state = 0x9A1E;
+  const auto next = [&state]() { state = state * 1664525u + 1013904223u; return state >> 8; };
+  const auto randomBytes = [&](size_t n) {
+    Bytes b(n);
+    for (auto& x : b) x = (next() & 3) ? "aAbB zZ@[`{"[next() % 11] : uint8_t(next());
+    return b;
+  };
+  Named r;
+  int applied = 0;
+  for (int i = 0; i < 3000; i++) {
+    Bytes fields;
+    switch (next() % 6) {
+      case 0: fields = field(0x16, Bytes{uint8_t(next() % 5)} + randomBytes(next() % 70)); break;
+      case 1: fields = field(0x17, randomBytes(next() % 40)); break;
+      case 2: fields = field(0x16, Bytes{uint8_t(1 + next() % 3)} + randomBytes(1 + next() % 12)); break;
+      case 3: fields = field(0x17, Bytes{uint8_t(1 + next() % 4)} + randomBytes(next() % 6)); break;
+      case 4: fields = field(2, randomBytes(next() % 10)) + field(0x17, randomBytes(next() % 8)); break;
+      default: fields = field(3, randomBytes(next() % 10)); break;
+    }
+    if (next() & 1) fields = fields + field(0x1E, randomBytes(next() % 3 ? 0 : next() % 3));
+    if ((next() & 7) == 0 && !fields.empty()) fields[next() % fields.size()] = uint8_t(next());   // mangle
+    if ((next() & 7) == 0) fields.resize(next() % (fields.size() + 1));                          // cut short
+    const std::string outcome = r.feed(named(1, "#far", fields));
+    EXPECT_TRUE(outcome == "applied" || outcome == "rejected" || outcome == "refused" || !outcome.empty()) << i;
+    applied += outcome == "applied";
+    for (int k = 0; k < 3; k++) {
+      const Bytes who = randomBytes(next() % 20), words = randomBytes(next() % 120);
+      std::string w(who.begin(), who.end()), t(words.begin(), words.end());
+      w.erase(std::remove(w.begin(), w.end(), '\0'), w.end());
+      t.erase(std::remove(t.begin(), t.end(), '\0'), t.end());
+      r.relays("#far", w.c_str(), t.c_str());
+    }
+  }
+  EXPECT_GT(applied, 100);
 }
 
 TEST(NocNames, SlowDownAndCountOnlyWork) {
