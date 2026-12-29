@@ -11,6 +11,7 @@
 #include <map>
 #include <string>
 #include <vector>
+#include "KeyedChannel.h"
 #include "FilterTestHelpers.h"
 #include "ForkConfig.h"
 #include "../test_fork_config/v1_settings_file.h"
@@ -514,17 +515,26 @@ TEST(FilteringSlice, StatusCountsUnsupportedRulesOnlyWhenThereAreSome) {
 // -------------------------------------------------------- hooks for the NOC
 
 namespace {
-struct TestOverlay : FilterRuleOverlay {
+// One rule from a source. Its own conditions always fit unless a test says otherwise.
+struct TestSource : FilterRuleSource {
   FilterRule rule;
   int drops = 0;
-  TestOverlay() { memset(&rule, 0, sizeof(rule)); rule.enabled = true; rule.action = FILTER_ACT_DROP; }
-  int ruleCount(uint64_t) override { return 1; }
-  FilterRule* ruleAt(int) override { return &rule; }
-  uint16_t publisherBit(int) const override { return 1; }
-  bool matchesChannel(int, const mesh::GroupChannel&) override { return true; }
-  bool matchesVerifiedOrigin(int, const uint8_t*) const override { return true; }
-  bool admitsAdvert(int, const uint8_t*, uint64_t) override { return false; }
-  void recordDrop(int, uint64_t) override { drops++; }
+  int counted = 0;     // passes started
+  int asked = 0;       // alsoMatches() calls
+  int rules = 1;
+  const mesh::Packet* packet = nullptr;
+  const FilterMessage* message = nullptr;
+  TestSource() { memset(&rule, 0, sizeof(rule)); rule.enabled = true; rule.action = FILTER_ACT_DROP; }
+  int count(uint64_t) override { counted++; return rules; }
+  FilterRule* at(int) override { return &rule; }
+  virtual bool own(const FilterMessage*) { return true; }
+  bool alsoMatches(int, PacketHashCache& hash, const FilterMessage* msg, uint64_t) override {
+    asked++;
+    packet = &hash.packet();
+    message = msg;
+    return own(msg);
+  }
+  void applied(int, const mesh::Packet*, uint8_t action, uint64_t) override { if (action == FILTER_ACT_DROP) drops++; }
 };
 }
 
@@ -539,11 +549,317 @@ TEST(FilteringSlice, HooksTheNocAttachesToAreAvailable) {
   f.allowAuthenticatedManagementForward(&pkt);
   f.clearAuthenticatedForwardingSource();
   (void)f.isUnfamiliarName("Nobody", 0);   // callable
-  TestOverlay overlay;
-  f.setRuleOverlay(overlay);
+  TestSource source;
+  f.setRuleSource(&source);
   auto txt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG);
-  EXPECT_EQ(f.checkPacket(&txt, 1000, nullptr), FILTER_ACT_DROP);   // an overlay rule decides
-  EXPECT_EQ(overlay.drops, 1);                                      // and is told
+  EXPECT_EQ(f.checkPacket(&txt, 1000, nullptr), FILTER_ACT_DROP);   // a source rule decides
+  EXPECT_EQ(source.drops, 1);                                       // and is told
+}
+
+// ------------------------------------------------ the rule source (2.3)
+
+TEST(FilteringSlice, AManualRuleThatDecidesMeansNoSourceRuleIsAsked) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& f = n.filter;
+  while (f.getNumChannels()) f.delChannel(0);
+  ASSERT_EQ(run(f, "chan add #near").substr(0, 2), "OK");
+  mesh::GroupChannel near{};
+  deriveChannelKey("#near", near.secret, near.hash);
+  TestSource source;
+  f.setRuleSource(&source);
+  const auto body = makeGroupText("Alice", "hello");
+  for (const char* action : {"drop", "forward"}) {
+    run(f, "clear");
+    ASSERT_EQ(run(f, (std::string("add action=") + action + " type=msg,txt").c_str()).substr(0, 2), "OK");
+    const uint8_t expected = action[0] == 'd' ? FILTER_ACT_DROP : FILTER_ACT_FORWARD;
+    source.counted = source.asked = 0;
+    auto txt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG);
+    EXPECT_EQ(f.checkPacket(&txt, 1000, nullptr), expected) << action;
+    auto grp = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+    EXPECT_EQ(f.checkContent(&grp, PAYLOAD_TYPE_GRP_TXT, near, body.data, body.len, nullptr), expected) << action;
+    f.clearContentVerdict();
+    EXPECT_EQ(source.counted, 0) << action;
+    EXPECT_EQ(source.asked, 0) << action;
+  }
+  // A manual rule that doesn't fit leaves the packet to the source, which is asked once a pass.
+  run(f, "clear");
+  ASSERT_EQ(run(f, "add action=drop type=req").substr(0, 2), "OK");
+  auto txt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG);
+  EXPECT_EQ(f.checkPacket(&txt, 1000, nullptr), FILTER_ACT_DROP);
+  EXPECT_EQ(source.counted, 1);
+  EXPECT_EQ(source.asked, 1);
+  EXPECT_EQ(source.message, nullptr);   // the packet pass has no message
+  auto grp = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  source.rule.type_mask = FILTER_TYPE_GRP_TXT;
+  EXPECT_EQ(f.checkContent(&grp, PAYLOAD_TYPE_GRP_TXT, near, body.data, body.len, nullptr), FILTER_ACT_DROP);
+  EXPECT_EQ(source.counted, 2);
+  EXPECT_EQ(source.asked, 2);
+  EXPECT_NE(source.message, nullptr);
+  EXPECT_FALSE(f.droppedForOverlayOnly());   // a stored channel
+}
+
+TEST(FilteringSlice, WithTheFilterOffSourceRulesDoNotRun) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& f = n.filter;
+  TestSource source;
+  f.setRuleSource(&source);
+  run(f, "off");
+  auto txt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG);
+  EXPECT_EQ(f.checkPacket(&txt, 1000, nullptr), FILTER_ACT_ALLOW);
+  mesh::GroupChannel channel{};
+  const auto body = makeGroupText("Alice", "hello");
+  auto grp = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  EXPECT_EQ(f.checkContent(&grp, PAYLOAD_TYPE_GRP_TXT, channel, body.data, body.len, nullptr), FILTER_ACT_ALLOW);
+  EXPECT_EQ(source.counted, 0);
+  EXPECT_EQ(source.asked, 0);
+  run(f, "on");
+  EXPECT_EQ(f.checkPacket(&txt, 1000, nullptr), FILTER_ACT_DROP);
+}
+
+TEST(FilteringSlice, TheSourceIsAskedBeforeTheThrottleAndFirstMatchWins) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& f = n.filter;
+  struct Two : TestSource {
+    FilterRule second;
+    int secondAsked = 0;
+    bool firstFits = true;
+    Two() { second = rule; rules = 2; }
+    FilterRule* at(int i) override { return i ? &second : &rule; }
+    bool alsoMatches(int i, PacketHashCache& hash, const FilterMessage* msg, uint64_t now) override {
+      if (i) { secondAsked++; return true; }
+      return TestSource::alsoMatches(i, hash, msg, now) && firstFits;
+    }
+  } source;
+  source.rule.throttle = 60;   // the first match is a free pass, then one a minute
+  f.setRuleSource(&source);
+  auto txt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG);
+  EXPECT_EQ(f.checkPacket(&txt, 1000, nullptr), FILTER_ACT_DROP);   // the free pass, after the source
+  EXPECT_EQ(source.asked, 1);                                       // said yes, leaves it to the second
+  EXPECT_EQ(source.rule.throttle_pass, 1u);
+  EXPECT_EQ(source.secondAsked, 1);
+  source.firstFits = false;                                         // the source says no:
+  EXPECT_EQ(f.checkPacket(&txt, 2000, nullptr), FILTER_ACT_DROP);   // the throttle never hears of it
+  EXPECT_EQ(source.rule.throttle_pass, 1u);
+  EXPECT_EQ(source.secondAsked, 2);
+  source.firstFits = true;                                          // within its minute: it decides,
+  EXPECT_EQ(f.checkPacket(&txt, 3000, nullptr), FILTER_ACT_DROP);   // and first match wins
+  EXPECT_EQ(source.rule.hits, 1u);
+  EXPECT_EQ(source.second.hits, 2u);
+  EXPECT_EQ(source.secondAsked, 2);
+  EXPECT_EQ(source.drops, 3);
+}
+
+// ---------------------- a source rule on a channel the owner hasn't stored
+
+namespace {
+// One rule on #far, whose key only the source has. It says which channel itself.
+struct FarSource : TestSource {
+  mesh::GroupChannel far{};
+  bool offered = true;
+  bool storedOnly = false;
+  const FilterRules* filter = nullptr;
+  FarSource() {
+    deriveChannelKey("#far", far.secret, far.hash);
+    rule.type_mask = FILTER_TYPE_GRP_TXT;
+  }
+  bool own(const FilterMessage* msg) override {
+    if (!msg || memcmp(msg->channel->secret, far.secret, sizeof(far.secret)) != 0) return false;
+    return !storedOnly || filter->storesChannel(*msg->channel);
+  }
+  bool extraKey(int, uint8_t tag, mesh::GroupChannel& channel) const override {
+    if (!offered || tag != far.hash[0]) return false;
+    channel = far;
+    return true;
+  }
+};
+
+mesh::Packet onAir(const mesh::GroupChannel& channel, const char* sender, const char* text) {
+  auto packet = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, 0, 1, 2);
+  const auto body = makeGroupText(sender, text);
+  packet.payload[0] = channel.hash[0];
+  packet.payload_len = 1 + mesh::Utils::encryptThenMAC(channel.secret, &packet.payload[1], body.data, body.len);
+  return packet;
+}
+}
+
+TEST(FilteringSlice, ASourceRuleReadsAChannelTheOwnerHasNotStored) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& f = n.filter;
+  FarSource overlay;
+  overlay.filter = &f;
+  strcpy(overlay.rule.sender, "^Spam");
+  f.setRuleSource(&overlay);
+  auto spam = onAir(overlay.far, "Spammer", "hello");
+  auto other = onAir(overlay.far, "Alice", "hello");
+  EXPECT_EQ(f.checkPacket(&spam, 1000, nullptr), FILTER_ACT_DROP);
+  EXPECT_EQ(f.checkPacket(&other, 1000, nullptr), FILTER_ACT_ALLOW);
+  EXPECT_EQ(overlay.drops, 1);
+
+  // Core is never offered the key: nothing else gets to see the message.
+  mesh::GroupChannel found[4];
+  EXPECT_EQ(f.searchChannelsByHash(overlay.far.hash, found, 4), 0);
+
+  auto forged = spam;                      // the tag is right, the key isn't
+  forged.payload[1] ^= 1;
+  EXPECT_EQ(f.checkPacket(&forged, 1000, nullptr), FILTER_ACT_ALLOW);
+  auto direct = spam;                      // core reads floods only, so this does too
+  direct.header = (direct.header & ~PH_ROUTE_MASK) | ROUTE_TYPE_DIRECT;
+  EXPECT_EQ(f.checkPacket(&direct, 1000, nullptr), FILTER_ACT_ALLOW);
+  for (uint16_t len = 0; len < 20; len++) {   // cut short: nothing to read
+    auto cut = spam;
+    cut.payload_len = len;
+    EXPECT_EQ(f.checkPacket(&cut, 1000, nullptr), FILTER_ACT_ALLOW) << len;
+  }
+  overlay.offered = false;
+  EXPECT_EQ(f.checkPacket(&spam, 1000, nullptr), FILTER_ACT_ALLOW);
+  overlay.offered = true;
+  f.setEnabled(false);
+  EXPECT_EQ(f.checkPacket(&spam, 1000, nullptr), FILTER_ACT_ALLOW);
+}
+
+TEST(FilteringSlice, TheOwnersRulesAndScorerDoNotSeeAChannelReadForTheSource) {
+  // The same traffic with and without the source's key gives the owner the same results.
+  std::string stats[2], rules[2];
+  for (int with = 0; with < 2; with++) {
+    NativeFS fs;
+    Node n(fs);
+    FilterRules& f = n.filter;
+    f.setSpamMode(2);
+    ASSERT_EQ(run(f, "add action=drop text=hello").substr(0, 2), "OK");
+    ASSERT_EQ(run(f, "add action=drop sender=^Bob").substr(0, 2), "OK");
+    ASSERT_EQ(run(f, "add action=drop type=txt hops=5").substr(0, 2), "OK");
+    FarSource overlay;
+    overlay.filter = &f;
+    overlay.offered = with != 0;
+    strcpy(overlay.rule.sender, "^Nobody");
+    f.setRuleSource(&overlay);
+    for (int i = 0; i < 40; i++) {
+      g_mock_millis += 1000;
+      auto packet = onAir(overlay.far, i % 2 ? "Bob" : "Alice", "hello hello hello");
+      EXPECT_EQ(f.checkPacket(&packet, millis(), nullptr, 100), FILTER_ACT_ALLOW);
+    }
+    EXPECT_EQ(f.getSpamScored(), 0u);
+    stats[with] = run(f, "stats") + run(f, "spam") + run(f, "");
+    for (int i = 0; i < 3; i++) rules[with] += run(f, ("get " + std::to_string(i)).c_str());
+    EXPECT_EQ(f.getAirSavedMs(), 0u);
+    EXPECT_EQ(f.getAirEvaluatedMs(), 4000u);
+  }
+  EXPECT_EQ(stats[0], stats[1]);
+  EXPECT_EQ(rules[0], rules[1]);
+}
+
+TEST(FilteringSlice, AnOwnersPacketRuleComesBeforeASourceRuleOnAnUnstoredChannel) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& f = n.filter;
+  FarSource overlay;
+  overlay.filter = &f;
+  f.setRuleSource(&overlay);
+  auto packet = onAir(overlay.far, "Alice", "hello");
+  ASSERT_EQ(run(f, "add action=forward type=txt").substr(0, 2), "OK");
+  EXPECT_EQ(f.checkPacket(&packet, 1000, nullptr), FILTER_ACT_FORWARD);
+  EXPECT_EQ(overlay.drops, 0);
+  run(f, "clear");
+  EXPECT_EQ(f.checkPacket(&packet, 1000, nullptr), FILTER_ACT_DROP);
+}
+
+// -------------------------------------------- conditions only a source knows
+
+TEST(FilteringSlice, ASourceCanLeaveAPacketAloneAfterEverythingElseFits) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& f = n.filter;
+  struct Picky : TestSource {
+    bool leave = true;
+    bool own(const FilterMessage*) override { return !leave; }
+  } overlay;
+  overlay.rule.type_mask = FILTER_TYPE_REQ;
+  f.setRuleSource(&overlay);
+  auto request = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ), text = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG);
+  EXPECT_EQ(f.checkPacket(&text, 1000, nullptr, 50), FILTER_ACT_ALLOW);
+  EXPECT_EQ(overlay.asked, 0);                      // another condition had already failed
+  EXPECT_EQ(f.checkPacket(&request, 1000, nullptr, 50), FILTER_ACT_ALLOW);
+  EXPECT_EQ(overlay.asked, 1);
+  EXPECT_EQ(overlay.packet, &request);
+  EXPECT_EQ(overlay.rule.hits, 0u);                 // nothing counted or billed
+  EXPECT_EQ(overlay.drops, 0);
+  EXPECT_EQ(f.getAirSavedMs(), 0u);
+  overlay.leave = false;
+  EXPECT_EQ(f.checkPacket(&request, 1000, nullptr, 50), FILTER_ACT_DROP);
+  EXPECT_EQ(overlay.rule.hits, 1u);
+  // The owner's own rules are never put to the source.
+  ASSERT_EQ(run(f, "add action=drop type=req").substr(0, 2), "OK");
+  overlay.leave = true;
+  overlay.asked = 0;
+  EXPECT_EQ(f.checkPacket(&request, 1000, nullptr), FILTER_ACT_DROP);
+  EXPECT_EQ(overlay.asked, 0);
+}
+
+TEST(FilteringSlice, SaysWhichStoredChannelsCoreWasNotOffered) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& f = n.filter;
+  while (f.getNumChannels()) f.delChannel(0);
+  mesh::GroupChannel first{}, found[4];
+  deriveChannelKey("#y", first.secret, first.hash);
+  f.addChannel("#y", nullptr);
+  for (int i = 0; f.getNumChannels() < 6; i++) {      // six channels with one tag
+    mesh::GroupChannel other{};
+    const std::string name = "#y" + std::to_string(i);
+    deriveChannelKey(name.c_str(), other.secret, other.hash);
+    if (other.hash[0] == first.hash[0]) ASSERT_NE(f.addChannel(name.c_str(), nullptr), nullptr);
+  }
+  EXPECT_EQ(f.firstUntriedChannel(), 0);
+  EXPECT_EQ(f.searchChannelsByHash(first.hash, found, 4), 4);
+  EXPECT_EQ(f.firstUntriedChannel(), 4);
+  EXPECT_EQ(f.searchChannelsByHash(first.hash, found, 3), 3);   // another feature took a place
+  EXPECT_EQ(f.firstUntriedChannel(), 3);
+  EXPECT_EQ(f.searchChannelsByHash(first.hash, found, 0), 0);
+  EXPECT_EQ(f.firstUntriedChannel(), 0);
+  const uint8_t other = first.hash[0] + 1;
+  EXPECT_EQ(f.searchChannelsByHash(&other, found, 4), 0);
+  EXPECT_EQ(f.firstUntriedChannel(), 6);                         // all of them were looked at
+  f.clearAuthenticatedForwardingSource();                        // the next packet
+  EXPECT_EQ(f.firstUntriedChannel(), 0);
+}
+
+// Another feature, such as the bot, can have core read a channel the owner hasn't stored.
+TEST(FilteringSlice, OnlyASourceDropOnAnUnstoredChannelIsLeftForOtherFeatures) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& f = n.filter;
+  FarSource overlay;
+  overlay.filter = &f;
+  f.setRuleSource(&overlay);
+  auto packet = onAir(overlay.far, "Alice", "hello");
+  const auto body = makeGroupText("Alice", "hello");
+  const auto check = [&] { return f.checkContent(&packet, PAYLOAD_TYPE_GRP_TXT, overlay.far, body.data, body.len, nullptr); };
+
+  EXPECT_FALSE(f.storesChannel(overlay.far));
+  EXPECT_EQ(check(), FILTER_ACT_DROP);
+  EXPECT_TRUE(f.droppedForOverlayOnly());
+
+  overlay.storedOnly = true;   // a rule that only makes sense where the owner stores the channel
+  EXPECT_EQ(check(), FILTER_ACT_ALLOW);
+  EXPECT_FALSE(f.droppedForOverlayOnly());
+  EXPECT_EQ(f.checkPacket(&packet, 1000, nullptr), FILTER_ACT_ALLOW);
+  f.clearContentVerdict();
+  EXPECT_EQ(f.checkPacket(&packet, 1000, nullptr), FILTER_ACT_ALLOW);   // nor when read for the source
+
+  ASSERT_EQ(run(f, "chan add #far").substr(0, 2), "OK");
+  EXPECT_TRUE(f.storesChannel(overlay.far));
+  EXPECT_EQ(check(), FILTER_ACT_DROP);
+  EXPECT_FALSE(f.droppedForOverlayOnly());
+
+  ASSERT_EQ(run(f, "chan del #far").substr(0, 2), "OK");
+  overlay.storedOnly = false;
+  ASSERT_EQ(run(f, "add action=drop text=hello").substr(0, 2), "OK");
+  EXPECT_EQ(check(), FILTER_ACT_DROP);   // the owner's rule
+  EXPECT_FALSE(f.droppedForOverlayOnly());
 }
 
 // ------------------------------- what dead-pair backoff and rssi= attach to
@@ -590,4 +906,39 @@ TEST(FilteringSlice, DeadPairSwitchCanBeSetAndIsSaved) {
   EXPECT_FALSE(m.filter.forkDirty());
   m.filter.setDeadPairEnabled(true);   // no change, no save
   EXPECT_FALSE(m.filter.forkDirty());
+}
+
+// The NOC keeps its own memory of names heard. It hears every sender on a stored channel while
+// the filter is on, whether or not a rule is active and whatever the spam scorer is doing.
+TEST(FilteringSlice, ASourceHearsEverySenderOnAStoredChannel) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& f = n.filter;
+  struct Listening : FarSource {
+    std::vector<std::string> names;
+    void heardName(const mesh::Packet&, const char* sender, uint64_t) override { names.push_back(sender); }
+  } overlay;
+  overlay.filter = &f;
+  f.setRuleSource(&overlay);
+  auto packet = onAir(overlay.far, "Alice", "hello");
+  const auto body = makeGroupText("Alice", "hello");
+  const auto check = [&] { f.checkContent(&packet, PAYLOAD_TYPE_GRP_TXT, overlay.far, body.data, body.len, nullptr); };
+  check();
+  EXPECT_TRUE(overlay.names.empty());   // a channel the owner doesn't store
+  ASSERT_EQ(run(f, "chan add #far").substr(0, 2), "OK");
+  for (int mode = 0; mode < 3; mode++) {   // scorer off, shadow, drop
+    f.setSpamMode(mode);
+    for (int rules : {0, 1}) {
+      overlay.rules = rules;
+      overlay.names.clear();
+      check();
+      ASSERT_EQ(overlay.names.size(), 1u) << mode << " rules " << rules;
+      EXPECT_EQ(overlay.names[0], "Alice");
+    }
+  }
+  overlay.names.clear();
+  f.checkContent(&packet, PAYLOAD_TYPE_GRP_DATA, overlay.far, body.data, body.len, nullptr);
+  run(f, "off");
+  check();
+  EXPECT_TRUE(overlay.names.empty());   // data, or the filter off
 }

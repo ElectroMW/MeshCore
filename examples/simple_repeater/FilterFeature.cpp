@@ -42,7 +42,7 @@ public:
     _filter.setAdminPacket(_mesh->relayProtected(p));
     if (_filter.checkContent(p, type, ch, data, len, _mesh->getRecvRegion(), airtime(p)) != FILTER_ACT_DROP) return true;
     p->markDoNotRetransmit();
-    return false;
+    return _filter.droppedForOverlayOnly();   // true: the features after this one still see it
   }
   void onAdvert(mesh::Packet* p, const mesh::Identity& id, uint32_t) override { _filter.recordAuthenticatedForwardingSource(p, id.pub_key); }
   void beforeReceive(mesh::Packet*) override { _filter.endReceive(); }
