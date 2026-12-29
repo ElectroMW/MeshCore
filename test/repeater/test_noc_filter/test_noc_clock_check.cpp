@@ -40,7 +40,7 @@ struct Boot {
     repeater.setClock(readTestClock, &clock);
     repeater.begin(&fs, LocalKey);
     EXPECT_EQ(filter.nocChannelHashEnabled(), NocRepeater().channelHashEnabled());  // before NocFeature links them
-    filter.setNocChannelHashEnabled(repeater.channelHashEnabled());
+    schema.setChannelHash(repeater.channelHashEnabled());
     filter.setEnabled(true);
   }
 };
@@ -77,7 +77,7 @@ protected:
   std::string run(const std::string& text) {
     char reply[CLI_REPLY_BUFFER_MAX] = {};
     EXPECT_TRUE(node->repeater.handleCommand(text.c_str(), reply, &admin, nullptr, false, &node->schema));
-    node->filter.setNocChannelHashEnabled(node->repeater.channelHashEnabled());  // as NocFeature does
+    node->schema.setChannelHash(node->repeater.channelHashEnabled());  // as NocFeature does
     return reply;
   }
 

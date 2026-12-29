@@ -266,7 +266,7 @@ TEST_F(NocFilterTest, NamedChannelAndHashRulesUseSeparateMatchingPaths) {
   EXPECT_EQ(filter.checkPacket(&group, millis(), nullptr), FILTER_ACT_DROP);
   group.payload[0] = 0x55;
   EXPECT_EQ(filter.checkPacket(&group, millis(), nullptr), FILTER_ACT_ALLOW);
-  filter.setNocChannelHashEnabled(false);
+  handler.setChannelHash(false);   // as `noc chanhash off` does
   group.payload[0] = 0xC3;
   EXPECT_EQ(filter.checkPacket(&group, millis(), nullptr), FILTER_ACT_ALLOW);
 }

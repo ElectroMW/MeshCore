@@ -263,7 +263,7 @@ TEST(NocSkip, ALetThroughThatIsNotAcceptedRefusesTheWholePart) {
   }
   // With channel-tag rules turned off, a let-through by tag can't be left out either.
   Rules r;
-  r.filter.setNocChannelHashEnabled(false);
+  r.schema.setChannelHash(false);   // as `noc chanhash off` does
   const Bytes tag = field(6, {0xC3});
   EXPECT_EQ(r.send(Bytes{0x13} + record(0xE0, 1, tag + field(0x0C, {1}))), mesh::noc::Result::Rejected);
   EXPECT_EQ(r.count(), 0);
