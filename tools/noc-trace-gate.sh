@@ -106,12 +106,27 @@ pair() {   # pair <s01|s02|bbn>: old against new
 # on the clean one.
 unit() {   # unit <fault> <tree> <suite> <gtest filter>
   local n=$1 t=$2 s=$3 filter=$4
-  if [ ! -e $B/o/$t-new-u-$s/run ]; then CHANGED=; build $B/w-$t-new $s $B/o/$t-new-u-$s || return 1; fi
-  UBSAN_OPTIONS=halt_on_error=1 $B/o/$t-new-u-$s/run --gtest_filter="$filter" > $B/traces/u-$t-$s.log 2>&1 ||
+  if [ ! -e $B/o/$t-new-u-$s/run ]; then local was=$CHANGED; CHANGED=; build $B/w-$t-new $s $B/o/$t-new-u-$s; local ok=$?; CHANGED=$was; [ $ok = 0 ] || return 1; fi
+  (cd $B/w-$t-new && UBSAN_OPTIONS=halt_on_error=1 $B/o/$t-new-u-$s/run --gtest_filter="$filter") > $B/traces/u-$t-$s.log 2>&1 ||
     { echo "  $s $filter FAILS ON THE CLEAN TREE"; return 1; }
   build $B/w-$n $s $B/o/$n-u $B/o/$t-new-u-$s || return 1
-  UBSAN_OPTIONS=halt_on_error=1 $B/o/$n-u/run --gtest_filter="$filter" > $B/traces/u-$n.log 2>&1 && return 1
+  (cd $B/w-$n && UBSAN_OPTIONS=halt_on_error=1 $B/o/$n-u/run --gtest_filter="$filter") > $B/traces/u-$n.log 2>&1 && return 1
   echo "  failed: $(grep -E '^\[  FAILED  \] [A-Za-z]' $B/traces/u-$n.log | head -3 | cut -c14- | tr '\n' ' ')"
+}
+
+# SCAN=1: for a fault the trace misses and no test is named for, run these suites whole and say
+# which tests fail (to find the one to name).
+SUITES="test_noc test_noc_filter test_noc_targeting test_packet_filter"
+scan() {   # scan <fault> <tree>
+  local n=$1 t=$2 s
+  for s in $SUITES; do
+    [ -d $B/w-$n/test/repeater/$s ] || continue
+    if [ ! -e $B/o/$t-new-u-$s/run ]; then local was=$CHANGED; CHANGED=; build $B/w-$t-new $s $B/o/$t-new-u-$s; local ok=$?; CHANGED=$was; [ $ok = 0 ] || continue; fi
+    build $B/w-$n $s $B/o/$n-u-$s $B/o/$t-new-u-$s || continue
+    (cd $B/w-$n && UBSAN_OPTIONS=halt_on_error=1 $B/o/$n-u-$s/run) > $B/traces/u-$n-$s.log 2>&1
+    echo "  scan $s: $(grep -E '^\[  (PASSED|FAILED)  \]' $B/traces/u-$n-$s.log | tr '\n' ' ' | cut -c1-400)"
+    rm -rf $B/o/$n-u-$s
+  done
 }
 
 declare -A RESULT
@@ -136,7 +151,8 @@ fault() {
   fi
   if [ -z "${RESULT[$n]:-}" ]; then
     case "$u" in
-      -) RESULT[$n]="NOT CAUGHT"; FAILED=1; echo "$n ($t, $f) NOT CAUGHT by the trace, and no unit test is named";;
+      -) RESULT[$n]="NOT CAUGHT"; FAILED=1; echo "$n ($t, $f) NOT CAUGHT by the trace, and no unit test is named"
+         [ -n "${SCAN:-}" ] && scan $n $t;;
       harmless:*) RESULT[$n]="allowed (${u#harmless: })"; echo "$n ($t, $f) not seen, as expected: ${u#harmless: }";;
       *) set -- $u
          if unit $n $t $1 "$2"; then RESULT[$n]="unit $1 $2"; echo "$n ($t, $f) CAUGHT by unit test $1 $2"
@@ -159,7 +175,8 @@ faults_s01() {
   fault m5  s01 $PF 's/if (!rule_decided \&\& rule_source) {/if (rule_source) {/' -
   fault m6  s01 $NR 's/if (named || contentOnly) return NocVerdict::Pass;/if (contentOnly) return NocVerdict::Pass;/' -
   fault m7a s01 $NR 's/if (_partIsCurrent || (_verified/if ((_verified/' -
-  fault m7b s01 $NR 's/if (_partIsCurrent || (_verified \&\& memcmp(_verifiedHash, hash.hash(), MAX_HASH_SIZE) == 0)) return/if (_partIsCurrent) return/' "test_noc NocCore.*"
+  fault m7b s01 $NR 's/if (_partIsCurrent || (_verified \&\& memcmp(_verifiedHash, hash.hash(), MAX_HASH_SIZE) == 0)) return/if (_partIsCurrent) return/' \
+    "test_noc NocCore.AVerifiedPartPassesAndTheNextPacketInTheSameBufferDoesNot"
   # The 10a-1b re-review's.
   fault n1  s01 $NR 's/return !((slot.match.shadowFresh || slot.match.onlyNewNames) \&\& !_host->storesChannel(\*channel));/return true;/' -
   fault n2  s01 $NR 's/if ((slot.match.hasName || slot.content.aliases) \&\& !matchesChannel(slot, \*channel)) return false;/if (slot.match.hasName \&\& !matchesChannel(slot, *channel)) return false;/' -
@@ -171,16 +188,19 @@ faults_s01() {
   fault n8  s01 $NR 's/length > NocRuleMatch::MaxNameBytes/length > 16/' -
   fault n9  s01 $NR 's/for (int from = 0; _host->storedKeys(tag, \&key, 1, from) == 1; ++from) {/for (int from = 0; from < 1 \&\& _host->storedKeys(tag, \&key, 1, from) == 1; ++from) {/' -
   fault n15 s01 $NR 's/memcpy(match.data + NocRuleMatch::NamesAt, fields, length);/memcpy(match.data + NocRuleMatch::NamesAt - 8, fields, length);/' -
-  fault n16 s01 $PF 's/if (!r || !r->enabled || ruleIsDeferred(r) || !rule_source->mayMatch(i, nullptr)) continue;/if (!r || !r->enabled || ruleIsDeferred(r)) continue;/' -
+  fault n16 s01 $PF 's/if (!r || !r->enabled || ruleIsDeferred(r) || !rule_source->mayMatch(i, nullptr)) continue;/if (!r || !r->enabled || ruleIsDeferred(r)) continue;/' \
+    "test_packet_filter FilteringSlice.ASourceCanRuleOutARuleBeforeAnyPatternRuns"
 }
 faults_s02() {
   fault n10 s02 $SL 's/memcmp(lease.publisher, publisher, sizeof(lease.publisher)) == 0) memset(\&lease, 0, sizeof(lease));/memcmp(lease.publisher, publisher, sizeof(lease.publisher)) == 0) (void)0;/' -
   fault n11 s02 $SL '/^  if (!lease.active(now)) memset(&lease, 0, sizeof(lease));$/d' \
     "harmless: a lease that isn't active has both halves zero or out of date, so a half the record keeps still counts for nothing"
   fault n17 s02 $SL 's/lease.thresholdExpires = value\[1\] ? expires : 0;/lease.thresholdExpires = value[1] ? lease.modeExpires : 0;/' -
-  fault n12 s02 $S2 's/if (part.current) protectRelay/if (part.fresh) protectRelay/' -
+  fault n12 s02 $S2 's/if (part.current) protectRelay/if (part.fresh) protectRelay/' \
+    "test_noc_filter RelayProtection.ACurrentPartIsProtectedButOnlyAFreshOneOpensThePause"
   fault n13 s02 $S1 's/if (part.fresh) _filter.allowAuthenticatedManagementForward(packet);/_filter.allowAuthenticatedManagementForward(packet);/' -
-  fault n14 s02 $NF 's/if ((fresh || current) \&\& _rules) {/if (fresh \&\& _rules) {/' -
+  fault n14 s02 $NF 's/if ((fresh || current) \&\& _rules) {/if (fresh \&\& _rules) {/' \
+    "test_noc_filter RelayProtection.ACurrentPartIsProtectedButOnlyAFreshOneOpensThePause"
   fault n3b s02 $NH '/^    _exempt = 0;$/d' -
 }
 
