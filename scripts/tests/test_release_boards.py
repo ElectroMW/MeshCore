@@ -1,4 +1,6 @@
+import contextlib
 import copy
+import io
 import importlib.util
 import json
 from pathlib import Path
@@ -10,6 +12,17 @@ ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location('release_boards', ROOT / 'scripts' / 'release_boards.py')
 rb = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(rb)
+
+
+def run_main(args):
+    """rb.main with its printed lines kept here (in run_main.output), not on stdout. GitHub turns any
+    '::error' or '::notice' line a workflow step prints into an annotation on the run, and these tests
+    make broken releases on purpose, so their lines would show as errors on every real release run."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = rb.main(args)
+    run_main.output = out.getvalue()
+    return code
 
 NAMES = [
     'Good_repeater', 'Good_room_server', 'Good_companion_radio_usb', 'Good_companion_radio_ble',
@@ -117,9 +130,11 @@ class StopOnFailureTests(unittest.TestCase):
             data = write(tmp, sample_data())
             args = ['verify', '--data', str(data), '--tag', 'bbn-brew-v1.0.0',
                     '--plan-file', str(tmp / 'plan.txt'), '--images', str(tmp / 'images')]
-            self.assertEqual(rb.main(args), 1)
+            self.assertEqual(run_main(args), 1)
+            self.assertIn('::error title=Release is not complete::', run_main.output)
+            self.assertIn('Surprise_repeater', run_main.output)
             (tmp / 'images' / 'Surprise_repeater--esp32.bin').write_bytes(b'x')
-            self.assertEqual(rb.main(args), 0)
+            self.assertEqual(run_main(args), 0)
 
     def test_command_line_plan_writes_shards_without_listed_boards(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -127,7 +142,7 @@ class StopOnFailureTests(unittest.TestCase):
             (tmp / 'names.txt').write_text('\n'.join(NAMES))
             data = write(tmp, sample_data())
             out = tmp / 'out.txt'
-            code = rb.main(['plan', '--data', str(data), '--tag', 'bbn-brew-v1.0.0',
+            code = run_main(['plan', '--data', str(data), '--tag', 'bbn-brew-v1.0.0',
                             '--names-file', str(tmp / 'names.txt'), '--github-output', str(out),
                             '--plan-file', str(tmp / 'plan.txt')])
             self.assertEqual(code, 0)

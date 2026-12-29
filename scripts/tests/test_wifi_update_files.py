@@ -1,5 +1,7 @@
 """The app-only Wi-Fi update file that rides with each ESP32 repeater and room server image."""
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -20,6 +22,17 @@ def load(name, filename):
 rb = load('release_boards', 'release_boards.py')
 validator = load('validate_release_images', 'validate-release-images.py')
 packager = load('package_release_images', 'package_release_images.py')
+
+
+def run_main(args):
+    """rb.main with its printed lines kept here (in run_main.output), not on stdout. GitHub turns any
+    '::error' or '::notice' line a workflow step prints into an annotation on the run, and these tests
+    make broken releases on purpose, so their lines would show as errors on every real release run."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = rb.main(args)
+    run_main.output = out.getvalue()
+    return code
 
 APP = b'\xe9\x03app' + bytes(100)
 MERGED = b'\xe9' + b'\xff' * 4095 + b'\xaa\x50' + b'\xff' * 4094 + APP
@@ -160,7 +173,7 @@ class Completeness(unittest.TestCase):
             (tmp / 'pio.json').write_text(json.dumps(CONFIG))
             (tmp / 'data.json').write_text(json.dumps({**data, 'release_types': {k: [] for k in data['release_types']}}))
             common = ['--data', str(tmp / 'data.json'), '--tag', 'bbn-brew-v1.0.0']
-            self.assertEqual(rb.main(['plan', *common, '--names-file', str(tmp / 'names.txt'),
+            self.assertEqual(run_main(['plan', *common, '--names-file', str(tmp / 'names.txt'),
                                       '--plan-file', str(tmp / 'plan.txt'), '--pio-config', str(tmp / 'pio.json'),
                                       '--wifi-plan-file', str(tmp / 'wifi.txt')]), 0)
             self.assertEqual((tmp / 'wifi.txt').read_text().split(), ['A_repeater', 'A_room_server'])
@@ -171,10 +184,11 @@ class Completeness(unittest.TestCase):
                 (images / name).write_bytes(b'x')
             verify = ['verify', *common, '--plan-file', str(tmp / 'plan.txt'), '--images', str(images),
                       '--wifi-plan-file', str(tmp / 'wifi.txt')]
-            self.assertEqual(rb.main(verify), 1)   # the room server has no Wi-Fi file
+            self.assertEqual(run_main(verify), 1)   # the room server has no Wi-Fi file
+            self.assertIn('No Wi-Fi update file for: A_room_server', run_main.output)
             (images / 'A_room_server--esp32-wifi-update.bin').write_bytes(b'x')
-            self.assertEqual(rb.main(verify), 0)
-            self.assertEqual(rb.main(['target-info', '--target', 'C6_repeater', '--pio-config', str(tmp / 'pio.json')]), 0)
+            self.assertEqual(run_main(verify), 0)
+            self.assertEqual(run_main(['target-info', '--target', 'C6_repeater', '--pio-config', str(tmp / 'pio.json')]), 0)
 
 
 @unittest.skipUnless(os.environ.get('RELEASE_REAL_BUILDS'), 'set RELEASE_REAL_BUILDS to a folder of bench build downloads')
