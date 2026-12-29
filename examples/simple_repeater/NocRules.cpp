@@ -22,7 +22,7 @@ constexpr uint32_t these(uint8_t field, Rest... rest) { return uint32_t(1) << fi
 constexpr uint8_t FloodRequests = 0x12;
 constexpr uint8_t FloodAdverts = 0x13;
 constexpr uint8_t ExtendedDrop = 0xE0;
-constexpr uint8_t SpamControl = 0xE1;   // schema 02 only, with a host that runs NK_SPAM_POLICY
+constexpr uint8_t SpamControl = 0xE1;   // schema 02 only, kept by the build's record module
 constexpr uint8_t ClearRule = 0xE2;
 constexpr uint8_t PacketDrop = 0xE3;
 constexpr uint8_t EntryRelay = 0x0B;
@@ -509,7 +509,6 @@ bool NocRules::supports(uint8_t schema, uint8_t version) const {
 bool NocRules::apply(const mesh::noc::Part& part) {
   if (!_host) return false;
   const uint64_t now = _host->uptimeMillis();
-  const bool spamPolicy = _host->kinds() >> NK_SPAM_POLICY & 1;
   Update updates[MaxUpdates];
   size_t count = 0, offset = 0;
   unsigned skipped = 0;
@@ -530,7 +529,7 @@ bool NocRules::apply(const mesh::noc::Part& part) {
         bytes += length;
         continue;
       }
-      if (spamPolicy && encoding == SpamControl) {
+      if (_module && encoding == SpamControl) {
         if (part.schema != 2 || spam || end - bytes < 3 || bytes[0] != 2) return false;
         spam = bytes + 1;
         bytes += 3;
@@ -566,10 +565,8 @@ bool NocRules::apply(const mesh::noc::Part& part) {
   }
 
   // E1 is judged before anything is applied. Skip leaves out only it.
-  int spamSlot = -1;
-  uint64_t spamNow = 0;
   if (spam) {
-    const NocHost::Field check = spamCheck(part.publisher, spam, spamSlot, spamNow);
+    const NocHost::Field check = _module->checkRecord(part.publisher, spam);
     if (check == NocHost::Field::Skip) {
       spam = nullptr;
       ++skipped;
@@ -640,7 +637,7 @@ bool NocRules::apply(const mesh::noc::Part& part) {
     slot.renewalDeadline = match.renewUnits ? now + uint64_t(match.maxUnits) * LeaseUnitMillis : 0;
     if (keptExpiry > slot.expires) slot.expires = keptExpiry < slot.renewalDeadline ? keptExpiry : slot.renewalDeadline;
   }
-  if (spam) spamCommit(part.publisher, spam, spamSlot, spamNow);
+  if (spam) _module->commitRecord(part.publisher, spam);
   updateExpiry(now);
   return true;
 }
@@ -696,10 +693,7 @@ int NocRules::ruleCount(uint64_t now) {
 }
 
 void NocRules::publisherRemoved(const uint8_t* publisher) {
-  for (SpamLease& lease : _spam) {
-    if ((lease.modeExpires || lease.thresholdExpires) &&
-        memcmp(lease.publisher, publisher, sizeof(lease.publisher)) == 0) memset(&lease, 0, sizeof(lease));
-  }
+  if (_module) _module->publisherRemoved(publisher);
   if (!memcmp(_skipPublisher, publisher, sizeof(_skipPublisher))) _skipped = 0;
   for (size_t i = 0; i < MaxRules; ++i) {
     Slot& slot = _slots[i];
@@ -734,65 +728,6 @@ void NocRules::groupText(const mesh::Packet& packet, const mesh::GroupChannel& c
   bool hasText = false, hasSender = false;
   parseGroupText(data, len, sender, sizeof(sender), text, sizeof(text), &hasText, &hasSender);
   if (hasSender) heardName(packet, sender, _host->uptimeMillis());
-}
-
-// ---------------------------------------------------------------- E1, the spam setting
-
-namespace {
-constexpr uint8_t Keep = 0xFF;   // in a spam setting: leave this half as it is
-}
-
-// Accept, Invalid (the part is refused) or Skip (only this record is left out). `slot` is where it
-// goes and `now` the time it was checked at.
-NocHost::Field NocRules::spamCheck(const uint8_t* publisher, const uint8_t* value, int& slot, uint64_t& now) {
-  slot = -1;
-  if ((value[0] > 2 && value[0] != Keep) || (value[1] > 100 && value[1] != Keep)) return NocHost::Field::Invalid;
-  // With the spam feed off, only this record is left out, not the rest of the part.
-  if (!_host->spamFeedAllowed()) return NocHost::Field::Skip;
-  now = _host->uptimeMillis();
-  for (size_t i = 0; i < sizeof(_spam) / sizeof(_spam[0]); ++i) {
-    const SpamLease& lease = _spam[i];
-    if (!lease.active(now)) {
-      if (slot < 0) slot = i;
-    } else if (memcmp(lease.publisher, publisher, sizeof(lease.publisher)) == 0) {
-      slot = i;
-      break;
-    }
-  }
-  return slot >= 0 ? NocHost::Field::Accept : NocHost::Field::Invalid;
-}
-
-void NocRules::spamCommit(const uint8_t* publisher, const uint8_t* value, int slot, uint64_t now) {
-  if (slot < 0) return;
-  const uint64_t expires = now + mesh::noc::LeaseMillis;
-  SpamLease& lease = _spam[slot];
-  if (!lease.active(now)) memset(&lease, 0, sizeof(lease));
-  memcpy(lease.publisher, publisher, sizeof(lease.publisher));
-  if (value[0] != Keep) {
-    lease.mode = value[0];
-    lease.modeExpires = value[0] ? expires : 0;
-  }
-  if (value[1] != Keep) {
-    lease.threshold = value[1];
-    lease.thresholdExpires = value[1] ? expires : 0;
-  }
-}
-
-void NocRules::applySpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const {
-  const uint8_t localMode = mode, localThreshold = threshold;
-  for (const SpamLease& lease : _spam) {
-    const uint8_t requestedMode = lease.modeAt(now);
-    const uint8_t requestedThreshold = lease.thresholdAt(now);
-    if (!requestedMode && !requestedThreshold) continue;
-    const uint8_t candidateMode = requestedMode ? requestedMode : localMode;
-    const uint8_t candidateThreshold = requestedThreshold ? requestedThreshold : localThreshold;
-    if (candidateMode > mode) {
-      mode = candidateMode;
-      threshold = candidateThreshold;
-    } else if (candidateMode == mode && candidateThreshold < threshold) {
-      threshold = candidateThreshold;
-    }
-  }
 }
 
 // ---------------------------------------------------------------- matching
