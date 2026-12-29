@@ -488,9 +488,9 @@ TEST_F(NocFilterTest, LeaseEndpointsAndOrderOnlyRenewalKeepCountersAndThrottle) 
   ASSERT_EQ(send(throttle(0x80, 4), Epoch + 2), Result::Applied);
   EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_ALLOW);
   EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);
-  const auto hits = handler.ruleAt(0)->hits;
+  const auto hits = handler.hitsAt(0);
   ASSERT_EQ(send(throttle(0x20, 8), Epoch + 3), Result::Applied);
-  EXPECT_EQ(handler.ruleAt(0)->hits, hits);
+  EXPECT_EQ(handler.hitsAt(0), hits);
   EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);
 }
 
@@ -675,17 +675,17 @@ TEST_F(NocFilterTest, ShadowFreshCountsOnlyAfterWarmupAndNeverDrops) {
     return filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, channel, text.data, text.len, nullptr);
   };
   EXPECT_EQ(verdict("No memory"), FILTER_ACT_ALLOW);
-  EXPECT_EQ(handler.ruleAt(0)->hits, 0u);
+  EXPECT_EQ(handler.hitsAt(0), 0u);
   filter.setSpamMode(1);
   EXPECT_EQ(verdict("Known"), FILTER_ACT_ALLOW);
-  EXPECT_EQ(handler.ruleAt(0)->hits, 0u);
+  EXPECT_EQ(handler.hitsAt(0), 0u);
   g_mock_millis += (SPAM_WARMUP_S + 1) * 1000;
   EXPECT_EQ(verdict("Known"), FILTER_ACT_ALLOW);
   ASSERT_EQ(send(rule, Epoch + 1), Result::Applied);
   EXPECT_EQ(verdict("Known"), FILTER_ACT_ALLOW);
-  EXPECT_EQ(handler.ruleAt(0)->hits, 0u);
+  EXPECT_EQ(handler.hitsAt(0), 0u);
   EXPECT_EQ(verdict("New name"), FILTER_ACT_ALLOW);
-  EXPECT_EQ(handler.ruleAt(0)->hits, 1u);
+  EXPECT_EQ(handler.hitsAt(0), 1u);
   char reply[CLI_REPLY_BUFFER_MAX];
   handler.formatRuleStatus("", reply);
   EXPECT_NE(strstr(reply, "shadow=1"), nullptr);
@@ -752,6 +752,63 @@ TEST_F(NocFilterTest, RefreshOfANonRenewingRuleStillResetsToItsOwnLease) {
   ASSERT_EQ(send(shorter, Epoch + 1), Result::Applied);
   g_mock_millis = 2 * unit;
   EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_ALLOW);
+}
+
+
+// A feed's let-through spares a packet only from its own publisher's later rules. Another
+// publisher's block still applies, and the next packet starts without the let-through.
+TEST_F(NocFilterTest, ALetThroughSparesOnlyItsOwnPublishersLaterRules) {
+  ASSERT_TRUE(receiver.addPublisher(other.key));
+  // Ours: requests that came from here are let through (order 10), every request is blocked (20).
+  ASSERT_EQ(send(all({0xE3, 15, 0x01, 8, 2, 1, 0, 0x0C, 1, 1, 0x0D, 1, 0x10, 5, 2, 0, 0,
+                      0xE3, 8, 0x02, 8, 2, 1, 0, 0x0D, 1, 0x20})), Result::Applied);
+  // Theirs: every request is blocked (30).
+  ASSERT_EQ(send(all({0xE3, 8, 0x03, 8, 2, 1, 0, 0x0D, 1, 0x30}), Epoch, nullptr, &other), Result::Applied);
+  ASSERT_EQ(handler.ruleCount(millis()), 3);
+
+  auto here = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ, 10, 1, 0);
+  EXPECT_EQ(filter.checkPacket(&here, millis(), nullptr, 10), FILTER_ACT_DROP);
+  EXPECT_EQ(handler.hitsAt(0), 1u);   // the let-through
+  EXPECT_EQ(handler.hitsAt(1), 0u);   // our block is spared
+  EXPECT_EQ(handler.hitsAt(2), 1u);   // theirs is not
+
+  auto relayed = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ, 10, 1, 1);
+  EXPECT_EQ(filter.checkPacket(&relayed, millis(), nullptr, 10), FILTER_ACT_DROP);
+  EXPECT_EQ(handler.hitsAt(1), 1u);   // a new packet: our block applies again
+
+  char reply[CLI_REPLY_BUFFER_MAX];
+  handler.formatRuleStatus("1", reply);
+  EXPECT_NE(std::string(reply).find("forwards=1"), std::string::npos) << reply;
+}
+
+// What the filter is handed for a rule on the message's content holds none of it: no
+// channel set and no pattern. The literal and the names stay with the NOC, and before the
+// message is read such a rule matches nothing.
+TEST_F(NocFilterTest, ContentRulesNeverMatchBeforeTheMessageIsRead) {
+  ASSERT_NE(filter.addChannel("Public", MESHCORE_PUBLIC_PSK_HEX), nullptr);
+  ASSERT_EQ(send(all({0xE0, 11, 0x31, 1, 1, 1, 0x16, 5, 1, 's', 'p', 'a', 'm',
+                      0xE0, 14, 0x32, 7, 5, '#', 't', 'e', 's', 't', 0x17, 4, 3, 'B', 'o', 'b'})),
+            Result::Applied);
+  ASSERT_EQ(handler.ruleCount(millis()), 2);
+  for (int i = 0; i < 2; ++i) {
+    const FilterRule* rule = handler.adapter().at(i);
+    EXPECT_FALSE(rule->chan_flags & FILTER_CHANFLG_MASK_SET) << i;
+    EXPECT_EQ(rule->chan_mask, 0u) << i;
+    EXPECT_EQ(rule->sender[0], 0) << i;
+    EXPECT_EQ(rule->text[0], 0) << i;
+  }
+  for (uint8_t tag : {uint8_t(0x11), uint8_t(0xD9)}) {
+    auto unread = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, 35);
+    unread.payload[0] = tag;
+    EXPECT_EQ(filter.checkPacket(&unread, millis(), nullptr, 10), FILTER_ACT_ALLOW) << int(tag);
+  }
+  EXPECT_EQ(handler.hitsAt(0), 0u);
+  EXPECT_EQ(handler.hitsAt(1), 0u);
+  // Read, the message meets them.
+  const auto channel = channelFromStore(filter, filter.indexOfChannel("Public"));
+  auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  const auto text = makeGroupText("Alice", "buy spam now");
+  EXPECT_EQ(filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, channel, text.data, text.len, nullptr), FILTER_ACT_DROP);
 }
 
 }  // namespace

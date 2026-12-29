@@ -99,6 +99,8 @@ public:
   uint8_t slotAt(int index) const { return _ordered[index]; }
   // The same bit for every rule from one publisher.
   uint16_t publisherBit(int index) const { return _publisherBits[_ordered[index]]; }
+  // What the rule at `index` has done: drops, forwards, or what it would have stopped.
+  uint32_t hitsAt(int index) const { return _slots[_ordered[index]].hits; }
   // The rule in `slot` once everything the host knows of it fits the packet. `channel` is null
   // in the packet pass, before the message is read; `sender` and `text` are null if it has none.
   NocVerdict check(uint8_t slot, NocPacketHash& hash, const char* sender, const char* text,
