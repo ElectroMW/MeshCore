@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 #include <string>
 #include <vector>
+#include <algorithm>
 #include "RepeaterFeatures.h"
 
 class MyMesh { };
@@ -20,6 +21,7 @@ struct Probe : public RepeaterFeature {
 }
 
 RepeaterFeature& nocFeature() { static Probe p("noc"); return p; }
+RepeaterFeature& nocNamesFeature() { static Probe p("nocNames"); return p; }
 RepeaterFeature& filterFeature() { static Probe p("filter"); return p; }
 RepeaterFeature& clockFeature() { static Probe p("clock"); return p; }
 
@@ -31,7 +33,10 @@ TEST(FeatureList, NocFilterAndClockAreInTheListAndNocIsFirst) {
   EXPECT_TRUE(features.allowForward(&packet));
   ASSERT_GE(order.size(), 3u);
   EXPECT_EQ(order[0], "noc");
-  for (const char* want : {"noc", "filter", "clock"}) {
+  // The NOC's names feature hears every group text the filter reads: directly above it.
+  const auto at = [&](const char* n) { return std::find(order.begin(), order.end(), n) - order.begin(); };
+  EXPECT_EQ(at("nocNames") + 1, at("filter"));
+  for (const char* want : {"noc", "nocNames", "filter", "clock"}) {
     int count = 0;
     for (const std::string& n : order) count += (n == want);
     EXPECT_EQ(count, 1) << want << " must be in the list exactly once";
