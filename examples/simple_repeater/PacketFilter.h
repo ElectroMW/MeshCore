@@ -295,18 +295,21 @@ public:
   // has decided (or there are none).
   virtual int count(uint64_t now) = 0;
   virtual FilterRule* at(int index) = 0;
+  // An optional cheap pre-check, asked before any of the filter's own conditions (so before any
+  // pattern runs). False: the rule can't match this packet, and nothing else is asked of it.
+  // `msg` is null in the packet pass. The default changes nothing.
+  virtual bool mayMatch(int /*index*/, const FilterMessage* /*msg*/) { return true; }
   // Asked last, after every condition the filter knows matched, before the prob roll and the
   // throttle. `msg` is null in the packet pass. Pure virtual: a source must say how its own
   // conditions decide; there is no "match by default".
   virtual bool alsoMatches(int index, PacketHashCache& hash, const FilterMessage* msg, uint64_t now) = 0;
   // The rule decided the packet: `action` is what it did.
   virtual void applied(int index, const mesh::Packet* packet, uint8_t action, uint64_t now) {}
-  // The key of a channel the rule names and the owner hasn't stored, if its on-air tag is
-  // `tag`. The filter reads such a message for the source's rules only.
+  // Ours only, not in the general hook (patch/filter-rule-source): the key of a channel the rule
+  // names and the owner hasn't stored, if its on-air tag is `tag`. The filter reads such a
+  // message for the source's rules only, and no other rule, scorer or feature sees it, which a
+  // key offered through the feature hooks can't do.
   virtual bool extraKey(int, uint8_t /*tag*/, mesh::GroupChannel&) const { return false; }
-  // A message with a sender name, read on a channel the owner stores, while the filter is on.
-  // Told of every one, whether or not any rule is active.
-  virtual void heardName(const mesh::Packet&, const char* /*sender*/, uint64_t /*now*/) {}
 
 protected:
   ~FilterRuleSource() = default;
@@ -399,9 +402,7 @@ class FilterRules {
   uint8_t forwarding_key_count;
   uint64_t forward_pause_until_ms;
   const mesh::Packet* verified_forwarding_packet;
-  const mesh::Packet* verified_advert_packet;
   const mesh::Packet* verified_management_packet;
-  bool noc_channel_hash_enabled = true;   // same default as the NOC receiver's saved setting
   bool decideSourceMatch(int index, FilterRule* rule, PacketHashCache& hash, const FilterMessage* msg,
                          uint64_t now, uint32_t air_ms, uint8_t& action);
 
@@ -462,14 +463,8 @@ public:
   void recordAuthenticatedForwardingSource(const mesh::Packet* packet, const uint8_t* public_key);
   // Call only for a separately verified, locally trusted management packet.
   void allowAuthenticatedManagementForward(const mesh::Packet* packet) { verified_management_packet = packet; }
-  bool nocChannelHashEnabled() const { return noc_channel_hash_enabled; }
-  void setNocChannelHashEnabled(bool on) { noc_channel_hash_enabled = on; }
   void setRuleSource(FilterRuleSource* source) { rule_source = source; }
   void setPolicySource(FilterPolicySource* source) { policy_source = source; }
-  // The packet being received is the advert recordAuthenticatedForwardingSource() was told of,
-  // or the management packet allowAuthenticatedManagementForward() was.
-  bool isVerifiedAdvert(const mesh::Packet* packet) const { return packet && packet == verified_advert_packet; }
-  bool isVerifiedManagement(const mesh::Packet* packet) const { return packet && packet == verified_management_packet; }
 
   // For a feature that knows each packet's signal strength: rssi= rules then work.
   void setRssiSource(FilterRssiFn source) { rssi_source = source; }
@@ -487,7 +482,6 @@ public:
   void addAirSaved(uint32_t est_air_ms) { billSaved(est_air_ms); }
   void clearAuthenticatedForwardingSource() {
     verified_forwarding_packet = nullptr;
-    verified_advert_packet = nullptr;
     verified_management_packet = nullptr;
     first_untried_channel = 0;
   }
