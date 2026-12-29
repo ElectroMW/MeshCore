@@ -546,17 +546,21 @@ TEST_F(NocFilterTest, AdvertOriginRequiresExactVerifiedKeyAndCanHaveAHopRange) {
   auto advert = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT, 64);
   memcpy(advert.payload, signer.key, sizeof(signer.key));
   EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_ALLOW);
-  filter.recordAuthenticatedForwardingSource(&advert, signer.key);
+  handler.receiving(true);
+  handler.advertVerified(&advert);   // as NocFeature::onAdvert does
   EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_DROP);
-  filter.clearAuthenticatedForwardingSource();
+  handler.receiving(false);
+  EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_ALLOW);   // only for its receive
+  handler.receiving(true);
   memcpy(advert.payload, other.key, sizeof(other.key));
-  filter.recordAuthenticatedForwardingSource(&advert, other.key);
+  handler.advertVerified(&advert);
   EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_ALLOW);
 
   auto relayed = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT, 64, 1, 1);
   memcpy(relayed.payload, signer.key, sizeof(signer.key));
-  filter.recordAuthenticatedForwardingSource(&relayed, signer.key);
+  handler.advertVerified(&relayed);
   EXPECT_EQ(filter.checkPacket(&relayed, millis(), nullptr), FILTER_ACT_ALLOW);
+  handler.receiving(false);
 }
 
 TEST_F(NocFilterTest, ThrottlesVerifiedAdvertsPerOriginAndRequestsAsAnAggregate) {
@@ -565,7 +569,7 @@ TEST_F(NocFilterTest, ThrottlesVerifiedAdvertsPerOriginAndRequestsAsAnAggregate)
   auto advert = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT, 64);
   for (const auto* signerKey : {signer.key, other.key}) {
     memcpy(advert.payload, signerKey, PUB_KEY_SIZE);
-    filter.recordAuthenticatedForwardingSource(&advert, signerKey);
+    handler.advertVerified(&advert);
     EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_ALLOW);
     EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_DROP);
   }
@@ -585,12 +589,14 @@ TEST_F(NocFilterTest, FeedCannotDropAnAuthenticatedNocPacket) {
   ASSERT_EQ(send(all({0xE3, 5, 0x31, 8, 2, 0x40, 0})), Result::Applied);
   auto packet = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_DATA, 64);
   EXPECT_EQ(filter.checkPacket(&packet, millis(), nullptr), FILTER_ACT_DROP);
-  filter.allowAuthenticatedManagementForward(&packet);
+  handler.receiving(true);
+  handler.partChecked(&packet, {nullptr, 0, true, false});   // as NocFeature does for a fresh part
   EXPECT_EQ(filter.checkPacket(&packet, millis(), nullptr), FILTER_ACT_ALLOW);
 
   mesh::GroupChannel channel{};
   uint8_t data[MAX_PACKET_PAYLOAD] = {};
   EXPECT_EQ(filter.checkContent(&packet, PAYLOAD_TYPE_GRP_DATA, channel, data, 64, nullptr), FILTER_ACT_ALLOW);
+  handler.receiving(false);
   filter.clearAuthenticatedForwardingSource();
   filter.clearContentVerdict();
   EXPECT_EQ(filter.checkPacket(&packet, millis(), nullptr), FILTER_ACT_DROP);
@@ -627,6 +633,69 @@ TEST_F(NocFilterTest, LiteralAndNameListRequireDecryptedText) {
   char reply[CLI_REPLY_BUFFER_MAX];
   handler.formatRuleStatus("1", reply);
   EXPECT_NE(strstr(reply, "schema=01 id=31 drops=1"), nullptr);
+}
+
+// Field 17's names share NocRuleMatch::data with 13, 09, 19 and 1A (and sit above 07's name).
+// Sharing refuses no rule: the decoder already leaves out every rule that has 17 and one of
+// those, for reasons of its own, and 07 with 17 at their longest keeps both whole.
+TEST_F(NocFilterTest, FieldSeventeensNamesNeverShareARuleWithTheFieldsThatUseTheirSpace) {
+  const std::vector<uint8_t> names{0x17, 4, 3, 'B', 'o', 'b'};
+  const std::vector<uint8_t> key(32, 0x5A);
+  std::vector<uint8_t> origin{0x09, 32};
+  origin.insert(origin.end(), key.begin(), key.end());
+  const std::vector<uint8_t> nodes{0x13, 3, 1, 1, 0xAB};
+  const std::vector<uint8_t> blocks{0x19, 5, 4, 1, 2, 3, 4};
+  std::vector<uint8_t> spared{0x1A, 6, 1, 4, '#', 'f', 'a', 'r'};
+  const std::vector<uint8_t> tag{0x06, 1, 0x3F};
+  const std::vector<uint8_t> text{0x08, 2, 0x20, 0};   // E3 on group text
+  const auto rule = [](uint8_t kind, std::initializer_list<std::vector<uint8_t>> parts) {
+    std::vector<uint8_t> fields{0x31};                 // id 31
+    if (kind == 0xE0 && parts.begin()->front() != 0x06) fields = {0x31, 0x01, 1, 1};   // on Public
+    for (const auto& part : parts) fields.insert(fields.end(), part.begin(), part.end());
+    std::vector<uint8_t> target{0, uint8_t(fields.size() + 2), kind, uint8_t(fields.size())};
+    target.insert(target.end(), fields.begin(), fields.end());
+    return target;
+  };
+  uint32_t revision = Epoch;
+  // Every placement the wire allows: 17 is a group-text field (E0 only), 13 and 09 are packet
+  // fields (E3 only), 19 and 1A need the message unread, so never come with 17.
+  for (const auto& target : {rule(0xE0, {names, nodes}), rule(0xE3, {text, names, nodes}),
+                             rule(0xE0, {names, origin}), rule(0xE3, {text, names, origin}),
+                             rule(0xE0, {tag, names, blocks}), rule(0xE0, {tag, blocks, names}),
+                             rule(0xE0, {tag, names, spared}), rule(0xE0, {tag, spared, names}),
+                             rule(0xE3, {text, tag, names, blocks}), rule(0xE3, {text, tag, spared, names})}) {
+    leavesOut(target, revision++);
+    EXPECT_EQ(handler.ruleCount(millis()), 0);
+  }
+
+  // 07 at its longest (31 bytes) and 17 at its longest (31 bytes) in one rule: both whole.
+  std::string channelName = "#" + std::string(30, 'c');
+  const std::string longName(30, 'N');
+  std::vector<uint8_t> named{0x07, uint8_t(channelName.size())};
+  named.insert(named.end(), channelName.begin(), channelName.end());
+  std::vector<uint8_t> longest{0x17, 31, 30};
+  longest.insert(longest.end(), longName.begin(), longName.end());
+  std::vector<uint8_t> fields{0x31};
+  fields.insert(fields.end(), named.begin(), named.end());
+  fields.insert(fields.end(), longest.begin(), longest.end());
+  std::vector<uint8_t> target{0, uint8_t(fields.size() + 2), 0xE0, uint8_t(fields.size())};
+  target.insert(target.end(), fields.begin(), fields.end());
+  ASSERT_EQ(send(target, revision++), Result::Applied);
+  EXPECT_EQ(handler.skippedRules(), 0u);
+  ASSERT_EQ(handler.ruleCount(millis()), 1);
+  mesh::GroupChannel channel{};
+  deriveChannelKey(channelName.c_str(), channel.secret, channel.hash);
+  const auto verdict = [&](const char* name) {
+    auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+    const auto body = makeGroupText(name, "hello");
+    return filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, channel, body.data, body.len, nullptr);
+  };
+  EXPECT_EQ(verdict(longName.c_str()), FILTER_ACT_DROP);
+  EXPECT_EQ(verdict((longName + "N").c_str()), FILTER_ACT_ALLOW);
+  EXPECT_EQ(verdict(longName.substr(1).c_str()), FILTER_ACT_ALLOW);
+  channelName[1] = 'd';   // the name the rule is for, not one like it (the native SHA-256 is a stand-in)
+  deriveChannelKey(channelName.c_str(), channel.secret, channel.hash);
+  EXPECT_EQ(verdict(longName.c_str()), FILTER_ACT_ALLOW);
 }
 
 TEST_F(NocFilterTest, InvalidAdditiveFieldsLeaveOutOnlyTheirOwnRule) {
@@ -791,7 +860,7 @@ TEST_F(NocFilterTest, ContentRulesNeverMatchBeforeTheMessageIsRead) {
             Result::Applied);
   ASSERT_EQ(handler.ruleCount(millis()), 2);
   for (int i = 0; i < 2; ++i) {
-    const FilterRule* rule = handler.adapter().at(i);
+    const FilterRule* rule = handler.adapter().source().at(i);
     EXPECT_FALSE(rule->chan_flags & FILTER_CHANFLG_MASK_SET) << i;
     EXPECT_EQ(rule->chan_mask, 0u) << i;
     EXPECT_EQ(rule->sender[0], 0) << i;

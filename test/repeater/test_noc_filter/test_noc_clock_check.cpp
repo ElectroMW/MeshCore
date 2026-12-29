@@ -39,7 +39,7 @@ struct Boot {
     EXPECT_TRUE(repeater.addHandler(schema));
     repeater.setClock(readTestClock, &clock);
     repeater.begin(&fs, LocalKey);
-    EXPECT_EQ(filter.nocChannelHashEnabled(), NocRepeater().channelHashEnabled());  // before NocFeature links them
+    EXPECT_EQ(schema.channelHashEnabled(), NocRepeater().channelHashEnabled());  // before NocFeature links them
     schema.setChannelHash(repeater.channelHashEnabled());
     filter.setEnabled(true);
   }
@@ -628,12 +628,12 @@ TEST_F(NocChannelTag, OnByDefaultOnANewRepeaterAndAfterReset) {
   ASSERT_EQ(run("noc chanhash off"), "OK");
   reboot();
   EXPECT_EQ(field("chanhash"), "off");
-  EXPECT_FALSE(node->filter.nocChannelHashEnabled());
+  EXPECT_FALSE(node->schema.channelHashEnabled());
   ASSERT_EQ(run("noc reset"), "OK");
   EXPECT_EQ(field("chanhash"), "on");
   reboot();
   EXPECT_EQ(field("chanhash"), "on");
-  EXPECT_TRUE(node->filter.nocChannelHashEnabled());
+  EXPECT_TRUE(node->schema.channelHashEnabled());
 }
 
 TEST_F(NocChannelTag, OldFilesWithoutTheSettingGetOnAndASavedValueIsKept) {

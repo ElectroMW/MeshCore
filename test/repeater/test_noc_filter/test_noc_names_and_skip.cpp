@@ -357,6 +357,40 @@ Bytes named(uint8_t id, const std::string& name, const Bytes& fields) {
   return record(0xE0, id, field(7, str(name)) + fields);
 }
 
+// The NOC learns names (1B who = 1) through nocNamesFeature(), directly above the filter in the
+// list: every sender on a channel the owner stores, while the filter is on, whether or not any
+// rule is active and whatever the scorer does. Not a channel only another feature reads.
+TEST(NocNames, TheNamesFeatureHearsEverySenderTheFilterReadsOnAStoredChannel) {
+  Named r;
+  const NocRules& core = *static_cast<NocRules*>(nocFilterAttach());
+  // The native SHA-256 is a stand-in that a short name doesn't change: these differ at byte 16.
+  const auto twice = [&](const std::string& channel, const char* who) {
+    const std::string sender = std::string(16, '_') + who;
+    r.relays(channel, sender.c_str(), "hello");
+    g_mock_millis += (NocNameMemory::PromoteAfter + 1) * 1000;
+    r.relays(channel, sender.c_str(), "hello");
+    g_mock_millis += 1000;
+  };
+  const auto far = hashtag("#far");
+  r.bot = &far;
+  twice("#far", "Alice");       // read, but with another feature's key
+  EXPECT_EQ(core.names().established(), 0);
+  r.run("filter off");
+  twice("Public", "Bob");
+  r.run("filter on");
+  EXPECT_EQ(core.names().established(), 0);
+  int expected = 0;
+  for (int mode = 0; mode < 3; mode++) {   // scorer off, shadow, drop; no rule is active
+    r.filter.setSpamMode(mode);
+    twice("Public", mode == 0 ? "Carol" : mode == 1 ? "Dave" : "Eve");
+    EXPECT_EQ(core.names().established(), ++expected) << mode;
+  }
+  r.filter.setSpamMode(0);
+  ASSERT_EQ(r.feed(record(0xE0, 0x31, Public + field(3, str("never")))), "applied");   // with a rule
+  twice("Public", "Fred");
+  EXPECT_EQ(core.names().established(), ++expected);
+}
+
 TEST(NocNames, BlocksAndLetThroughsWorkOnAChannelNeverAdded) {
   Named r;
   const std::string before = r.run("filter chan list");

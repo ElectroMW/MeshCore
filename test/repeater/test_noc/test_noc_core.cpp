@@ -13,11 +13,11 @@ public:
   uint64_t now = 1000;
   int verifiedParts = 0;
   bool enabled = true;
-  Field hostField(uint8_t, uint8_t, const uint8_t*, size_t) override { return Field::Accept; }
-  bool hostFinish(uint8_t, const NocRuleMatch&) override { return true; }
+  Field hostField(uint8_t, const uint8_t*, size_t) override { return Field::Accept; }
+  bool hostFinish(const NocRuleMatch&) override { return true; }
   bool hostInstall(uint8_t, bool fresh) override { return fresh; }
   void hostDrop(uint8_t) override {}
-  void passVerified(const mesh::Packet*, const uint8_t*, size_t) override { ++verifiedParts; }
+  void passVerified(const mesh::Packet*, const NocCheckedPart& part) override { verifiedParts += part.fresh; }
   uint32_t kinds() const override { return 0; }
   const char* hostName() const override { return "careless"; }
   bool hostEnabled() const override { return enabled; }
@@ -25,7 +25,6 @@ public:
   bool storedChannelByName(const char*, mesh::GroupChannel&) const override { return false; }
   int storedKeys(uint8_t, mesh::GroupChannel[], int, int) const override { return 0; }
   uint64_t uptimeMillis() const override { return now; }
-  void setChannelHash(bool) override {}
 };
 
 class Hash final : public NocPacketHash {
@@ -86,7 +85,7 @@ TEST_F(NocCore, ARuleTheHostLetsMatchEverythingStillSparesACurrentPart) {
 TEST_F(NocCore, AVerifiedPartPassesAndTheNextPacketInTheSameBufferDoesNot) {
   mesh::Packet packet = groupData(1);
   core.receiving(true);
-  core.partVerified(&packet);
+  core.partChecked(&packet, {nullptr, 0, true, false});
   EXPECT_EQ(host.verifiedParts, 1);   // the host is told, for its own forwarding pause
   EXPECT_EQ(check(packet), NocVerdict::Pass);
   memset(packet.payload, 2, sizeof(packet.payload));   // another packet at the same address

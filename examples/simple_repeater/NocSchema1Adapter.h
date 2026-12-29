@@ -7,18 +7,20 @@
 #include "PacketFilter.h"
 #include "NocRules.h"
 
-class NocSchema1Adapter : public NocHost, public FilterRuleSource {
+class NocSchema1Adapter : public NocHost {
 public:
-  NocSchema1Adapter(FilterRules& filter, NocRules& core) : _filter(filter), _core(core) {}
-  void begin() { _filter.setRuleSource(this); }
+  NocSchema1Adapter(FilterRules& filter, NocRules& core) : _filter(filter), _core(core), _source(*this) {}
+  void begin() { _filter.setRuleSource(&_source); }
+  // What the filter is handed (for the tests).
+  FilterRuleSource& source() { return _source; }
 
   // ---- NocHost
-  Field hostField(uint8_t slot, uint8_t tag, const uint8_t* value, size_t len) override;
-  bool hostFinish(uint8_t slot, const NocRuleMatch& match) override;
+  Field hostField(uint8_t tag, const uint8_t* value, size_t len) override;
+  bool hostFinish(const NocRuleMatch& match) override;
   bool hostInstall(uint8_t slot, bool fresh) override;
   void hostDrop(uint8_t) override {}
-  void passVerified(const mesh::Packet* packet, const uint8_t*, size_t) override {
-    _filter.allowAuthenticatedManagementForward(packet);   // the forwarding pause lets it through
+  void passVerified(const mesh::Packet* packet, const NocCheckedPart& part) override {
+    if (part.fresh) _filter.allowAuthenticatedManagementForward(packet);   // the forwarding pause lets it through
   }
   uint32_t kinds() const override;
   const char* hostName() const override { return "jh1"; }
@@ -27,26 +29,8 @@ public:
   bool storedChannelByName(const char* name, mesh::GroupChannel& out) const override;
   int storedKeys(uint8_t tag, mesh::GroupChannel out[], int max, int from = 0) const override;
   uint64_t uptimeMillis() const override { return _filter.uptimeMillis(millis()); }
-  void setChannelHash(bool on) override { _filter.setNocChannelHashEnabled(on); }
-  const uint8_t* verifiedOrigin(const mesh::Packet& packet) const override {
-    return _filter.isVerifiedAdvert(&packet) ? packet.payload : nullptr;
-  }
   bool unfamiliarName(const char* sender, uint32_t nowSeconds) override {
     return _filter.isUnfamiliarName(sender, nowSeconds);
-  }
-
-  // ---- FilterRuleSource
-  int count(uint64_t now) override;
-  FilterRule* at(int index) override { return &_rules[_core.slotAt(index)]; }
-  bool alsoMatches(int index, PacketHashCache& hash, const FilterMessage* msg, uint64_t now) override;
-  void applied(int index, const mesh::Packet*, uint8_t action, uint64_t now) override {
-    _core.applied(_core.slotAt(index), action == FILTER_ACT_DROP ? NocRules::Dropped : 0, now);
-  }
-  bool extraKey(int index, uint8_t tag, mesh::GroupChannel& channel) const override {
-    return _core.unstoredChannel(index, tag, channel);
-  }
-  void heardName(const mesh::Packet& packet, const char* sender, uint64_t now) override {
-    _core.heardName(packet, sender, now);
   }
 
 protected:
@@ -57,9 +41,29 @@ protected:
   FilterRule& trial() { return _trial; }
 
 private:
+  // What the filter is handed: the live rules, through its rule-source hook. Everything the
+  // filter doesn't run is the core's.
+  class Source final : public FilterRuleSource {
+    NocSchema1Adapter& _host;
+  public:
+    explicit Source(NocSchema1Adapter& host) : _host(host) {}
+    int count(uint64_t now) override { return _host._core.passStart(now); }
+    FilterRule* at(int index) override { return &_host._rules[_host._core.slotAt(index)]; }
+    bool mayMatch(int index, const FilterMessage* msg) override {
+      return _host._core.mayMatch(_host._core.slotAt(index), msg ? msg->channel : nullptr);
+    }
+    bool alsoMatches(int index, PacketHashCache& hash, const FilterMessage* msg, uint64_t now) override;
+    void applied(int index, const mesh::Packet*, uint8_t action, uint64_t now) override {
+      _host._core.applied(_host._core.slotAt(index), action == FILTER_ACT_DROP ? NocRules::Dropped : 0, now);
+    }
+    bool extraKey(int index, uint8_t tag, mesh::GroupChannel& channel) const override {
+      return _host._core.unstoredChannel(index, tag, channel);
+    }
+  };
+
+  Source _source;
   FilterRule _rules[NocRules::MaxRules];
   FilterRule _trial;              // the rule being decoded
   uint8_t _encoding = 0;          // and its record
   uint8_t _minimumWidth = 0;      // the widest path entry it names
-  uint16_t _exempt = 0;           // publishers whose let-through has matched in this pass
 };

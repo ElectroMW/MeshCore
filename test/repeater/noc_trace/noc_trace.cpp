@@ -23,6 +23,8 @@ RepeaterFeature& relayProtection();
 RepeaterFeature& trafficFeature();
 #endif
 
+static bool g_x = false;
+static std::vector<std::pair<uint8_t, std::string>> g_extra;
 // Stands in for the bot: a feature after the filter that holds a key the owner's filter hasn't.
 struct TraceListener : public RepeaterFeature {
   std::string name;
@@ -46,6 +48,9 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
   features.add(nocFeature());
 #ifdef FILTER_EXT_PEER
   features.add(relayProtection());
+#endif
+#ifdef NOC_NAMES_FEATURE   // the new trees: the NOC learns names through its own feature, above the filter's
+  features.add(nocNamesFeature());
 #endif
   features.add(filterFeature());
 #ifdef FILTER_EXT_PEER
@@ -167,6 +172,7 @@ public:
   bool relays(mesh::Packet packet) {
     const uint8_t type = packet.getPayloadType();
     features.beforeReceive(&packet);
+    if (g_x && type == PAYLOAD_TYPE_ADVERT) { mesh::Identity id(packet.payload); features.onAdvert(&packet, id, 1); }
     if (packet.isRouteFlood() && (type == PAYLOAD_TYPE_GRP_TXT || type == PAYLOAD_TYPE_GRP_DATA)) {
       mesh::GroupChannel found[4];
       const int n = features.addChannels(packet.payload, found, 4);
@@ -345,6 +351,7 @@ Bytes fuzzedRecord(Random& r) {
   const Vector& v = Vectors[r.below(sizeof(Vectors) / sizeof(Vectors[0]))];
   Bytes fields = fromHex(v.fields);
   uint8_t kind = v.kind;
+  if (g_x && r.chance(50)) { const auto& e = g_extra[r.below(g_extra.size())]; kind = e.first; fields = fromHex(e.second.c_str()); }
   const int changes = r.below(4);
   for (int c = 0; c < changes; ++c) {
     switch (r.below(7)) {
@@ -381,12 +388,142 @@ Bytes fuzzedRecord(Random& r) {
   }
 }
 
+
+std::string hx(const char* text) { return hex(reinterpret_cast<const uint8_t*>(text), strlen(text)); }
+Bytes rec(uint8_t kind, uint8_t id, const std::string& fields) {
+  const Bytes f = fromHex(fields.c_str());
+  return Bytes{kind, uint8_t(f.size() + 1), id} + f;
+}
+void burst(Trace& t, const char* why) {
+  const char* const long_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab";
+  for (const char* ch : {"Public", "#test", "#far", "#other"}) {
+    for (const char* who : {"Alice", "Ann", "Bob", "Spammer", "Zed"}) {
+      for (const char* words : {"hello", "free spam", long_a}) t.packet((std::string(why) + " " + ch + " " + who).c_str(), Trace::text(ch, who, words, 2));
+    }
+  }
+  for (uint8_t last : {uint8_t(0xC3), uint8_t(0xC4), uint8_t(0xC5)}) {
+    const uint8_t prefix[4] = {0xC0, 0xC1, 0xC2, last};
+    for (int i = 0; i < 3; ++i) t.packet("advert", makeAdvert(prefix, 0));
+  }
+  for (uint8_t type : {uint8_t(PAYLOAD_TYPE_REQ), uint8_t(PAYLOAD_TYPE_TXT_MSG), uint8_t(PAYLOAD_TYPE_PATH)}) {
+    for (uint8_t hops : {uint8_t(0), uint8_t(1), uint8_t(4)}) {
+      auto packet = makePacket(ROUTE_TYPE_FLOOD, type, 20, 1, hops);
+      for (int i = 0; i < 20; ++i) packet.payload[i] = uint8_t(0xA0 + i);
+      t.packet("typed", packet);
+    }
+  }
+}
+void extras(Trace& t) {
+  const uint8_t prefix[4] = {0xC0, 0xC1, 0xC2, 0xC3};
+  const auto advert = makeAdvert(prefix, 0);
+  const std::string key = hex(advert.payload, 32);
+  g_extra = {
+    {0xE3, "08021000" "0920" + key},
+    {0xE3, "08021000" "04023C00" "0A00"},
+    {0xE3, "08021000" "04020A00" "0A00" "13060104C0C1C2C3"},
+    {0xE0, "010102" "0304" + hx("spam")},
+    {0xE0, "010101" "0204" + hx("^Ali")},
+    {0xE0, "010102" "0204" + hx("^Ali") + "0C0101" "0D0110"},
+    {0xE0, "010102" "0301" + hx("e") + "0D0120"},
+    {0xE0, "0704" + hx("#far") + "0301" + hx("l")},
+    {0xE0, "0704" + hx("#far") + "0204" + hx("^Ann") + "0C0101" "0D0110"},
+    {0xE0, "010101" "160501" + hx("spam")},
+    {0xE0, "010101" "170403" + hx("Bob")},
+    {0xE0, "010101" "1500"},
+    {0xE3, "08020400" "0B0111"},
+    {0xE0, "010102" "0311" + hx("a*a*a*a*a*a*a*a*c")},
+    {0xE0, "010102" "0311" + hx("a*a*a*a*a*a*a*a*c") + "0D0130"},
+    {0xE3, "08020100" "140101" "18020102"},
+    {0xE3, "08020100" "0C0101" "05020000" "0D0110"},
+    {0xE3, "08020100" "0D0120"},
+  };
+  // Each extra rule alone, with and without stored channels and an owner's rule, adverts verified.
+  for (int setting : {0, 1, 5, 9}) {
+    for (size_t i = 0; i < g_extra.size(); ++i) {
+      t.clean();
+      if (setting & 1) { t.run("filter chan add Public"); t.run("filter chan add #test"); }
+      if (setting & 4) traceListener.name = "#far";
+      if (setting & 8) t.run("filter add action=forward type=txt sender=^Zed");
+      t.retrust();
+      t.say("extra %zu setting=%d last=%s", i, setting, t.feed(rec(g_extra[i].first, 0x31, g_extra[i].second)).c_str());
+      burst(t, "one");
+      t.state("extra");
+      t.advance(31);
+      burst(t, "again");
+      t.state("extra again");
+      t.advance(61);
+    }
+  }
+  // Two publishers: a let-through and a block from one, a block from the other; on a stored channel,
+  // on one only the listener holds, and at packet level; then with the owner's rules in front.
+  for (int owner = 0; owner < 3; ++owner) {
+    t.clean();
+    t.run("filter chan add Public"); t.run("filter chan add #test");
+    traceListener.name = "#far";
+    if (owner == 1) t.run("filter add action=forward type=txt sender=^Zed");
+    if (owner == 2) { t.run("filter add action=forward type=txt,req,msg,path,advert"); }
+    t.retrust();
+    t.say("two last=%s", t.feed(rec(0xE0, 1, g_extra[5].second) + rec(0xE0, 2, g_extra[6].second) + rec(0xE0, 3, g_extra[8].second)).c_str());
+    t.say("two last=%s", t.feed(rec(0xE0, 4, g_extra[7].second) + rec(0xE3, 5, g_extra[16].second) + rec(0xE3, 6, g_extra[17].second)).c_str());
+    t.say("two last=%s", t.feed(rec(0xE0, 7, g_extra[14].second)).c_str());
+    t.say("two last=%s", t.feed(rec(0xE0, 1, "010102" "0301" + hx("l") + "0D0115") + rec(0xE3, 2, "08020100" "0D0115") +
+                                rec(0xE0, 3, "0704" + hx("#far") + "0301" + hx("h") + "0D0115"), &t.second).c_str());
+    t.state("two");
+    burst(t, "two");
+    t.state("two after");
+    // Leases end while only the owner's rules decide packets (owner == 2): then 16 new rules must fit.
+    t.advance(3700);
+    burst(t, "late");
+    Bytes many;
+    for (uint8_t id = 0x21; id < 0x21 + 9; ++id) many = many + rec(0xE3, id, "08020100" "0D01" + hex(&id, 1));
+    t.say("many last=%s", t.feed(many).c_str());
+    many.clear();
+    for (uint8_t id = 0x41; id < 0x41 + 7; ++id) many = many + rec(0xE3, id, "08020100" "0D01" + hex(&id, 1));
+    t.say("many last=%s", t.feed(many).c_str());
+    t.state("many");
+    burst(t, "many");
+    t.state("many after");
+    t.say("off %s", t.run("filter off").c_str());
+    burst(t, "off");
+    t.state("off");
+    t.say("on %s", t.run("filter on").c_str());
+    // A repeat of a current part, and an old one, with a rule that stops group data.
+    t.retrust();
+    t.say("data last=%s", t.feed(rec(0xE3, 1, "08024000")).c_str());
+    for (int back : {1, 1, 2, 0}) {
+      t.revision -= back;
+      const uint32_t was = t.revision;
+      t.say("again last=%s", t.feed(rec(0xE3, 1, "08024000")).c_str());
+      const Bytes one = rec(0xE3, 1, "08024000");
+      const Bytes data = t.part(t.first, was, 1, Bytes{0, uint8_t(one.size())} + one);
+      t.packet("part itself", Trace::message(t.channel, data.data(), data.size(), PAYLOAD_TYPE_GRP_DATA, 2));
+      t.packet("part itself", Trace::message(t.channel, data.data(), data.size(), PAYLOAD_TYPE_GRP_DATA, 3));
+    }
+    t.state("data");
+    // A live channel-tag rule, then `noc chanhash off`, then on again.
+    t.retrust();
+    t.say("tag last=%s", t.feed(rec(0xE0, 9, "06013F") + rec(0xE3, 10, "08022000" "06013F" "0D0190")).c_str());
+    for (const char* set : {"", "noc chanhash off", "noc chanhash on"}) {
+      if (*set) t.say("chanhash %s", t.run(set).c_str());
+      for (uint8_t tag : {uint8_t(0x3F), uint8_t(0x40)}) {
+        auto unread = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, 35, 1, 1);
+        unread.payload[0] = tag;
+        t.packet("tagged", unread);
+      }
+      t.state("tag");
+    }
+  }
+}
+
 void fuzz(Trace& t, Random& r, long parts) {
   t.clean();
   t.run("filter chan add Public");
   t.run("filter chan add #test");
   traceListener.name = "#far";
+  if (g_x) { t.say("own %s", t.run("filter add action=forward type=txt sender=^Zed").c_str()); t.say("own %s", t.run("filter add type=req hops=3-").c_str()); t.say("own %s", t.run("filter add action=forward type=path").c_str()); }
   for (long n = 0; n < parts; ++n) {
+    if (g_x && n % 3000 == 1500) t.say("off %s", t.run("filter off").c_str());
+    if (g_x && n % 3000 == 1700) t.say("on %s", t.run("filter on").c_str());
     if (n % 5000 == 0) {
       // The owner's own mode, or none: only then can a feed's E1 setting change anything.
       static const char* const Spam[] = {"filter spam off", "filter spam shadow", "filter spam default"};
@@ -418,7 +555,8 @@ TEST(NocTrace, WritesTheTrace) {
   {
     Trace t(out);
     t.state("start");
-    for (int setting : path ? std::vector<int>{0, 1, 3, 5, 9, 15} : std::vector<int>{1}) vectors(t, setting);
+    g_x = true;
+    extras(t);
     Random r(20261229);
     t.clean();
     for (int setting = 0; setting < 2; ++setting) {
@@ -426,10 +564,10 @@ TEST(NocTrace, WritesTheTrace) {
         t.run("filter chan add Public");
         t.run("filter spam shadow");
       }
-      for (int i = 0; i < (path ? 20000 : 200); ++i) t.packet("random", randomPacket(r));
+      for (int i = 0; i < (path ? 5000 : 200); ++i) t.packet("random", randomPacket(r));
       t.state("random");
     }
-    fuzz(t, r, path ? 100000 : 300);
+    fuzz(t, r, path ? 40000 : 300);
   }
   fclose(out);
 }

@@ -4,6 +4,7 @@
 
 #if NOC_HAS_FILTER
 #include "FilterFeature.h"
+#include "NocRules.h"
 #include "FilterTestHelpers.h"
 #include "KeyedChannel.h"
 #include "../test_packet_filter/RegionMapStub.cpp"
@@ -14,10 +15,16 @@ static bool filterFirst = false;
 bool withDale = false;   // test_noc_dale.cpp
 // Stands in for RepeaterFeatureList.cpp. Its order is checked in ../test_noc.
 void addRepeaterFeatures(RepeaterFeatures& features) {
-  if (filterFirst) features.add(filterFeature());
+  if (filterFirst) {
+    features.add(nocNamesFeature());
+    features.add(filterFeature());
+  }
   features.add(nocFeature());
   if (withDale) features.add(relayProtection());
-  if (!filterFirst) features.add(filterFeature());
+  if (!filterFirst) {
+    features.add(nocNamesFeature());
+    features.add(filterFeature());
+  }
   if (withDale) features.add(trafficFeature());
 }
 
@@ -144,7 +151,7 @@ TEST(NocFilterLink, TheNocKeyComesFirstWhetherPausedOrNot) {
   EXPECT_EQ(r.run("filter chan del same").substr(0, 2), "OK");
 }
 
-TEST(NocFilterLink, ChanhashReachesTheFilterAtStartAndFromTheCommand) {
+TEST(NocFilterLink, ChanhashReachesTheCoreAtStartAndFromTheCommand) {
   auto settings = v100Settings(NocSigner(9).key);
   settings.resize(436);
   settings[419] = 0;   // v1.0.0's default: off
@@ -152,13 +159,14 @@ TEST(NocFilterLink, ChanhashReachesTheFilterAtStartAndFromTheCommand) {
   mesh::Utils::sha256(check, sizeof(check), settings.data(), settings.size());
   settings.insert(settings.end(), check, check + sizeof(check));
   Joined r(settings);
-  EXPECT_FALSE(r.filter.nocChannelHashEnabled());
+  const NocRules& core = *static_cast<NocRules*>(nocFilterAttach());   // the core keeps and applies it
+  EXPECT_FALSE(core.channelHashEnabled());
   EXPECT_EQ(r.run("noc chanhash on"), "OK");
-  EXPECT_TRUE(r.filter.nocChannelHashEnabled());
+  EXPECT_TRUE(core.channelHashEnabled());
   EXPECT_EQ(r.run("noc chanhash off"), "OK");
-  EXPECT_FALSE(r.filter.nocChannelHashEnabled());
+  EXPECT_FALSE(core.channelHashEnabled());
   EXPECT_EQ(r.run("noc reset"), "OK");
-  EXPECT_TRUE(r.filter.nocChannelHashEnabled());
+  EXPECT_TRUE(core.channelHashEnabled());
 }
 
 TEST(NocFilterLink, TheOwnersRulesStillApplyToTheFeed) {

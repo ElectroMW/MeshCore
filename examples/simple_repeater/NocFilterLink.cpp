@@ -18,16 +18,13 @@ NocFeedRules* nocFilterAttach() {
 NocHost* nocHost() { return &schema().adapter(); }
 // Does the owner let the feed set the spam scorer (`filter spam feed on`)? Asked of the host.
 bool nocFilterSpamFeed() { return schema().adapter().spamFeedAllowed(); }
-// The core keeps the setting and passes it on to the host.
+// The core keeps the setting and applies it itself.
 void nocFilterSetChannelHash(bool on) { schema().setChannelHash(on); }
-// The core lets it through every feed rule, and the host's forwarding pause too.
-void nocFilterAllowPart(const mesh::Packet* packet) { schema().partVerified(packet); }
 
 #else
 
 NocFeedRules* nocFilterAttach() { return nullptr; }
 bool nocFilterSpamFeed() { return false; }
 void nocFilterSetChannelHash(bool) {}
-void nocFilterAllowPart(const mesh::Packet*) {}
 
 #endif
