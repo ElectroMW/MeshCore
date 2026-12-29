@@ -36,6 +36,7 @@ struct NocRuleMatch {
   uint8_t nodeCount = 0;
   uint8_t nodeWidths[2] = {};          //     two bits for each node: its bytes, less one
   uint8_t countOnly = 0;               // 1D
+  uint8_t ignoreCaps = 0;              // 1E: 16 and 17 ignore A-Z against a-z
   uint8_t order = 0x80;                // 0D. From here on a change doesn't start the rule afresh
   uint8_t leaseUnits = 4;              // 14
 
@@ -47,7 +48,7 @@ struct NocRuleMatch {
     return memcmp(this, &other, offsetof(NocRuleMatch, order)) == 0;
   }
 };
-static_assert(offsetof(NocRuleMatch, order) == 64 + 2 * 2 + 24, "NocRuleMatch::sameAs() compares padding");
+static_assert(offsetof(NocRuleMatch, order) == 64 + 2 * 2 + 25, "NocRuleMatch::sameAs() compares padding");
 
 // Names heard on channels the owner stores, for 1B's who = 1. RAM only: empty after a restart.
 // A name is established once heard twice at least PromoteAfter apart, and until then it is on

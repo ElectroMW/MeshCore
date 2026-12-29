@@ -111,7 +111,7 @@ const std::vector<BadRule>& badRules() {
     {"14 over 24 hours", packets(field(0x14, {0x61}))},
     {"14 longer", packets(field(0x14, {1, 1}))},
     {"15 longer", text(field(0x15, {1}))},
-    {"16 a new mode", text(field(0x16, {3, 'a'}))},
+    {"16 a new mode", text(field(0x16, {4, 'a'}))},
     {"16 no text", text(field(0x16, {1}))},
     {"16 longer", text(field(0x16, Bytes{1} + Bytes(70, 'a')))},
     {"17 empty", text(field(0x17, {}))},
@@ -122,7 +122,18 @@ const std::vector<BadRule>& badRules() {
     {"18 zero", packets(field(0x18, {0, 1}))},
     {"18 over 24 hours", packets(field(0x18, {1, 0x61}))},
     {"18 back to front", packets(field(0x18, {2, 1}))},
-    {"1E, a new field", packets(field(0x1E, {}))},
+    {"1E in a packet rule", packets(field(0x1E, {}))},
+    {"1E with a value", text(field(0x16, {1, 'a'}) + field(0x1E, {1}))},
+    {"1E longer", text(field(0x17, {1, 'a'}) + field(0x1E, {0, 0}))},
+    {"1E with nothing to fold", text(field(0x1E, {}))},
+    {"1E beside 02", text(field(2, {'a'}) + field(0x1E, {}))},
+    {"1E beside 03", text(field(3, {'a'}) + field(0x1E, {}))},
+    {"1E beside 12", text(field(0x12, {'a'}) + field(0x1E, {}))},
+    {"1E and 17 beside 02", text(field(2, {'a'}) + field(0x17, {1, 'a'}) + field(0x1E, {}))},
+    {"1E and 16 beside 03", text(field(3, {'a'}) + field(0x16, {1, 'a'}) + field(0x1E, {}))},
+    {"16 and 1E in a packet rule", packets(field(0x16, {1, 'a'}) + field(0x1E, {}))},
+    {"16 mode 4", text(field(0x16, {4, 'a'}))},
+    {"16 mode 0", text(field(0x16, {0, 'a'}))},
     {"FF, a new field", packets(field(0xFF, {1, 2}))},
     {"a new field in place of the channel", bare(field(0x20, {1}))},
     {"no fields at all", record(0xE0, 0x31, {})},
@@ -392,6 +403,44 @@ TEST(NocNames, BlocksAndLetThroughsWorkOnAChannelNeverAdded) {
   EXPECT_EQ(r.reads, 1);   // Public, which the owner has. Core never read #far
   EXPECT_EQ(r.run("filter chan list"), before);
   EXPECT_EQ(r.saved(), files);
+}
+
+// Card 9a: 1E makes 16 and 17 ignore A-Z against a-z, and nothing else.
+TEST(NocNames, IgnoreCapitalsFoldsOnlyAsciiLettersInTextAndNames) {
+  const Bytes ignore = field(0x1E, {});
+  for (uint8_t mode : {1, 2, 3}) {
+    Named exact, folded;
+    ASSERT_EQ(exact.feed(named(1, "#far", field(0x16, Bytes{mode} + str("free btc")))), "applied");
+    ASSERT_EQ(folded.feed(named(1, "#far", field(0x16, Bytes{mode} + str("free btc")) + ignore)), "applied");
+    // The same text in other capitals: only the rule with 1E stops it.
+    for (const char* t : {"free btc", "FREE BTC", "Free Btc", "fReE bTc"}) {
+      EXPECT_EQ(exact.relays("#far", "Al", t), strcmp(t, "free btc") != 0) << int(mode) << t;
+      EXPECT_FALSE(folded.relays("#far", "Al", t)) << int(mode) << t;
+    }
+    // Contains / starts with / exactly, each in any capitals.
+    EXPECT_EQ(folded.relays("#far", "Al", "now FREE BTC please"), mode != 1) << int(mode);
+    EXPECT_EQ(folded.relays("#far", "Al", "FREE BTC please"), mode == 3) << int(mode);
+    EXPECT_TRUE(folded.relays("#far", "Al", "FREE BT")) << int(mode);
+    EXPECT_TRUE(folded.relays("#far", "Al", "free  btc")) << int(mode);
+    EXPECT_TRUE(folded.relays("#far", "Al", "")) << int(mode);
+    // Not ASCII letters: no folding.
+    Named accent;
+    ASSERT_EQ(accent.feed(named(1, "#far", field(0x16, Bytes{mode} + str("caf\xC3\xA9")) + ignore)), "applied");
+    EXPECT_FALSE(accent.relays("#far", "Al", "CAF\xC3\xA9"));
+    EXPECT_TRUE(accent.relays("#far", "Al", "CAF\xC3\x89"));
+  }
+  Named names;
+  ASSERT_EQ(names.feed(named(1, "#far", field(0x17, {3, 'b', 'o', 'b', 4, 'B', 0xC3, 0xB3, 'B'}) + ignore)), "applied");
+  for (const char* n : {"Bob", "BOB", "bob"}) EXPECT_FALSE(names.relays("#far", n, "hello")) << n;
+  EXPECT_FALSE(names.relays("#far", "b\xC3\xB3" "B", "hello"));
+  EXPECT_TRUE(names.relays("#far", "Bobby", "hello"));
+  EXPECT_TRUE(names.relays("#far", "Bo", "hello"));
+  EXPECT_TRUE(names.relays("#far", "B\xC3\x93" "B", "hello"));   // an accented capital is not its small letter
+  Named plain;
+  ASSERT_EQ(plain.feed(named(1, "#far", field(0x17, {3, 'B', 'o', 'b'}))), "applied");
+  EXPECT_FALSE(plain.relays("#far", "Bob", "hello"));
+  EXPECT_TRUE(plain.relays("#far", "BOB", "hello"));
+  EXPECT_TRUE(plain.relays("#far", "bob", "hello"));
 }
 
 TEST(NocNames, SlowDownAndCountOnlyWork) {

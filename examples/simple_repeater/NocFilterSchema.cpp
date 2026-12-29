@@ -28,7 +28,8 @@ constexpr uint8_t Unreadable = 0x1A;
 constexpr uint8_t Allowance = 0x1B;
 constexpr uint8_t Route = 0x1C;
 constexpr uint8_t CountOnly = 0x1D;
-constexpr uint8_t LastField = CountOnly;
+constexpr uint8_t IgnoreCaps = 0x1E;
+constexpr uint8_t LastField = IgnoreCaps;
 constexpr uint32_t LeaseUnitMillis = 15 * 60 * 1000;
 constexpr size_t MaxUpdates =
     (mesh::noc::MaxPayloadSize - mesh::noc::SignatureSize - mesh::noc::HeaderSize) / 3 + 2;
@@ -132,7 +133,7 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
     const size_t length = fields[1];
     fields += 2;
     size -= 2;
-    if (packetRule && (tag < 4 || tag == 7 || tag == 0x12 || (tag >= ShadowFresh && tag <= ExactNames))) return Decode::Skip;
+    if (packetRule && (tag < 4 || tag == 7 || tag == 0x12 || (tag >= ShadowFresh && tag <= ExactNames) || tag == IgnoreCaps)) return Decode::Skip;
     if (!packetRule && ((tag >= 8 && tag <= 10) || tag == 0x13 || tag == Route)) return Decode::Skip;
 
     switch (tag) {
@@ -289,7 +290,7 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
         break;
       case LiteralText:
         if (length < 2 || length > sizeof(rule.text) || fields[0] < 1 ||
-            fields[0] > 2 || memchr(fields + 1, 0, length - 1)) return Decode::Skip;
+            fields[0] > 3 || memchr(fields + 1, 0, length - 1)) return Decode::Skip;
         match.literalMode = fields[0];
         memcpy(rule.text, fields + 1, length - 1);
         break;
@@ -335,6 +336,10 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
         if (length != 0) return Decode::Skip;
         match.countOnly = true;
         break;
+      case IgnoreCaps:
+        if (length != 0) return Decode::Skip;
+        match.ignoreCaps = true;
+        break;
       default:
         return Decode::Skip;
     }
@@ -348,7 +353,7 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
   const bool stops = rule.action == FILTER_ACT_DROP;
   if (has(CountOnly) && (!stops || has(ShadowFresh) || has(RenewOnDrop))) return Decode::Skip;
   // What rules on encrypted messages can't be combined with: anything that needs them read.
-  constexpr uint32_t NeedsReading = these(1, 2, 3, 7, 9, 10, 0x12, 0x13, ShadowFresh, LiteralText, ExactNames);
+  constexpr uint32_t NeedsReading = these(1, 2, 3, 7, 9, 10, 0x12, 0x13, ShadowFresh, LiteralText, ExactNames, IgnoreCaps);
   if (has(RepeatedBlock) && (!stops || !has(6) || match.onlyNewNames || any(NeedsReading | these(Unreadable)))) return Decode::Skip;
   if (has(Unreadable)) {
     const bool fromHere = has(5) && !rule.hops.lo && !rule.hops.hi && !(rule.hops.flags & FILTER_IV_HI_ANY);   // 05 = 00 00
@@ -358,12 +363,14 @@ Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
   }
   if (has(Allowance)) {
     if (!stops || !has(4) || any(these(10, ShadowFresh, RenewOnDrop))) return Decode::Skip;
-    if (match.onlyNewNames && (packetRule || any(these(2, 6, 0x12, LiteralText, ExactNames)))) return Decode::Skip;
+    if (match.onlyNewNames && (packetRule || any(these(2, 6, 0x12, LiteralText, ExactNames, IgnoreCaps)))) return Decode::Skip;
   }
   if ((has(EntryRelay) && has(0x0E)) || (has(2) && has(0x12)) ||
       (has(6) && has(0x13)) || (rule.action == FILTER_ACT_FORWARD && (has(4) || has(10)))) {
     return Decode::Skip;
   }
+  // 1E folds only what the NOC code matches itself (16, 17): never the filter's own 02, 03 and 12.
+  if (has(IgnoreCaps) && (!any(these(LiteralText, ExactNames)) || any(these(2, 3, 0x12)))) return Decode::Skip;
   if ((has(3) && match.literalMode) ||
       ((has(2) || has(0x12)) && match.nameBytes) ||
       (match.shadowFresh && (rule.action != FILTER_ACT_DROP || rule.throttle || rule.prob || match.renewUnits)) ||
@@ -791,6 +798,22 @@ bool NocFilterSchema::customText(int index) const {
   return _slots[_ordered[index]].match.literalMode != 0;
 }
 
+// ASCII only: A-Z equal a-z, every other byte (UTF-8 included) must be equal as it is.
+static inline uint8_t foldAscii(uint8_t c) { return (c >= 'A' && c <= 'Z') ? c + ('a' - 'A') : c; }
+static bool sameBytes(const char* a, const char* b, size_t n, bool fold) {
+  if (!fold) return memcmp(a, b, n) == 0;
+  for (size_t i = 0; i < n; ++i) if (foldAscii(a[i]) != foldAscii(b[i])) return false;
+  return true;
+}
+static bool containsBytes(const char* text, const char* needle, bool fold) {
+  if (!fold) return strstr(text, needle) != nullptr;
+  const size_t n = strlen(needle);
+  for (size_t at = 0, left = strlen(text); n <= left; ++at, --left) {
+    if (sameBytes(text + at, needle, n, true)) return true;
+  }
+  return false;
+}
+
 bool NocFilterSchema::matchesContent(int index, const char* sender, const char* text,
                                     uint64_t now) const {
   const Slot& slot = _slots[_ordered[index]];
@@ -801,7 +824,7 @@ bool NocFilterSchema::matchesContent(int index, const char* sender, const char* 
     bool found = false;
     for (size_t offset = 0; offset < match.nameBytes;) {
       const uint8_t n = slot.rule.sender[offset++];
-      if (length == n && memcmp(sender, slot.rule.sender + offset, n) == 0) {
+      if (length == n && sameBytes(sender, slot.rule.sender + offset, n, match.ignoreCaps)) {
         found = true;
         break;
       }
@@ -811,8 +834,11 @@ bool NocFilterSchema::matchesContent(int index, const char* sender, const char* 
   }
   if (match.literalMode) {
     if (!text) return false;
-    if (match.literalMode == 1 && !strstr(text, slot.rule.text)) return false;
-    if (match.literalMode == 2 && strncmp(text, slot.rule.text, strlen(slot.rule.text)) != 0) return false;
+    const size_t wanted = strlen(slot.rule.text);
+    const bool fold = match.ignoreCaps;
+    if (match.literalMode == 1 && !containsBytes(text, slot.rule.text, fold)) return false;
+    if (match.literalMode == 2 && (strlen(text) < wanted || !sameBytes(text, slot.rule.text, wanted, fold))) return false;
+    if (match.literalMode == 3 && (strlen(text) != wanted || !sameBytes(text, slot.rule.text, wanted, fold))) return false;
   }
   if (match.onlyNewNames) {
     const uint32_t seconds = now / 1000;
