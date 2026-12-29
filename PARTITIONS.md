@@ -22,8 +22,8 @@ Standard MeshCore changed how it divides the storage on these boards after those
 - **Save the key first anyway,** in case something goes wrong. Over the USB console,
   run `get prv.key` and keep the result somewhere private. Anyone who has it can pose
   as your repeater. Note your settings, admin list and regions too.
-- Over USB, use the **merged** file. Over Wi-Fi, use the one without `merged` in its
-  name.
+- Over USB, use our `--esp32.bin` file. Over Wi-Fi, use the `--esp32-wifi-update.bin` file. Standard
+  MeshCore's USB files have `merged` in their name, and its Wi-Fi files don't.
 
 <!-- bbn-0.3.x:start: only for BBN Brew. No other release needs this section. -->
 ## Coming from BBN Brew 0.3.x
