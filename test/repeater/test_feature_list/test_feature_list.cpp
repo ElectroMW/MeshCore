@@ -20,6 +20,7 @@ struct Probe : public RepeaterFeature {
 }
 
 RepeaterFeature& nocFeature() { static Probe p("noc"); return p; }
+RepeaterFeature& nocNamesFeature() { static Probe p("nocNames"); return p; }
 RepeaterFeature& filterFeature() { static Probe p("filter"); return p; }
 RepeaterFeature& relayProtection() { static Probe p("relay"); return p; }
 RepeaterFeature& trafficFeature() { static Probe p("traffic"); return p; }
@@ -31,11 +32,12 @@ TEST(FeatureList, EveryFeatureIsInTheListAndInTheRightOrder) {
   mesh::Packet packet;
   order.clear();
   EXPECT_TRUE(features.allowForward(&packet));
-  ASSERT_GE(order.size(), 5u);
+  ASSERT_GE(order.size(), 6u);
   EXPECT_EQ(order[0], "noc");
   EXPECT_EQ(order[1], "relay");   // before anything that saves airtime
-  EXPECT_EQ(order[2], "filter");  // decides before airtime control counts
-  for (const char* want : {"noc", "relay", "filter", "traffic", "clock"}) {
+  EXPECT_EQ(order[2], "nocNames"); // directly above the filter: hears every group text it reads
+  EXPECT_EQ(order[3], "filter");  // decides before airtime control counts
+  for (const char* want : {"noc", "relay", "nocNames", "filter", "traffic", "clock"}) {
     int count = 0;
     for (const std::string& n : order) count += (n == want);
     EXPECT_EQ(count, 1) << want << " must be in the list exactly once";
