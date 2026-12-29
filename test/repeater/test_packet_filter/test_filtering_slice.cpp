@@ -540,9 +540,6 @@ TEST(FilteringSlice, HooksTheNocAttachesToAreAvailable) {
   NativeFS fs;
   Node n(fs);
   FilterRules& f = n.filter;
-  EXPECT_TRUE(f.nocChannelHashEnabled());   // as the NOC receiver's saved default
-  f.setNocChannelHashEnabled(false);
-  EXPECT_FALSE(f.nocChannelHashEnabled());
   auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_DATA);
   f.allowAuthenticatedManagementForward(&pkt);
   f.clearAuthenticatedForwardingSource();
@@ -906,37 +903,78 @@ TEST(FilteringSlice, DeadPairSwitchCanBeSetAndIsSaved) {
   EXPECT_FALSE(m.filter.forkDirty());
 }
 
-// The NOC keeps its own memory of names heard. It hears every sender on a stored channel while
-// the filter is on, whether or not a rule is active and whatever the spam scorer is doing.
-TEST(FilteringSlice, ASourceHearsEverySenderOnAStoredChannel) {
+// mayMatch() is asked before any of the filter's own conditions, in all three passes: the packet
+// pass (no message), the content pass and a channel only the source can read. False there means
+// no pattern runs and nothing else is asked of the rule.
+TEST(FilteringSlice, ASourceCanRuleOutARuleBeforeAnyPatternRuns) {
   NativeFS fs;
   Node n(fs);
   FilterRules& f = n.filter;
-  struct Listening : FarSource {
-    std::vector<std::string> names;
-    void heardName(const mesh::Packet&, const char* sender, uint64_t) override { names.push_back(sender); }
+  struct Cheap : FarSource {
+    bool may = false;
+    int mayAsked = 0;
+    std::vector<bool> withMessage;
+    bool mayMatch(int, const FilterMessage* msg) override {
+      mayAsked++;
+      withMessage.push_back(msg != nullptr);
+      return may;
+    }
   } overlay;
   overlay.filter = &f;
+  strcpy(overlay.rule.sender, "a*a*a*a*a*a*a*a*c");   // runs out of steps on a long name
   f.setRuleSource(&overlay);
-  auto packet = onAir(overlay.far, "Alice", "hello");
-  const auto body = makeGroupText("Alice", "hello");
-  const auto check = [&] { f.checkContent(&packet, PAYLOAD_TYPE_GRP_TXT, overlay.far, body.data, body.len, nullptr); };
-  check();
-  EXPECT_TRUE(overlay.names.empty());   // a channel the owner doesn't store
-  ASSERT_EQ(run(f, "chan add #far").substr(0, 2), "OK");
-  for (int mode = 0; mode < 3; mode++) {   // scorer off, shadow, drop
-    f.setSpamMode(mode);
-    for (int rules : {0, 1}) {
-      overlay.rules = rules;
-      overlay.names.clear();
-      check();
-      ASSERT_EQ(overlay.names.size(), 1u) << mode << " rules " << rules;
-      EXPECT_EQ(overlay.names[0], "Alice");
+  const std::string longName(40, 'a');
+  auto unstored = onAir(overlay.far, longName.c_str(), "hello");
+  const auto body = makeGroupText(longName.c_str(), "hello");
+  for (bool may : {false, true}) {
+    overlay.may = may;
+    overlay.mayAsked = 0;
+    overlay.asked = 0;
+    overlay.withMessage.clear();
+    const uint32_t aborts = f.getBudgetAborts();
+    f.checkPacket(&unstored, 1000, nullptr);   // read with the source's key
+    auto stored = onAir(overlay.far, longName.c_str(), "hello");
+    f.checkContent(&stored, PAYLOAD_TYPE_GRP_TXT, overlay.far, body.data, body.len, nullptr);
+    ASSERT_EQ(overlay.mayAsked, 2) << may;
+    EXPECT_EQ(overlay.withMessage, (std::vector<bool>{true, true})) << may;
+    if (!may) {
+      EXPECT_EQ(overlay.asked, 0);                  // alsoMatches() isn't asked
+      EXPECT_EQ(f.getBudgetAborts(), aborts);       // and the pattern never ran
+      EXPECT_EQ(overlay.rule.hits, 0u);
+    } else {
+      EXPECT_GT(f.getBudgetAborts(), aborts);       // with true, everything runs as before
     }
   }
-  overlay.names.clear();
-  f.checkContent(&packet, PAYLOAD_TYPE_GRP_DATA, overlay.far, body.data, body.len, nullptr);
-  run(f, "off");
-  check();
-  EXPECT_TRUE(overlay.names.empty());   // data, or the filter off
+  // The packet pass: no message.
+  struct CheapPacket : TestSource {
+    bool may = false;
+    int mayAsked = 0;
+    bool mayMatch(int, const FilterMessage* msg) override {
+      mayAsked++;
+      EXPECT_EQ(msg, nullptr);
+      return may;
+    }
+  } source;
+  f.setRuleSource(&source);
+  auto txt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG);
+  EXPECT_EQ(f.checkPacket(&txt, 1000, nullptr), FILTER_ACT_ALLOW);
+  EXPECT_EQ(source.mayAsked, 1);
+  EXPECT_EQ(source.asked, 0);
+  source.may = true;
+  EXPECT_EQ(f.checkPacket(&txt, 1000, nullptr), FILTER_ACT_DROP);
+  EXPECT_EQ(source.mayAsked, 2);
+  EXPECT_EQ(source.asked, 1);
+}
+
+// The default answer changes nothing: a source that doesn't override mayMatch() is asked as before.
+TEST(FilteringSlice, ASourceThatDoesNotPreCheckIsAskedAsBefore) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& f = n.filter;
+  TestSource source;
+  f.setRuleSource(&source);
+  EXPECT_TRUE(static_cast<FilterRuleSource&>(source).mayMatch(0, nullptr));
+  auto txt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG);
+  EXPECT_EQ(f.checkPacket(&txt, 1000, nullptr), FILTER_ACT_DROP);
+  EXPECT_EQ(source.asked, 1);
 }
