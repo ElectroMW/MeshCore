@@ -266,7 +266,7 @@ TEST_F(NocFilterTest, NamedChannelAndHashRulesUseSeparateMatchingPaths) {
   EXPECT_EQ(filter.checkPacket(&group, millis(), nullptr), FILTER_ACT_DROP);
   group.payload[0] = 0x55;
   EXPECT_EQ(filter.checkPacket(&group, millis(), nullptr), FILTER_ACT_ALLOW);
-  filter.setNocChannelHashEnabled(false);
+  handler.setChannelHash(false);   // as `noc chanhash off` does
   group.payload[0] = 0xC3;
   EXPECT_EQ(filter.checkPacket(&group, millis(), nullptr), FILTER_ACT_ALLOW);
 }
@@ -488,9 +488,9 @@ TEST_F(NocFilterTest, LeaseEndpointsAndOrderOnlyRenewalKeepCountersAndThrottle) 
   ASSERT_EQ(send(throttle(0x80, 4), Epoch + 2), Result::Applied);
   EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_ALLOW);
   EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);
-  const auto hits = handler.ruleAt(0)->hits;
+  const auto hits = handler.hitsAt(0);
   ASSERT_EQ(send(throttle(0x20, 8), Epoch + 3), Result::Applied);
-  EXPECT_EQ(handler.ruleAt(0)->hits, hits);
+  EXPECT_EQ(handler.hitsAt(0), hits);
   EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_DROP);
 }
 
@@ -546,17 +546,21 @@ TEST_F(NocFilterTest, AdvertOriginRequiresExactVerifiedKeyAndCanHaveAHopRange) {
   auto advert = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT, 64);
   memcpy(advert.payload, signer.key, sizeof(signer.key));
   EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_ALLOW);
-  filter.recordAuthenticatedForwardingSource(&advert, signer.key);
+  handler.receiving(true);
+  handler.advertVerified(&advert);   // as NocFeature::onAdvert does
   EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_DROP);
-  filter.clearAuthenticatedForwardingSource();
+  handler.receiving(false);
+  EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_ALLOW);   // only for its receive
+  handler.receiving(true);
   memcpy(advert.payload, other.key, sizeof(other.key));
-  filter.recordAuthenticatedForwardingSource(&advert, other.key);
+  handler.advertVerified(&advert);
   EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_ALLOW);
 
   auto relayed = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT, 64, 1, 1);
   memcpy(relayed.payload, signer.key, sizeof(signer.key));
-  filter.recordAuthenticatedForwardingSource(&relayed, signer.key);
+  handler.advertVerified(&relayed);
   EXPECT_EQ(filter.checkPacket(&relayed, millis(), nullptr), FILTER_ACT_ALLOW);
+  handler.receiving(false);
 }
 
 TEST_F(NocFilterTest, ThrottlesVerifiedAdvertsPerOriginAndRequestsAsAnAggregate) {
@@ -565,7 +569,7 @@ TEST_F(NocFilterTest, ThrottlesVerifiedAdvertsPerOriginAndRequestsAsAnAggregate)
   auto advert = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT, 64);
   for (const auto* signerKey : {signer.key, other.key}) {
     memcpy(advert.payload, signerKey, PUB_KEY_SIZE);
-    filter.recordAuthenticatedForwardingSource(&advert, signerKey);
+    handler.advertVerified(&advert);
     EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_ALLOW);
     EXPECT_EQ(filter.checkPacket(&advert, millis(), nullptr), FILTER_ACT_DROP);
   }
@@ -585,12 +589,14 @@ TEST_F(NocFilterTest, FeedCannotDropAnAuthenticatedNocPacket) {
   ASSERT_EQ(send(all({0xE3, 5, 0x31, 8, 2, 0x40, 0})), Result::Applied);
   auto packet = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_DATA, 64);
   EXPECT_EQ(filter.checkPacket(&packet, millis(), nullptr), FILTER_ACT_DROP);
-  filter.allowAuthenticatedManagementForward(&packet);
+  handler.receiving(true);
+  handler.partChecked(&packet, {nullptr, 0, true, false});   // as NocFeature does for a fresh part
   EXPECT_EQ(filter.checkPacket(&packet, millis(), nullptr), FILTER_ACT_ALLOW);
 
   mesh::GroupChannel channel{};
   uint8_t data[MAX_PACKET_PAYLOAD] = {};
   EXPECT_EQ(filter.checkContent(&packet, PAYLOAD_TYPE_GRP_DATA, channel, data, 64, nullptr), FILTER_ACT_ALLOW);
+  handler.receiving(false);
   filter.clearAuthenticatedForwardingSource();
   filter.clearContentVerdict();
   EXPECT_EQ(filter.checkPacket(&packet, millis(), nullptr), FILTER_ACT_DROP);
@@ -627,6 +633,69 @@ TEST_F(NocFilterTest, LiteralAndNameListRequireDecryptedText) {
   char reply[CLI_REPLY_BUFFER_MAX];
   handler.formatRuleStatus("1", reply);
   EXPECT_NE(strstr(reply, "schema=01 id=31 drops=1"), nullptr);
+}
+
+// Field 17's names share NocRuleMatch::data with 13, 09, 19 and 1A (and sit above 07's name).
+// Sharing refuses no rule: the decoder already leaves out every rule that has 17 and one of
+// those, for reasons of its own, and 07 with 17 at their longest keeps both whole.
+TEST_F(NocFilterTest, FieldSeventeensNamesNeverShareARuleWithTheFieldsThatUseTheirSpace) {
+  const std::vector<uint8_t> names{0x17, 4, 3, 'B', 'o', 'b'};
+  const std::vector<uint8_t> key(32, 0x5A);
+  std::vector<uint8_t> origin{0x09, 32};
+  origin.insert(origin.end(), key.begin(), key.end());
+  const std::vector<uint8_t> nodes{0x13, 3, 1, 1, 0xAB};
+  const std::vector<uint8_t> blocks{0x19, 5, 4, 1, 2, 3, 4};
+  std::vector<uint8_t> spared{0x1A, 6, 1, 4, '#', 'f', 'a', 'r'};
+  const std::vector<uint8_t> tag{0x06, 1, 0x3F};
+  const std::vector<uint8_t> text{0x08, 2, 0x20, 0};   // E3 on group text
+  const auto rule = [](uint8_t kind, std::initializer_list<std::vector<uint8_t>> parts) {
+    std::vector<uint8_t> fields{0x31};                 // id 31
+    if (kind == 0xE0 && parts.begin()->front() != 0x06) fields = {0x31, 0x01, 1, 1};   // on Public
+    for (const auto& part : parts) fields.insert(fields.end(), part.begin(), part.end());
+    std::vector<uint8_t> target{0, uint8_t(fields.size() + 2), kind, uint8_t(fields.size())};
+    target.insert(target.end(), fields.begin(), fields.end());
+    return target;
+  };
+  uint32_t revision = Epoch;
+  // Every placement the wire allows: 17 is a group-text field (E0 only), 13 and 09 are packet
+  // fields (E3 only), 19 and 1A need the message unread, so never come with 17.
+  for (const auto& target : {rule(0xE0, {names, nodes}), rule(0xE3, {text, names, nodes}),
+                             rule(0xE0, {names, origin}), rule(0xE3, {text, names, origin}),
+                             rule(0xE0, {tag, names, blocks}), rule(0xE0, {tag, blocks, names}),
+                             rule(0xE0, {tag, names, spared}), rule(0xE0, {tag, spared, names}),
+                             rule(0xE3, {text, tag, names, blocks}), rule(0xE3, {text, tag, spared, names})}) {
+    leavesOut(target, revision++);
+    EXPECT_EQ(handler.ruleCount(millis()), 0);
+  }
+
+  // 07 at its longest (31 bytes) and 17 at its longest (31 bytes) in one rule: both whole.
+  std::string channelName = "#" + std::string(30, 'c');
+  const std::string longName(30, 'N');
+  std::vector<uint8_t> named{0x07, uint8_t(channelName.size())};
+  named.insert(named.end(), channelName.begin(), channelName.end());
+  std::vector<uint8_t> longest{0x17, 31, 30};
+  longest.insert(longest.end(), longName.begin(), longName.end());
+  std::vector<uint8_t> fields{0x31};
+  fields.insert(fields.end(), named.begin(), named.end());
+  fields.insert(fields.end(), longest.begin(), longest.end());
+  std::vector<uint8_t> target{0, uint8_t(fields.size() + 2), 0xE0, uint8_t(fields.size())};
+  target.insert(target.end(), fields.begin(), fields.end());
+  ASSERT_EQ(send(target, revision++), Result::Applied);
+  EXPECT_EQ(handler.skippedRules(), 0u);
+  ASSERT_EQ(handler.ruleCount(millis()), 1);
+  mesh::GroupChannel channel{};
+  deriveChannelKey(channelName.c_str(), channel.secret, channel.hash);
+  const auto verdict = [&](const char* name) {
+    auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+    const auto body = makeGroupText(name, "hello");
+    return filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, channel, body.data, body.len, nullptr);
+  };
+  EXPECT_EQ(verdict(longName.c_str()), FILTER_ACT_DROP);
+  EXPECT_EQ(verdict((longName + "N").c_str()), FILTER_ACT_ALLOW);
+  EXPECT_EQ(verdict(longName.substr(1).c_str()), FILTER_ACT_ALLOW);
+  channelName[1] = 'd';   // the name the rule is for, not one like it (the native SHA-256 is a stand-in)
+  deriveChannelKey(channelName.c_str(), channel.secret, channel.hash);
+  EXPECT_EQ(verdict(longName.c_str()), FILTER_ACT_ALLOW);
 }
 
 TEST_F(NocFilterTest, InvalidAdditiveFieldsLeaveOutOnlyTheirOwnRule) {
@@ -675,17 +744,17 @@ TEST_F(NocFilterTest, ShadowFreshCountsOnlyAfterWarmupAndNeverDrops) {
     return filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, channel, text.data, text.len, nullptr);
   };
   EXPECT_EQ(verdict("No memory"), FILTER_ACT_ALLOW);
-  EXPECT_EQ(handler.ruleAt(0)->hits, 0u);
+  EXPECT_EQ(handler.hitsAt(0), 0u);
   filter.setSpamMode(1);
   EXPECT_EQ(verdict("Known"), FILTER_ACT_ALLOW);
-  EXPECT_EQ(handler.ruleAt(0)->hits, 0u);
+  EXPECT_EQ(handler.hitsAt(0), 0u);
   g_mock_millis += (SPAM_WARMUP_S + 1) * 1000;
   EXPECT_EQ(verdict("Known"), FILTER_ACT_ALLOW);
   ASSERT_EQ(send(rule, Epoch + 1), Result::Applied);
   EXPECT_EQ(verdict("Known"), FILTER_ACT_ALLOW);
-  EXPECT_EQ(handler.ruleAt(0)->hits, 0u);
+  EXPECT_EQ(handler.hitsAt(0), 0u);
   EXPECT_EQ(verdict("New name"), FILTER_ACT_ALLOW);
-  EXPECT_EQ(handler.ruleAt(0)->hits, 1u);
+  EXPECT_EQ(handler.hitsAt(0), 1u);
   char reply[CLI_REPLY_BUFFER_MAX];
   handler.formatRuleStatus("", reply);
   EXPECT_NE(strstr(reply, "shadow=1"), nullptr);
@@ -752,6 +821,63 @@ TEST_F(NocFilterTest, RefreshOfANonRenewingRuleStillResetsToItsOwnLease) {
   ASSERT_EQ(send(shorter, Epoch + 1), Result::Applied);
   g_mock_millis = 2 * unit;
   EXPECT_EQ(packet(PAYLOAD_TYPE_REQ), FILTER_ACT_ALLOW);
+}
+
+
+// A feed's let-through spares a packet only from its own publisher's later rules. Another
+// publisher's block still applies, and the next packet starts without the let-through.
+TEST_F(NocFilterTest, ALetThroughSparesOnlyItsOwnPublishersLaterRules) {
+  ASSERT_TRUE(receiver.addPublisher(other.key));
+  // Ours: requests that came from here are let through (order 10), every request is blocked (20).
+  ASSERT_EQ(send(all({0xE3, 15, 0x01, 8, 2, 1, 0, 0x0C, 1, 1, 0x0D, 1, 0x10, 5, 2, 0, 0,
+                      0xE3, 8, 0x02, 8, 2, 1, 0, 0x0D, 1, 0x20})), Result::Applied);
+  // Theirs: every request is blocked (30).
+  ASSERT_EQ(send(all({0xE3, 8, 0x03, 8, 2, 1, 0, 0x0D, 1, 0x30}), Epoch, nullptr, &other), Result::Applied);
+  ASSERT_EQ(handler.ruleCount(millis()), 3);
+
+  auto here = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ, 10, 1, 0);
+  EXPECT_EQ(filter.checkPacket(&here, millis(), nullptr, 10), FILTER_ACT_DROP);
+  EXPECT_EQ(handler.hitsAt(0), 1u);   // the let-through
+  EXPECT_EQ(handler.hitsAt(1), 0u);   // our block is spared
+  EXPECT_EQ(handler.hitsAt(2), 1u);   // theirs is not
+
+  auto relayed = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ, 10, 1, 1);
+  EXPECT_EQ(filter.checkPacket(&relayed, millis(), nullptr, 10), FILTER_ACT_DROP);
+  EXPECT_EQ(handler.hitsAt(1), 1u);   // a new packet: our block applies again
+
+  char reply[CLI_REPLY_BUFFER_MAX];
+  handler.formatRuleStatus("1", reply);
+  EXPECT_NE(std::string(reply).find("forwards=1"), std::string::npos) << reply;
+}
+
+// What the filter is handed for a rule on the message's content holds none of it: no
+// channel set and no pattern. The literal and the names stay with the NOC, and before the
+// message is read such a rule matches nothing.
+TEST_F(NocFilterTest, ContentRulesNeverMatchBeforeTheMessageIsRead) {
+  ASSERT_NE(filter.addChannel("Public", MESHCORE_PUBLIC_PSK_HEX), nullptr);
+  ASSERT_EQ(send(all({0xE0, 11, 0x31, 1, 1, 1, 0x16, 5, 1, 's', 'p', 'a', 'm',
+                      0xE0, 14, 0x32, 7, 5, '#', 't', 'e', 's', 't', 0x17, 4, 3, 'B', 'o', 'b'})),
+            Result::Applied);
+  ASSERT_EQ(handler.ruleCount(millis()), 2);
+  for (int i = 0; i < 2; ++i) {
+    const FilterRule* rule = handler.adapter().source().at(i);
+    EXPECT_FALSE(rule->chan_flags & FILTER_CHANFLG_MASK_SET) << i;
+    EXPECT_EQ(rule->chan_mask, 0u) << i;
+    EXPECT_EQ(rule->sender[0], 0) << i;
+    EXPECT_EQ(rule->text[0], 0) << i;
+  }
+  for (uint8_t tag : {uint8_t(0x11), uint8_t(0xD9)}) {
+    auto unread = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, 35);
+    unread.payload[0] = tag;
+    EXPECT_EQ(filter.checkPacket(&unread, millis(), nullptr, 10), FILTER_ACT_ALLOW) << int(tag);
+  }
+  EXPECT_EQ(handler.hitsAt(0), 0u);
+  EXPECT_EQ(handler.hitsAt(1), 0u);
+  // Read, the message meets them.
+  const auto channel = channelFromStore(filter, filter.indexOfChannel("Public"));
+  auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  const auto text = makeGroupText("Alice", "buy spam now");
+  EXPECT_EQ(filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, channel, text.data, text.len, nullptr), FILTER_ACT_DROP);
 }
 
 }  // namespace
