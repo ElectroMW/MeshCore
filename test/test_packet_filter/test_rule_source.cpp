@@ -266,3 +266,73 @@ TEST_F(RuleSourceTest, RemovingTheSourceStopsItsRules) {
   EXPECT_EQ(filter.checkPacket(&adv, 0, nullptr), FILTER_ACT_ALLOW);
   EXPECT_EQ(src.counts, 0);
 }
+
+// mayMatch() is asked before anything the filter checks: a rule it rules out runs none of its
+// patterns, isn't asked alsoMatches() and doesn't match. It sees the message alsoMatches() would.
+namespace {
+struct PreCheckSource : RecordingSource {
+  std::vector<bool> may;
+  std::vector<int> mayAsked;
+  std::vector<const FilterMessage*> mayMsgs;
+  bool mayMatch(int index, const FilterMessage* msg) override {
+    mayAsked.push_back(index);
+    mayMsgs.push_back(msg);
+    return may[index];
+  }
+};
+}  // namespace
+
+TEST_F(RuleSourceTest, MayMatchFalseRulesOutBeforeAnyPatternRuns) {
+  PreCheckSource ps;
+  filter.setRuleSource(&ps);
+  // A pattern that backtracks hard on a long name: the regex budget shows whether it ran.
+  ASSERT_EQ(cli(filter, "add type=txt sender=a*a*a*a*a*a*a*a*c").substr(0, 3), "OK ");
+  ps.rules.push_back(*filter.getRule(filter.getNumRules() - 1));
+  filter.delRule(filter.getNumRules() - 1);
+  ps.also.push_back(true);
+  ps.may.push_back(false);
+  const std::string name(40, 'a');
+  auto p = makeGroupText(name.c_str(), "hello");
+  auto grp = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, p.len);
+  const uint32_t aborts = filter.getBudgetAborts();
+  EXPECT_EQ(content(grp, p), FILTER_ACT_ALLOW);
+  EXPECT_EQ(ps.mayAsked, std::vector<int>({0}));
+  ASSERT_NE(ps.mayMsgs[0], nullptr);
+  EXPECT_STREQ(ps.mayMsgs[0]->sender, name.c_str());
+  EXPECT_TRUE(ps.asked.empty());
+  EXPECT_EQ(filter.getBudgetAborts(), aborts);
+  EXPECT_EQ(ps.rules[0].hits, 0u);
+  // Allowed, the same rule runs its pattern as before.
+  ps.may[0] = true;
+  auto grp2 = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, p.len);
+  content(grp2, p);
+  EXPECT_EQ(ps.asked, std::vector<int>({0}));
+  EXPECT_GT(filter.getBudgetAborts(), aborts);
+  filter.setRuleSource(&src);
+}
+
+TEST_F(RuleSourceTest, MayMatchIsAskedInThePacketPassWithNoMessage) {
+  PreCheckSource ps;
+  filter.setRuleSource(&ps);
+  expectOk(filter, "add type=advert");
+  ps.rules.push_back(*filter.getRule(0));
+  filter.delRule(0);
+  ps.rules.push_back(ps.rules[0]);
+  ps.also = {true, true};
+  ps.may = {false, true};
+  auto adv = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT);
+  EXPECT_EQ(filter.checkPacket(&adv, 0, nullptr), FILTER_ACT_DROP);
+  EXPECT_EQ(ps.mayAsked, std::vector<int>({0, 1}));
+  EXPECT_EQ(ps.mayMsgs, std::vector<const FilterMessage*>({nullptr, nullptr}));
+  EXPECT_EQ(ps.asked, std::vector<int>({1}));   // rule 0 never reached alsoMatches()
+  EXPECT_EQ(ps.applied_idx, std::vector<int>({1}));
+  filter.setRuleSource(&src);
+}
+
+// A source without mayMatch() is asked exactly as before.
+TEST_F(RuleSourceTest, ASourceWithoutMayMatchIsUnchanged) {
+  addSourceRule("type=advert");
+  auto adv = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT);
+  EXPECT_EQ(filter.checkPacket(&adv, 0, nullptr), FILTER_ACT_DROP);
+  EXPECT_EQ(src.asked, std::vector<int>({0}));
+}

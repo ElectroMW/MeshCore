@@ -240,6 +240,10 @@ class FilterRuleSource {
 public:
   virtual int count(uint64_t now) = 0;          // start of one evaluation pass
   virtual FilterRule* at(int index) = 0;
+  // Asked first, before any condition the filter checks (so before any sender= or text= pattern
+  // runs). False rules the rule out for this message cheaply; it doesn't match. `msg` is null in
+  // the packet pass. Optional: by default every rule may match.
+  virtual bool mayMatch(int index, const FilterMessage* msg) { return true; }
   // Asked last, after every condition the filter knows matched, before the prob roll and the
   // throttle. `msg` is null in the packet pass. Pure virtual: a source must say how its own
   // conditions decide; there is no "match by default".

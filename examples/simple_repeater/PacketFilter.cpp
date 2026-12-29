@@ -605,7 +605,7 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
     const int n = source->count(now);
     for (int i = 0; i < n; i++) {
       FilterRule* r = source->at(i);
-      if (!matches(r) || !source->alsoMatches(i, pkt_hash, nullptr, now)) continue;
+      if (!source->mayMatch(i, nullptr) || !matches(r) || !source->alsoMatches(i, pkt_hash, nullptr, now)) continue;
       if (decideMatch(r, pkt_hash, now, est_air_ms, action)) {
         source->applied(i, pkt, action, now);
         break;
@@ -700,7 +700,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
     const int n = source->count(now);
     for (int i = 0; i < n; i++) {
       FilterRule* r = source->at(i);
-      if (!matches(r) || !source->alsoMatches(i, pkt_hash, &msg, now)) continue;
+      if (!source->mayMatch(i, &msg) || !matches(r) || !source->alsoMatches(i, pkt_hash, &msg, now)) continue;
       if (decideMatch(r, pkt_hash, now, est_air_ms, verdict)) {
         rule_decided = true;
         source->applied(i, pkt, verdict, now);

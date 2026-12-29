@@ -1143,6 +1143,10 @@ this section if you write firmware.
 - **Same matcher.** A source hands over ordinary `FilterRule`s; every
   condition means what it means in `filter add`. Rules with `chan=`,
   `sender=` or `text=` decide only on decrypted group traffic, as usual.
+- **A cheap first look.** `mayMatch()`, if the source has one, is asked
+  first, before any condition the filter checks. False means the rule doesn't
+  match this message, and none of its patterns run. It gets the same message
+  as `alsoMatches()`, or null in the packet pass.
 - **The source's own say.** `alsoMatches()` is asked last, after every
   condition the filter knows has matched and before the `prob=` roll and the
   `throttle=` gate. It gets the sender, text and channel in the content pass,
