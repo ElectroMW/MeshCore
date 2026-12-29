@@ -7,6 +7,23 @@
 #include "NocHost.h"
 #include "NocFeedRules.h"
 
+// A record the core leaves to a module of the build: E1, the spam setting, which only schema 02's
+// side has (NocSpamLeases). The core finds it in a part, at most one a part, and keeps nothing of
+// it. Without a module the record isn't known, and the part is refused as before.
+class NocRecordModule {
+public:
+  // Before anything in the part is applied. `value` is the record's two bytes. Accept, Skip (only
+  // this record is left out) or Invalid (the whole part is refused). Nothing is kept yet.
+  virtual NocHost::Field checkRecord(const uint8_t* publisher, const uint8_t* value) = 0;
+  // The part has been applied: keep what checkRecord() accepted last.
+  virtual void commitRecord(const uint8_t* publisher, const uint8_t* value) = 0;
+  // The publisher is no longer trusted.
+  virtual void publisherRemoved(const uint8_t* publisher) = 0;
+
+protected:
+  ~NocRecordModule() = default;
+};
+
 // Names heard on channels the owner stores, for 1B's who = 1. RAM only: empty after a restart.
 // A name is established once heard twice at least PromoteAfter apart, and until then it is on
 // probation. A new name takes a free place or the oldest on probation, never an established
@@ -99,19 +116,8 @@ protected:
     uint16_t slots;           // the rules that let it through
   };
 
-  // E1 (schema 02): one publisher's spam setting, each half with a lease of its own.
-  struct SpamLease {
-    uint64_t modeExpires;
-    uint64_t thresholdExpires;
-    uint8_t publisher[mesh::noc::PublicKeySize];
-    uint8_t mode;
-    uint8_t threshold;
-    uint8_t modeAt(uint64_t now) const { return modeExpires > now ? mode : 0; }
-    uint8_t thresholdAt(uint64_t now) const { return thresholdExpires > now ? threshold : 0; }
-    bool active(uint64_t now) const { return modeAt(now) || thresholdAt(now); }
-  };
-
   NocHost* _host;
+  NocRecordModule* _module;      // E1's, on schema 02's side
   uint64_t _nextExpiry;          // UINT64_MAX with no rule
   Slot _slots[MaxRules];
   int _ruleCount;
@@ -122,7 +128,6 @@ protected:
   RepeaterAllowance _repeaters[16];
   Passed _passed[16];
   uint8_t _nextPassed;
-  SpamLease _spam[mesh::noc::MaxPublishers];
   NocNameMemory _names;
   NocFeedRules::SavedKeys _savedKeys;
   const void* _savedContext;
@@ -150,6 +155,8 @@ public:
 
   // The host the rules are applied through. Without one, the core takes no part.
   void attach(NocHost* host) { _host = host; }
+  // The module that keeps E1's spam settings, if the build has one.
+  void attachModule(NocRecordModule* module) { _module = module; }
   NocHost* host() const { return _host; }
 
   // Highest rule field this build understands; a rule with a higher one is skipped whole.
@@ -213,9 +220,6 @@ public:
   // name and its tag is `tag`.
   bool unstoredChannel(int index, uint8_t tag, mesh::GroupChannel& channel) const;
   void heardName(const mesh::Packet& packet, const char* sender, uint64_t now);
-  // E1: of the publishers' spam settings, the strictest applies over the owner's own.
-  void applySpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const;
-  void clearSpamPolicy() { memset(_spam, 0, sizeof(_spam)); }
 
   // A wire string: no control characters, valid UTF-8, shorter than `cap`.
   static bool wireText(char* out, size_t cap, const uint8_t* bytes, size_t size);
@@ -235,8 +239,6 @@ private:
                     NocRuleMatch& match, NocRuleContent& content, Facts& facts);
   bool decodeField(uint8_t tag, const uint8_t* fields, size_t length, NocRuleMatch& match,
                    NocRuleContent& content);
-  NocHost::Field spamCheck(const uint8_t* publisher, const uint8_t* value, int& slot, uint64_t& now);
-  void spamCommit(const uint8_t* publisher, const uint8_t* value, int slot, uint64_t now);
   void clearCounts(size_t slot);
   bool readable(const NocRuleMatch& match, const mesh::Packet& packet) const;
   bool passedBefore(size_t slot, NocPacketHash& hash, uint64_t now) const;
