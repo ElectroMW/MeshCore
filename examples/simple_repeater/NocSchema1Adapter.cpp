@@ -37,7 +37,7 @@ uint32_t NocSchema1Adapter::kinds() const {
 }
 
 // Jason's FilterRule holds these fields. Tag 0 starts a rule.
-NocHost::Field NocSchema1Adapter::hostField(uint8_t, uint8_t tag, const uint8_t* fields, size_t length) {
+NocHost::Field NocSchema1Adapter::hostField(uint8_t tag, const uint8_t* fields, size_t length) {
   FilterRule& rule = _trial;
   switch (tag) {
     case 0: {
@@ -134,7 +134,7 @@ NocHost::Field NocSchema1Adapter::hostField(uint8_t, uint8_t tag, const uint8_t*
   }
 }
 
-bool NocSchema1Adapter::hostFinish(uint8_t, const NocRuleMatch& match) {
+bool NocSchema1Adapter::hostFinish(const NocRuleMatch& match) {
   if (_encoding == FloodRequests || _encoding == FloodAdverts) return true;
   FilterRule& rule = _trial;
   if (match.route) rule.route_mask = match.route;
@@ -194,31 +194,12 @@ int NocSchema1Adapter::storedKeys(uint8_t tag, mesh::GroupChannel out[], int max
   return n;
 }
 
-int NocSchema1Adapter::count(uint64_t now) {
-  _exempt = 0;   // a new pass: no let-through has matched yet
-  return _core.ruleCount(now);
-}
-
-// Everything the filter knows of the rule fits. The let-through state is this pass's only, so a
-// later packet, even in the same buffer, starts without it.
-bool NocSchema1Adapter::alsoMatches(int index, PacketHashCache& hash, const FilterMessage* msg, uint64_t now) {
-  const uint16_t publisher = _core.publisherBit(index);
-  if (_exempt & publisher) return false;   // its publisher let this packet through
-  // Only a trusted management signature can exempt this exact packet from feed rules.
-  if (_filter.isVerifiedManagement(&hash.packet())) return false;
+// Everything the filter knows of the rule fits. The core decides the rest, the feed's own
+// exemption and the let-through state included.
+bool NocSchema1Adapter::Source::alsoMatches(int index, PacketHashCache& hash, const FilterMessage* msg,
+                                            uint64_t now) {
   HashView view(hash);
-  const uint8_t slot = _core.slotAt(index);
-  switch (_core.check(slot, view, msg ? msg->sender : nullptr, msg ? msg->text : nullptr,
-                      msg ? msg->channel : nullptr, now)) {
-    case NocVerdict::Match:
-      return true;
-    case NocVerdict::LetThrough:
-      // A feed let-through exempts only its own publisher's later rules. The owner's stay in force.
-      _exempt |= publisher;
-      _core.letThroughHit(slot);
-      return false;
-    default:
-      return false;
-  }
+  return _host._core.check(_host._core.slotAt(index), view, msg ? msg->sender : nullptr,
+                           msg ? msg->text : nullptr, msg ? msg->channel : nullptr, now) == NocVerdict::Match;
 }
 #endif  // NOC_HAS_FILTER

@@ -16,15 +16,12 @@ NocFeedRules* nocFilterAttach() {
   return &schema();
 }
 NocHost* nocHost() { return &schema().adapter(); }
-// The core keeps the setting and passes it on to the host.
+// The core keeps the setting and applies it itself.
 void nocFilterSetChannelHash(bool on) { schema().setChannelHash(on); }
-// The core lets it through every feed rule, and the host's forwarding pause too.
-void nocFilterAllowPart(const mesh::Packet* packet) { schema().partVerified(packet); }
 
 #else
 
 NocFeedRules* nocFilterAttach() { return nullptr; }
 void nocFilterSetChannelHash(bool) {}
-void nocFilterAllowPart(const mesh::Packet*) {}
 
 #endif

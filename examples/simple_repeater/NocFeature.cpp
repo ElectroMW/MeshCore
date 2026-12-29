@@ -10,6 +10,19 @@
 #include "NocRepeater.h"
 
 #if WITH_NOC_RECEIVER
+// Directly above the filter in the list (see nocNamesFeature() in NocFilterLink.h): every group
+// message that reaches the filter reaches this first, and nothing between them can stop it.
+class NocNamesFeature : public RepeaterFeature {
+public:
+  NocFeedRules* rules = nullptr;
+  bool onGroupData(mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel,
+                   uint8_t* data, size_t len) override {
+    if (rules && type == PAYLOAD_TYPE_GRP_TXT) rules->groupText(*packet, channel, data, len);
+    return true;
+  }
+};
+static NocNamesFeature& theNames() { static NocNamesFeature f; return f; }
+
 class NocFeature : public RepeaterFeature {
   MyMesh* _mesh = nullptr;
   NocRepeater _noc;
@@ -35,6 +48,7 @@ public:
       _rules->startNames(_mesh->getRNG());
       if (_features) _rules->savedKeysFrom(savedKeys, _features);
     }
+    theNames().rules = _rules;
     _noc.setClock(readClock, _mesh);
     _noc.begin(fs, _mesh->self_id.pub_key);
     nocFilterSetChannelHash(_noc.channelHashEnabled());
@@ -53,17 +67,25 @@ public:
   // Always lets the features below see the packet: the filter's own rules still apply to it.
   bool onGroupData(mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel,
                    uint8_t* data, size_t len) override {
-    if (type == PAYLOAD_TYPE_GRP_DATA && packet->isRouteFlood() && _noc.onGroupData(channel, data, len)) {
-      nocFilterAllowPart(packet);
+    if (type == PAYLOAD_TYPE_GRP_DATA && packet->isRouteFlood() && _noc.onGroupData(channel, data, len) && _rules) {
+      // Fresh: the core lets it through every feed rule, and the host's forwarding pause too.
+      // Signed: application id (2), length (1), then the signed bytes and their signature.
+      _rules->partChecked(packet, {data, size_t(3 + data[2] - mesh::noc::SignatureSize), true, false});
     }
     if (_rules) _rules->packetRead(packet);
     return true;
+  }
+  // The mesh has checked the advert's signature: rules on its origin (09, 0A) may use it.
+  void onAdvert(mesh::Packet* packet, const mesh::Identity&, uint32_t) override {
+    if (_rules) _rules->advertVerified(packet);
   }
   void beforeReceive(mesh::Packet*) override { if (_rules) _rules->receiving(true); }
   void afterReceive(mesh::Packet*) override { if (_rules) _rules->receiving(false); }
 };
 #else
 class NocFeature : public RepeaterFeature {};
+static RepeaterFeature& theNames() { static RepeaterFeature f; return f; }
 #endif
 
 RepeaterFeature& nocFeature() { static NocFeature f; return f; }
+RepeaterFeature& nocNamesFeature() { return theNames(); }

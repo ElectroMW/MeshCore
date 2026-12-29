@@ -22,7 +22,7 @@ constexpr uint32_t these(uint8_t field, Rest... rest) { return uint32_t(1) << fi
 constexpr uint8_t FloodRequests = 0x12;
 constexpr uint8_t FloodAdverts = 0x13;
 constexpr uint8_t ExtendedDrop = 0xE0;
-constexpr uint8_t SpamControl = 0xE1;   // schema 02 only, through the host
+constexpr uint8_t SpamControl = 0xE1;   // schema 02 only, with a host that runs NK_SPAM_POLICY
 constexpr uint8_t ClearRule = 0xE2;
 constexpr uint8_t PacketDrop = 0xE3;
 constexpr uint8_t EntryRelay = 0x0B;
@@ -134,6 +134,18 @@ bool keyFits(const uint8_t* secret, const mesh::Packet& packet) {
   sha.update(packet.payload + first, packet.payload_len - first);
   sha.finalizeHMAC(secret, PUB_KEY_SIZE, check, sizeof(check));
   return memcmp(check, packet.payload + 1, sizeof(check)) == 0;
+}
+
+// Keys other features have saved: the bot and the fleet keep theirs while turned off, and core
+// may not have had room for them while on. Apart from readable(), as the callback hands out four.
+__attribute__((noinline)) bool savedKeyFits(NocFeedRules::SavedKeys ask, const void* context, uint8_t tag,
+                                            const mesh::Packet& packet) {
+  mesh::GroupChannel keys[4];
+  const int count = ask(context, tag, keys, 4);
+  for (int i = 0; i < count; ++i) {
+    if (keys[i].hash[0] == tag && keyFits(keys[i].secret, packet)) return true;
+  }
+  return false;
 }
 
 struct Update {
@@ -332,7 +344,7 @@ bool NocRules::decodeField(uint8_t tag, const uint8_t* fields, size_t length, No
       memcpy(content.literal, fields + 1, length - 1);
       return true;
     case ExactNames: {
-      if (!length || length >= sizeof(content.names)) return false;
+      if (!length || length > NocRuleMatch::MaxNameBytes) return false;
       unsigned names = 0;
       for (size_t offset = 0; offset < length;) {
         const uint8_t n = fields[offset++];
@@ -340,7 +352,7 @@ bool NocRules::decodeField(uint8_t tag, const uint8_t* fields, size_t length, No
         offset += n;
       }
       match.nameBytes = length;
-      memcpy(content.names, fields, length);
+      memcpy(match.data + NocRuleMatch::NamesAt, fields, length);
       return true;
     }
     case RenewOnDrop:
@@ -377,14 +389,14 @@ bool NocRules::decodeField(uint8_t tag, const uint8_t* fields, size_t length, No
 
 // Invalid: the bytes can't be told apart, so the whole part is refused. Skip: this build
 // doesn't accept the rule, which is left out while the rest of the part applies.
-// The host decodes its half of the rule into `slot` as it goes.
-NocRules::Decode NocRules::decodeRule(uint8_t encoding, const uint8_t* fields, size_t size, uint8_t slot,
+// The host decodes its half of the rule into its trial rule as it goes.
+NocRules::Decode NocRules::decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
                                       NocRuleMatch& match, NocRuleContent& content, Facts& facts) {
-  match = NocRuleMatch{};
-  content = NocRuleContent{};
+  match.clear();
+  memset(&content, 0, sizeof(content));
   facts = Facts{};
-  if (_host->hostField(slot, 0, &encoding, 1) != NocHost::Field::Accept) return Decode::Skip;
-  if (fixedRule(encoding)) return _host->hostFinish(slot, match) ? Decode::Apply : Decode::Skip;
+  if (_host->hostField(0, &encoding, 1) != NocHost::Field::Accept) return Decode::Skip;
+  if (fixedRule(encoding)) return _host->hostFinish(match) ? Decode::Apply : Decode::Skip;
 
   const bool packetRule = encoding == PacketDrop;
   uint32_t seen[8] = {};
@@ -411,7 +423,7 @@ NocRules::Decode NocRules::decodeRule(uint8_t encoding, const uint8_t* fields, s
     size -= 2;
     if (packetRule && (tag < 4 || tag == 7 || tag == 0x12 || (tag >= ShadowFresh && tag <= ExactNames))) return Decode::Skip;
     if (!packetRule && ((tag >= 8 && tag <= 10) || tag == 0x13 || tag == Route)) return Decode::Skip;
-    const NocHost::Field host = _host->hostField(slot, tag, fields, length);
+    const NocHost::Field host = _host->hostField(tag, fields, length);
     if (host == NocHost::Field::Invalid) return Decode::Invalid;
     if (host == NocHost::Field::Skip) return Decode::Skip;
     if (host == NocHost::Field::NotMine && !decodeField(tag, fields, length, match, content)) return Decode::Skip;
@@ -483,7 +495,7 @@ NocRules::Decode NocRules::decodeRule(uint8_t encoding, const uint8_t* fields, s
         !match.shadowFresh && !match.countOnly) return Decode::Skip;
   }
   facts.channelTag = hash || match.unreadable;
-  return _host->hostFinish(slot, match) ? Decode::Apply : Decode::Skip;
+  return _host->hostFinish(match) ? Decode::Apply : Decode::Skip;
 }
 
 // ---------------------------------------------------------------- applying a part
@@ -536,7 +548,7 @@ bool NocRules::apply(const mesh::noc::Part& part) {
       }
       uint8_t operation = encoding;
       if (encoding != ClearRule) {
-        const Decode result = decodeRule(encoding, bytes, fieldCount, NocHost::Trial, match, content, facts);
+        const Decode result = decodeRule(encoding, bytes, fieldCount, match, content, facts);
         if (result == Decode::Invalid) return false;
         // The owner's chanhash setting turns off channel-tag rules only. The rest
         // of the part still applies.
@@ -553,13 +565,15 @@ bool NocRules::apply(const mesh::noc::Part& part) {
     }
   }
 
-  // The host judges a record it owns before anything is applied. Skip leaves out only it.
+  // E1 is judged before anything is applied. Skip leaves out only it.
+  int spamSlot = -1;
+  uint64_t spamNow = 0;
   if (spam) {
-    const NocHost::Field host = _host->hostRecord(SpamControl, part.publisher, spam, 2, false);
-    if (host == NocHost::Field::Skip) {
+    const NocHost::Field check = spamCheck(part.publisher, spam, spamSlot, spamNow);
+    if (check == NocHost::Field::Skip) {
       spam = nullptr;
       ++skipped;
-    } else if (host != NocHost::Field::Accept) {
+    } else if (check != NocHost::Field::Accept) {
       return false;
     }
   }
@@ -603,7 +617,7 @@ bool NocRules::apply(const mesh::noc::Part& part) {
     const Update& entry = updates[i];
     if (entry.encoding == ClearRule) continue;
     Slot& slot = _slots[entry.slot];
-    decodeRule(entry.encoding, entry.fields, entry.size, NocHost::Trial, match, content, facts);
+    decodeRule(entry.encoding, entry.fields, entry.size, match, content, facts);
     const bool fresh = slot.expires <= now || !slot.match.sameAs(match) || !slot.content.same(content);
     const bool changed = _host->hostInstall(entry.slot, fresh) || fresh;
     // A refresh of an unchanged, live, renewing rule must not shorten a lease
@@ -626,7 +640,7 @@ bool NocRules::apply(const mesh::noc::Part& part) {
     slot.renewalDeadline = match.renewUnits ? now + uint64_t(match.maxUnits) * LeaseUnitMillis : 0;
     if (keptExpiry > slot.expires) slot.expires = keptExpiry < slot.renewalDeadline ? keptExpiry : slot.renewalDeadline;
   }
-  if (spam) _host->hostRecord(SpamControl, part.publisher, spam, 2, true);
+  if (spam) spamCommit(part.publisher, spam, spamSlot, spamNow);
   updateExpiry(now);
   return true;
 }
@@ -682,7 +696,10 @@ int NocRules::ruleCount(uint64_t now) {
 }
 
 void NocRules::publisherRemoved(const uint8_t* publisher) {
-  if (_host) _host->hostPublisherRemoved(publisher);
+  for (SpamLease& lease : _spam) {
+    if ((lease.modeExpires || lease.thresholdExpires) &&
+        memcmp(lease.publisher, publisher, sizeof(lease.publisher)) == 0) memset(&lease, 0, sizeof(lease));
+  }
   if (!memcmp(_skipPublisher, publisher, sizeof(_skipPublisher))) _skipped = 0;
   for (size_t i = 0; i < MaxRules; ++i) {
     Slot& slot = _slots[i];
@@ -691,15 +708,91 @@ void NocRules::publisherRemoved(const uint8_t* publisher) {
   updateExpiry(_host ? _host->uptimeMillis() : 0);
 }
 
-void NocRules::partVerified(const mesh::Packet* packet) {
-  packet->calculatePacketHash(_verifiedHash);
-  _verified = true;
-  if (_host) _host->passVerified(packet, nullptr, 0);
+// A fresh part is let through every feed rule for the rest of this receive, by its hash, so a
+// later packet in the same buffer isn't. The host is told of every checked part.
+void NocRules::partChecked(const mesh::Packet* packet, const NocCheckedPart& part) {
+  if (part.fresh) {
+    packet->calculatePacketHash(_verifiedHash);
+    _verified = true;
+  }
+  if (_host) _host->passVerified(packet, part);
 }
 
-void NocRules::setChannelHash(bool on) {
-  _channelHash = on;
-  if (_host) _host->setChannelHash(on);
+// The advert's key is its first bytes. Kept for this receive only: receiving() forgets it, so
+// a later packet in the same buffer can't inherit it.
+void NocRules::advertVerified(const mesh::Packet* packet) {
+  if (packet->getPayloadType() == PAYLOAD_TYPE_ADVERT && packet->payload_len >= PUB_KEY_SIZE) _advert = packet;
+}
+
+// 1B who = 1 learns every sender on a channel the owner stores, while the host is on, whether or
+// not a rule is active. The message is the one the host is about to read.
+void NocRules::groupText(const mesh::Packet& packet, const mesh::GroupChannel& channel, const uint8_t* data,
+                         size_t len) {
+  if (!_host || !_host->hostEnabled() || !_host->storesChannel(channel)) return;
+  char sender[MAX_PACKET_PAYLOAD + 1];
+  char text[1];   // not needed
+  bool hasText = false, hasSender = false;
+  parseGroupText(data, len, sender, sizeof(sender), text, sizeof(text), &hasText, &hasSender);
+  if (hasSender) heardName(packet, sender, _host->uptimeMillis());
+}
+
+// ---------------------------------------------------------------- E1, the spam setting
+
+namespace {
+constexpr uint8_t Keep = 0xFF;   // in a spam setting: leave this half as it is
+}
+
+// Accept, Invalid (the part is refused) or Skip (only this record is left out). `slot` is where it
+// goes and `now` the time it was checked at.
+NocHost::Field NocRules::spamCheck(const uint8_t* publisher, const uint8_t* value, int& slot, uint64_t& now) {
+  slot = -1;
+  if ((value[0] > 2 && value[0] != Keep) || (value[1] > 100 && value[1] != Keep)) return NocHost::Field::Invalid;
+  // With the spam feed off, only this record is left out, not the rest of the part.
+  if (!_host->spamFeedAllowed()) return NocHost::Field::Skip;
+  now = _host->uptimeMillis();
+  for (size_t i = 0; i < sizeof(_spam) / sizeof(_spam[0]); ++i) {
+    const SpamLease& lease = _spam[i];
+    if (!lease.active(now)) {
+      if (slot < 0) slot = i;
+    } else if (memcmp(lease.publisher, publisher, sizeof(lease.publisher)) == 0) {
+      slot = i;
+      break;
+    }
+  }
+  return slot >= 0 ? NocHost::Field::Accept : NocHost::Field::Invalid;
+}
+
+void NocRules::spamCommit(const uint8_t* publisher, const uint8_t* value, int slot, uint64_t now) {
+  if (slot < 0) return;
+  const uint64_t expires = now + mesh::noc::LeaseMillis;
+  SpamLease& lease = _spam[slot];
+  if (!lease.active(now)) memset(&lease, 0, sizeof(lease));
+  memcpy(lease.publisher, publisher, sizeof(lease.publisher));
+  if (value[0] != Keep) {
+    lease.mode = value[0];
+    lease.modeExpires = value[0] ? expires : 0;
+  }
+  if (value[1] != Keep) {
+    lease.threshold = value[1];
+    lease.thresholdExpires = value[1] ? expires : 0;
+  }
+}
+
+void NocRules::applySpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const {
+  const uint8_t localMode = mode, localThreshold = threshold;
+  for (const SpamLease& lease : _spam) {
+    const uint8_t requestedMode = lease.modeAt(now);
+    const uint8_t requestedThreshold = lease.thresholdAt(now);
+    if (!requestedMode && !requestedThreshold) continue;
+    const uint8_t candidateMode = requestedMode ? requestedMode : localMode;
+    const uint8_t candidateThreshold = requestedThreshold ? requestedThreshold : localThreshold;
+    if (candidateMode > mode) {
+      mode = candidateMode;
+      threshold = candidateThreshold;
+    } else if (candidateMode == mode && candidateThreshold < threshold) {
+      threshold = candidateThreshold;
+    }
+  }
 }
 
 // ---------------------------------------------------------------- matching
@@ -710,10 +803,11 @@ NocVerdict NocRules::check(uint8_t number, NocPacketHash& hash, const char* send
   // The feed itself always gets through: a current part (repeats included) and a fresh
   // verified one, known by its hash so that a later packet in the same buffer isn't.
   if (_partIsCurrent || (_verified && memcmp(_verifiedHash, hash.hash(), MAX_HASH_SIZE) == 0)) return NocVerdict::Pass;
+  if (!mayMatch(number, channel)) return NocVerdict::Pass;
   Slot& slot = _slots[number];
   const NocRuleMatch& match = slot.match;
   const mesh::Packet& packet = hash.packet();
-  const uint8_t* origin = _host->verifiedOrigin(packet);
+  const uint8_t* origin = _advert == &packet ? packet.payload : nullptr;
   if (slot.channelTag && !_channelHash) return NocVerdict::Pass;
   if (match.originThrottleSeconds && !origin) return NocVerdict::Pass;
   if (match.hasOrigin && !(origin && memcmp(match.data, origin, mesh::noc::PublicKeySize) == 0)) return NocVerdict::Pass;
@@ -724,10 +818,7 @@ NocVerdict NocRules::check(uint8_t number, NocPacketHash& hash, const char* send
     if (named || contentOnly) return NocVerdict::Pass;
     if (origin && admitsAdvert(number, origin, now)) return NocVerdict::Pass;
   } else {
-    if (named && !matchesChannel(slot, *channel)) return NocVerdict::Pass;
-    // Names are learned only on channels the owner stores (the scorer's for 15, the NOC's own
-    // for 1B). Anywhere else every name would be new, so these rules match nothing there.
-    if ((match.shadowFresh || match.onlyNewNames) && !_host->storesChannel(*channel)) return NocVerdict::Pass;
+    // mayMatch() has checked the channel.
     if (contentOnly) {
       if (!matchesContent(slot, sender, text, now)) return NocVerdict::Pass;
       if (match.shadowFresh) {
@@ -737,7 +828,23 @@ NocVerdict NocRules::check(uint8_t number, NocPacketHash& hash, const char* send
     }
   }
   if (skips(number, hash, now)) return NocVerdict::Pass;
-  return slot.letThrough ? NocVerdict::LetThrough : NocVerdict::Match;
+  if (!slot.letThrough) return NocVerdict::Match;
+  // A feed let-through exempts only its own publisher's later rules. The owner's stay in force.
+  // The host never tells its own rules of it, so it's counted here.
+  _exempt |= _publisherBits[number];
+  slot.hits++;
+  return NocVerdict::LetThrough;
+}
+
+bool NocRules::mayMatch(uint8_t number, const mesh::GroupChannel* channel) const {
+  if (!_host || number >= MaxRules) return false;
+  if (_exempt & _publisherBits[number]) return false;   // its publisher let this packet through
+  if (!channel) return true;
+  const Slot& slot = _slots[number];
+  if ((slot.match.hasName || slot.content.aliases) && !matchesChannel(slot, *channel)) return false;
+  // Names are learned only on channels the owner stores (the scorer's for 15, the NOC's own
+  // for 1B). Anywhere else every name would be new, so these rules match nothing there.
+  return !((slot.match.shadowFresh || slot.match.onlyNewNames) && !_host->storesChannel(*channel));
 }
 
 void NocRules::applied(uint8_t number, uint8_t action, uint64_t now) {
@@ -750,10 +857,6 @@ void NocRules::applied(uint8_t number, uint8_t action, uint64_t now) {
   if (extended > slot.expires) slot.expires = extended;
 }
 
-void NocRules::letThroughHit(uint8_t number) {
-  if (number < MaxRules) _slots[number].hits++;
-}
-
 bool NocRules::matchesContent(const Slot& slot, const char* sender, const char* text, uint64_t now) const {
   const NocRuleMatch& match = slot.match;
   if (match.nameBytes) {
@@ -761,8 +864,8 @@ bool NocRules::matchesContent(const Slot& slot, const char* sender, const char* 
     const size_t length = strlen(sender);
     bool found = false;
     for (size_t offset = 0; offset < match.nameBytes;) {
-      const uint8_t n = slot.content.names[offset++];
-      if (length == n && memcmp(sender, slot.content.names + offset, n) == 0) {
+      const uint8_t n = match.names()[offset++];
+      if (length == n && memcmp(sender, match.names() + offset, n) == 0) {
         found = true;
         break;
       }
@@ -808,30 +911,22 @@ uint64_t& NocRules::allowanceFor(size_t slot, const mesh::Packet& packet, uint64
 // Can a channel this repeater stores, one the rule spares, or one another feature has saved,
 // read the message? The keys core has tried are answered by packetRead(). What's left is any
 // it had no room for, and those of features turned off.
-// Not inlined: a hash and keys would otherwise be on the stack for every rule.
+// Not inlined: a hash and a key would otherwise be on the stack for every rule. Stored and spared
+// keys are tried one at a time, so only one is ever on the stack.
 __attribute__((noinline)) bool NocRules::readable(const NocRuleMatch& match, const mesh::Packet& packet) const {
   if (_read == &packet) return true;
   const uint8_t tag = packet.payload[0];
-  mesh::GroupChannel keys[4];
-  for (int from = 0;;) {
-    const int count = _host->storedKeys(tag, keys, 4, from);
-    for (int i = 0; i < count; ++i) if (keyFits(keys[i].secret, packet)) return true;
-    if (count < 4) break;
-    from += count;
+  mesh::GroupChannel key;
+  for (int from = 0; _host->storedKeys(tag, &key, 1, from) == 1; ++from) {
+    if (keyFits(key.secret, packet)) return true;
   }
   for (uint8_t i = 0; i < match.spared; ++i) {
     if (match.sparedTags[i] != tag) continue;
-    mesh::GroupChannel channel{};
-    memcpy(channel.secret, match.data + i * CIPHER_KEY_SIZE, CIPHER_KEY_SIZE);
-    if (!_host->storesChannel(channel) && keyFits(channel.secret, packet)) return true;   // a stored key has had its turn
+    memset(&key, 0, sizeof(key));
+    memcpy(key.secret, match.data + i * CIPHER_KEY_SIZE, CIPHER_KEY_SIZE);
+    if (!_host->storesChannel(key) && keyFits(key.secret, packet)) return true;   // a stored key has had its turn
   }
-  // Keys other features have saved: the bot and the fleet keep theirs while turned off, and
-  // core may not have had room for them while on.
-  const int count = _savedKeys ? _savedKeys(_savedContext, tag, keys, 4) : 0;
-  for (int i = 0; i < count; ++i) {
-    if (keys[i].hash[0] == tag && keyFits(keys[i].secret, packet)) return true;
-  }
-  return false;
+  return _savedKeys && savedKeyFits(_savedKeys, _savedContext, tag, packet);
 }
 
 bool NocRules::passedBefore(size_t slot, NocPacketHash& hash, uint64_t now) const {

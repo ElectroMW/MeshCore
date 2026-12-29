@@ -51,10 +51,102 @@ private:
   void promote(int place, uint32_t now);
 };
 
-class NocRules : public NocFeedRules {
-public:
+// The core's state. No member has an initialiser, so the table starts as zeros in one go
+// (NocRules' constructor value-initialises it) and only two members need setting afterwards.
+class NocRulesState {
+protected:
   static constexpr size_t MaxRules = 16;
+
+  struct Slot {
+    uint64_t expires;
+    uint64_t renewalDeadline;
+    uint8_t publisher[mesh::noc::PublicKeySize];
+    uint8_t schema;
+    uint8_t id;
+    NocRuleMatch match;
+    NocRuleContent content;
+    // The key of the # channel the rule names, held for as long as the rule. RAM only.
+    uint8_t key[CIPHER_KEY_SIZE];
+    uint8_t keyTag;
+    uint8_t hasKey : 1;
+    uint8_t letThrough : 1;      // 0C = 1
+    uint8_t channelTag : 1;      // 06 or 1A: `noc chanhash off` turns it off
+    uint32_t hits;               // drops, forwards, or what it would have stopped
+    uint64_t allowanceFull;      // when the rule's own allowance is full again
+  };
+
+  // What is left of one first repeater's allowance under one rule. Free once it's full again.
+  struct RepeaterAllowance {
+    uint64_t full;
+    uint8_t repeater[4];
+    uint8_t width;
+    uint8_t slot;
+  };
+
+  struct AdvertBudget {
+    uint64_t until;
+    uint8_t key[mesh::noc::PublicKeySize];
+    uint8_t slot;
+  };
+
+  // A routed packet that rules have let through. The filter sees routed packets before the
+  // mesh knows them for repeats, so an identical one sent again must not count twice. One
+  // that was stopped isn't kept: the mesh hasn't noted it as seen either, and it may get
+  // through the next time.
+  struct Passed {
+    uint8_t hash[MAX_HASH_SIZE];
+    uint32_t at;              // uptime in seconds
+    uint16_t slots;           // the rules that let it through
+  };
+
+  // E1 (schema 02): one publisher's spam setting, each half with a lease of its own.
+  struct SpamLease {
+    uint64_t modeExpires;
+    uint64_t thresholdExpires;
+    uint8_t publisher[mesh::noc::PublicKeySize];
+    uint8_t mode;
+    uint8_t threshold;
+    uint8_t modeAt(uint64_t now) const { return modeExpires > now ? mode : 0; }
+    uint8_t thresholdAt(uint64_t now) const { return thresholdExpires > now ? threshold : 0; }
+    bool active(uint64_t now) const { return modeAt(now) || thresholdAt(now); }
+  };
+
+  NocHost* _host;
+  uint64_t _nextExpiry;          // UINT64_MAX with no rule
+  Slot _slots[MaxRules];
+  int _ruleCount;
+  uint8_t _ordered[MaxRules];
+  uint16_t _publisherBits[MaxRules];
+  uint16_t _exempt;              // publishers whose let-through has matched in this pass
+  AdvertBudget _advertBudgets[16];
+  RepeaterAllowance _repeaters[16];
+  Passed _passed[16];
+  uint8_t _nextPassed;
+  SpamLease _spam[mesh::noc::MaxPublishers];
+  NocNameMemory _names;
+  NocFeedRules::SavedKeys _savedKeys;
+  const void* _savedContext;
+  const mesh::Packet* _read;     // the packet being received, once a stored key has read it
+  const mesh::Packet* _advert;   // and once the mesh has verified its advert's signature
+  bool _receiving;
+  bool _partIsCurrent;           // the packet being received is a current part of a trusted feed
+  bool _verified;                // and this is the hash of the fresh, verified part in it
+  uint8_t _verifiedHash[MAX_HASH_SIZE];
+  bool _channelHash;             // the owner's `noc chanhash`
+  uint32_t _skipRevision;
+  uint8_t _skipPublisher[mesh::noc::PublicKeySize];
+  uint8_t _skipped;
+};
+
+class NocRules : public NocFeedRules, private NocRulesState {
+public:
+  using NocRulesState::MaxRules;
   static constexpr uint8_t Dropped = 1;   // applied(): the rule stopped the packet
+
+  NocRules() : NocRulesState() {
+    _nextExpiry = UINT64_MAX;
+    _channelHash = true;         // the NOC receiver's saved default
+  }
 
   // The host the rules are applied through. Without one, the core takes no part.
   void attach(NocHost* host) { _host = host; }
@@ -77,8 +169,13 @@ public:
     _partIsCurrent = false;
     _verified = false;
     _read = nullptr;
+    _advert = nullptr;
   }
   void packetRead(const mesh::Packet* packet) override { _read = packet; }
+  void advertVerified(const mesh::Packet* packet) override;
+  void partChecked(const mesh::Packet* packet, const NocCheckedPart& part) override;
+  void groupText(const mesh::Packet& packet, const mesh::GroupChannel& channel, const uint8_t* data,
+                 size_t len) override;
   void savedKeysFrom(SavedKeys ask, const void* context) override {
     _savedKeys = ask;
     _savedContext = context;
@@ -86,33 +183,39 @@ public:
   void startNames(mesh::RNG* rng) override;
   const NocNameMemory& names() const { return _names; }
 
-  // This packet holds a fresh, signed part from a trusted publisher: the core lets it through
-  // every feed rule for the rest of this receive, by its hash, and tells the host.
-  void partVerified(const mesh::Packet* packet);
   // The owner's `noc chanhash`. Off: channel-tag rules are left out.
-  void setChannelHash(bool on);
+  void setChannelHash(bool on) { _channelHash = on; }
   bool channelHashEnabled() const { return _channelHash; }
 
   // ---- for the host
-  // The start of one evaluation pass: how many rules are live, in the order they run.
+  // The start of one evaluation pass: how many rules are live, in the order they run. No
+  // let-through has matched yet.
+  int passStart(uint64_t now) {
+    _exempt = 0;
+    return ruleCount(now);
+  }
   int ruleCount(uint64_t now);
   uint8_t slotAt(int index) const { return _ordered[index]; }
-  // The same bit for every rule from one publisher.
-  uint16_t publisherBit(int index) const { return _publisherBits[_ordered[index]]; }
   // What the rule at `index` has done: drops, forwards, or what it would have stopped.
   uint32_t hitsAt(int index) const { return _slots[_ordered[index]].hits; }
+  // A cheap first look, before the host runs any condition of its own: false if the rule in
+  // `slot` can't match. In the packet pass `channel` is null. check() asks the same itself.
+  bool mayMatch(uint8_t slot, const mesh::GroupChannel* channel) const;
   // The rule in `slot` once everything the host knows of it fits the packet. `channel` is null
   // in the packet pass, before the message is read; `sender` and `text` are null if it has none.
+  // A let-through is counted here, and exempts its publisher's later rules for the rest of the
+  // pass; the host lets the packet go on to the next rule.
   NocVerdict check(uint8_t slot, NocPacketHash& hash, const char* sender, const char* text,
                    const mesh::GroupChannel* channel, uint64_t now);
   // The rule decided the packet. `action` is Dropped or not.
   void applied(uint8_t slot, uint8_t action, uint64_t now);
-  // check() said LetThrough: the host never tells its own rules of that, so it's counted here.
-  void letThroughHit(uint8_t slot);
   // The key of the # channel the rule at `index` names, if the owner hasn't stored one of that
   // name and its tag is `tag`.
   bool unstoredChannel(int index, uint8_t tag, mesh::GroupChannel& channel) const;
   void heardName(const mesh::Packet& packet, const char* sender, uint64_t now);
+  // E1: of the publishers' spam settings, the strictest applies over the owner's own.
+  void applySpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const;
+  void clearSpamPolicy() { memset(_spam, 0, sizeof(_spam)); }
 
   // A wire string: no control characters, valid UTF-8, shorter than `cap`.
   static bool wireText(char* out, size_t cap, const uint8_t* bytes, size_t size);
@@ -120,82 +223,20 @@ public:
 private:
   enum class Decode { Invalid, Skip, Apply };
 
-  struct Slot {
-    uint64_t expires = 0;
-    uint64_t renewalDeadline = 0;
-    uint8_t publisher[mesh::noc::PublicKeySize];
-    uint8_t schema;
-    uint8_t id;
-    NocRuleMatch match;
-    NocRuleContent content;
-    // The key of the # channel the rule names, held for as long as the rule. RAM only.
-    uint8_t key[CIPHER_KEY_SIZE];
-    uint8_t keyTag;
-    bool hasKey = false;
-    bool letThrough = false;     // 0C = 1
-    bool channelTag = false;     // 06 or 1A: `noc chanhash off` turns it off
-    uint32_t hits = 0;           // drops, forwards, or what it would have stopped
-    uint64_t allowanceFull = 0;  // when the rule's own allowance is full again
-  };
-
   // What decodeRule() found beyond the match and content.
   struct Facts {
     bool letThrough = false;
     bool channelTag = false;
   };
 
-  // What is left of one first repeater's allowance under one rule. Free once it's full again.
-  struct RepeaterAllowance {
-    uint64_t full = 0;
-    uint8_t repeater[4] = {};
-    uint8_t width = 0;
-    uint8_t slot = 0;
-  };
-
-  struct AdvertBudget {
-    uint64_t until = 0;
-    uint8_t key[mesh::noc::PublicKeySize];
-    uint8_t slot;
-  };
-
-  // A routed packet that rules have let through. The filter sees routed packets before the
-  // mesh knows them for repeats, so an identical one sent again must not count twice. One
-  // that was stopped isn't kept: the mesh hasn't noted it as seen either, and it may get
-  // through the next time.
-  struct Passed {
-    uint8_t hash[MAX_HASH_SIZE] = {};
-    uint32_t at = 0;          // uptime in seconds
-    uint16_t slots = 0;       // the rules that let it through
-  };
   static constexpr uint32_t PassedSeconds = 60;
 
-  NocHost* _host = nullptr;
-  uint64_t _nextExpiry = UINT64_MAX;
-  Slot _slots[MaxRules];
-  int _ruleCount = 0;
-  uint8_t _ordered[MaxRules];
-  uint16_t _publisherBits[MaxRules];
-  AdvertBudget _advertBudgets[16];
-  RepeaterAllowance _repeaters[16];
-  Passed _passed[16];
-  uint8_t _nextPassed = 0;
-  NocNameMemory _names;
-  SavedKeys _savedKeys = nullptr;
-  const void* _savedContext = nullptr;
-  const mesh::Packet* _read = nullptr;   // the packet being received, once a stored key has read it
-  bool _receiving = false;
-  bool _partIsCurrent = false;   // the packet being received is a current part of a trusted feed
-  bool _verified = false;        // and this is the hash of the fresh, verified part in it
-  uint8_t _verifiedHash[MAX_HASH_SIZE] = {};
-  bool _channelHash = true;      // the NOC receiver's saved default
-  uint32_t _skipRevision = 0;
-  uint8_t _skipPublisher[mesh::noc::PublicKeySize] = {};
-  uint8_t _skipped = 0;
-
-  Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size, uint8_t slot,
+  Decode decodeRule(uint8_t encoding, const uint8_t* fields, size_t size,
                     NocRuleMatch& match, NocRuleContent& content, Facts& facts);
   bool decodeField(uint8_t tag, const uint8_t* fields, size_t length, NocRuleMatch& match,
                    NocRuleContent& content);
+  NocHost::Field spamCheck(const uint8_t* publisher, const uint8_t* value, int& slot, uint64_t& now);
+  void spamCommit(const uint8_t* publisher, const uint8_t* value, int slot, uint64_t now);
   void clearCounts(size_t slot);
   bool readable(const NocRuleMatch& match, const mesh::Packet& packet) const;
   bool passedBefore(size_t slot, NocPacketHash& hash, uint64_t now) const;
