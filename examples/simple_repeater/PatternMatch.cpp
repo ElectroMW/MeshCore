@@ -92,3 +92,24 @@ bool patternMatches(const char* pattern, const char* subject, bool* aborted) {
   }
   return false;
 }
+
+bool patternLowercase(const char* pattern) {
+  for (const char* p = pattern; *p; p++) {
+    if (*p == '\\') {             // the escaped byte keeps its meaning
+      if (*++p == 0) break;
+      continue;
+    }
+    if (*p >= 'A' && *p <= 'Z') return false;
+  }
+  return true;
+}
+
+size_t patternFold(char* dst, size_t dst_sz, const char* src) {
+  size_t n = 0;
+  for (; src[n] && n + 1 < dst_sz; n++) {
+    const char c = src[n];
+    dst[n] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+  }
+  dst[n] = 0;
+  return n;
+}

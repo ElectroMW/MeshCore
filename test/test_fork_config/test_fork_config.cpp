@@ -734,6 +734,77 @@ TEST(ForkConfig, RuleWithoutSrcRssiFieldsDefaultsUnset) {
   EXPECT_EQ(f.filter.getRule(0)->rssi.flags, 0);
 }
 
+TEST(ForkConfig, CaseAnyRuleFieldRoundTrips) {
+  Fixture a;
+  a.filter.addChannel("Public", MESHCORE_PUBLIC_PSK_HEX);
+  FilterRule* r = a.filter.addRule();
+  r->action = FILTER_ACT_DROP;
+  strcpy(r->text, "free\\W+btc");
+  r->match_flags = FILTER_MATCH_NOCASE;
+  FilterRule* plain = a.filter.addRule();
+  strcpy(plain->text, "free\\W+btc");
+  ForkConfig forkA(a.filter, a.batt, a.fleet, a.bot, a.clock, a.radio2, a.ham);
+  forkA.save(&a.fs);
+
+  Fixture b;
+  b.copyFilesFrom(a);
+  ForkConfig forkB(b.filter, b.batt, b.fleet, b.bot, b.clock, b.radio2, b.ham);
+  forkB.begin(&b.fs);
+  EXPECT_TRUE(forkB.loaded());
+  ASSERT_EQ(b.filter.getNumRules(), 2);
+  EXPECT_EQ(b.filter.getRule(0)->match_flags, FILTER_MATCH_NOCASE);
+  EXPECT_STREQ(b.filter.getRule(0)->text, "free\\W+btc");
+  EXPECT_EQ(b.filter.getRule(1)->match_flags, 0);
+}
+
+// A file from a build before id 33 loads every rule case-sensitive.
+TEST(ForkConfig, RuleWithoutMatchFlagsFieldIsCaseSensitive) {
+  std::vector<uint8_t> msg;
+  appendField(msg, 1, { 1 });
+  std::vector<uint8_t> rule;
+  appendField(rule, 1, { 1 });
+  appendField(rule, 2, { FILTER_ACT_DROP });
+  appendField(rule, 24, { 'f', 'r', 'e', 'e' });
+  appendField(msg, 4, rule);
+  std::vector<uint8_t> file = { 'F', 'R', 'K', '1' };
+  appendTopField(file, FORK_FIELD_FILTER, msg);
+
+  Fixture f;
+  f.fs.files["/fork_cfg"] = file;
+  ForkConfig fork(f.filter, f.batt, f.fleet, f.bot, f.clock, f.radio2, f.ham);
+  fork.begin(&f.fs);
+  EXPECT_TRUE(fork.loaded());
+  ASSERT_EQ(f.filter.getNumRules(), 1);
+  EXPECT_EQ(f.filter.getRule(0)->match_flags, 0);
+  EXPECT_STREQ(f.filter.getRule(0)->text, "free");
+}
+
+// A match flag this build does not know is refused like any other unknown bit.
+TEST(ForkConfig, UnknownMatchFlagEndsRulePrefix) {
+  std::vector<uint8_t> msg;
+  std::vector<uint8_t> good;
+  appendField(good, 1, { 1 });
+  appendField(good, 2, { FILTER_ACT_DROP });
+  appendField(good, 24, { 'o', 'k' });
+  appendField(good, 33, { FILTER_MATCH_NOCASE });
+  appendField(msg, 4, good);
+  std::vector<uint8_t> bad;
+  appendField(bad, 1, { 1 });
+  appendField(bad, 2, { FILTER_ACT_DROP });
+  appendField(bad, 33, { 0x02 });
+  appendField(msg, 4, bad);
+  std::vector<uint8_t> file = { 'F', 'R', 'K', '1' };
+  appendTopField(file, FORK_FIELD_FILTER, msg);
+
+  Fixture f;
+  f.fs.files["/fork_cfg"] = file;
+  ForkConfig fork(f.filter, f.batt, f.fleet, f.bot, f.clock, f.radio2, f.ham);
+  fork.begin(&f.fs);
+  EXPECT_TRUE(fork.loaded());
+  ASSERT_EQ(f.filter.getNumRules(), 1);
+  EXPECT_EQ(f.filter.getRule(0)->match_flags, FILTER_MATCH_NOCASE);
+}
+
 TEST(ForkConfig, OverLimitSrcCountEndsRulePrefix) {
   std::vector<uint8_t> msg;
   std::vector<uint8_t> good;

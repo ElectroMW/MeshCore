@@ -84,6 +84,9 @@
 #define FILTER_CHANFLG_MASK_SET   0x01
 #define FILTER_CHANFLG_HASH_SET   0x02
 
+// match_flags bits
+#define FILTER_MATCH_NOCASE       0x01   // case=any: sender=/text= ignore ASCII capitals
+
 // Interval flags: shared numeric-predicate form (hops, len, snr, rssi)
 #define FILTER_IV_LO_INC  0x01   // lo endpoint inclusive
 #define FILTER_IV_HI_INC  0x02   // hi endpoint inclusive
@@ -167,6 +170,7 @@ struct FilterRule {
   uint8_t  src_count;        // entries in src[] (0 = unset); FILTER_SRC_MAX max
   uint8_t  src[FILTER_SRC_MAX]; // source-hash bytes matched against payload[1]
   Interval rssi;             // received signal, plain dBm endpoints (int16)
+  uint8_t  match_flags;      // FILTER_MATCH_* bits; fork-store codec only (id 33)
 };
 
 // The v7 record layout is frozen: the persisted payload (struct bytes 0..187)
@@ -264,6 +268,10 @@ class FilterRules {
                               // the advert limiter follow their own settings
   LazySave save_flag;         // needs save, written back by loop()
   bool fork_managed = false;  // ForkConfig owns the save when true
+  // Lowered "<sender>\0<text>\0" for case=any rules. A member, not a local in
+  // checkContent(): the receive path is where stack is scarce on nRF52. Both
+  // fields come from one decrypted payload, so together they fit.
+  char folded[MAX_PACKET_PAYLOAD + 2];
 
 public:
   FilterRules();
@@ -429,6 +437,10 @@ private:
   void billEvaluated(uint32_t est_air_ms) { air_evaluated_ms += est_air_ms; }
   void billSaved(uint32_t est_air_ms) { air_saved_ms += est_air_ms; }
   bool regexMatches(const char* pattern, const char* subject);
+  // case=any subjects: sender and text with ASCII A-Z lowered, written into
+  // `folded` on the first case=any rule of a scan and shared by the rest.
+  void foldContent(const char* sender, const char* text, const char*& folded_sender,
+                   const char*& folded_text);
   bool channelMatchesStore(const FilterRule* r, const mesh::GroupChannel& channel) const;
   bool lookupRxRssi(const mesh::Packet* pkt, int16_t& out) const;
   bool resolveRssi(const mesh::Packet* pkt, int32_t& rssi) const;

@@ -1,3 +1,9 @@
+- **Filter rules can ignore capitals (`case=any`).** A rule with `case=any`
+  compares its `sender=` and `text=` patterns with the message's ASCII `A` to
+  `Z` lowered, so `text=free\W+btc case=any` matches `FREE BTC` and
+  `Free.Btc`. Patterns on such a rule must be lowercase or the rule is
+  refused. Saved as a new rule field; older builds ignore it and match only
+  the lowercase form. See [FILTER.md](./FILTER.md#case).
 - **The filter switch now gates manual rules only, plus `filter enable all`.**
   `filter off` skips every rule at once while each rule keeps its own enabled
   flag, so `filter on` restores the previous mix. The spam scorer, dead-pair

@@ -52,4 +52,16 @@ bool patternValid(const char* pattern, char* err, size_t err_sz);
 // an earlier call's answer.
 bool patternMatches(const char* pattern, const char* subject, bool* aborted = NULL);
 
+// case=any support. A case=any rule matches its pattern against a copy of the
+// subject with ASCII A-Z lowered, so a pattern holding a capital could never
+// match there. patternLowercase() is the add-time check: true when `pattern`
+// has no A-Z outside a '\' escape (escapes such as \W and \S keep their
+// meaning; [A-Z] is refused). An empty pattern passes.
+bool patternLowercase(const char* pattern);
+
+// Copy `src` into `dst` with ASCII A-Z lowered; every other byte, UTF-8
+// included, is copied unchanged. Truncates to fit `dst_sz` (>= 1) and always
+// terminates. Returns the length written.
+size_t patternFold(char* dst, size_t dst_sz, const char* src);
+
 #endif // _PATTERN_MATCH_H

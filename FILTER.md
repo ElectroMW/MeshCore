@@ -140,6 +140,7 @@ by spaces. Values containing spaces go in double quotes: `text="^RX in place"`.
 | `region` | region name(s), `unscoped` (comma-combine) | Flood region the packet arrived in (direct packets never match) |
 | `sender` | pattern | Sender name in group text, e.g. `SpamBot` from `SpamBot: hello` |
 | `text` | pattern | Message text in group text |
+| `case` | `any` or `exact` (default) | `case=any`: the rule's `sender=` and `text=` ignore capitals (see [case](#case)) |
 | `prob` | `1..100` | Match probability: the rule decides only that percentage of the packets its conditions match (see [prob examples](#prob)) |
 | `throttle` | seconds, `1..65535` | Rate gate: the rule decides only the matches that exceed one per N seconds; one per N seconds slips past (see [throttle examples](#throttle)) |
 | `action` | `drop` (default) or `forward` | What to do on a match: `drop` discards the packet, `forward` stops the rule list and lets it through (see [shadow mode](#trying-a-rule-before-enforcing-it-shadow-mode)). Upgrading from firmware that called this `logonly`: such rules now read as `forward`: the stored value is unchanged, only the keyword and display moved. The *rule ordering* around them is not identical on old firmware (see [Upgrading from earlier firmware](#upgrading-from-earlier-firmware)) |
@@ -243,7 +244,8 @@ Group-text messages look like `SenderName: message text` after decryption.
   characters. When a name varies that way, match another stable property
   (`text=`, `len=`, `hops=`) instead of its length. See
   [Unicode and emoji notes](#unicode-and-emoji-notes).
-- Matching is **case-sensitive**, and a pattern matches *anywhere* in the
+- Matching is **case-sensitive** unless the rule says
+  [`case=any`](#case), and a pattern matches *anywhere* in the
   field unless you anchor it. The three most common shapes, at a glance:
 
   | You want | Pattern | For `SpamBot: hello` |
@@ -831,6 +833,33 @@ Match the message only. For `SpamBot: BEACON 123`, the text is `BEACON 123`.
 
 The last pattern matches `ID:123` and `ID: 042`, but not `ID:12` or `ID:1234`.
 
+### `case`
+
+`case=any` makes the rule's `sender=` and `text=` ignore capitals: the
+message is compared with every `A` to `Z` lowered to `a` to `z`, so the
+pattern itself must be written in lowercase.
+
+| Command | What matches |
+|---|---|
+| `filter add text=free\W+btc case=any` | `FREE  BTC!`, `Free.Btc`, `free btc`; not `freebtc` |
+| `filter add sender=^spambot$ case=any` | Name is `SpamBot`, `SPAMBOT` or `spambot`; not `SpamBot2` |
+| `filter add sender=^bob$ text=^ping$ case=any` | Both conditions ignore capitals |
+
+- `case=any` needs a `sender=` or `text=` in the same rule, and those patterns
+  may hold no capital `A` to `Z`, since a capital could never match a lowered
+  message. `filter add text=FREE case=any` is refused with
+  `Err - value: case=any patterns must be lowercase`. A capital right after a
+  `\` is still accepted: `\W`, `\S` and `\D` keep their meaning. Any other
+  escaped capital is a literal capital and can never match here.
+- Only plain ASCII letters fold. Accented letters, other alphabets and emoji
+  must still match byte for byte, so `É` is not `é`.
+- `case=exact` is the default and needs no keyword; it is accepted so a
+  command can say it.
+- `filter list` and `filter get` show `case=any` after the patterns.
+- A build without this option ignores the setting it finds in a saved
+  config. The rule there is case-sensitive with its lowercase patterns, so it
+  matches only lowercase messages: less than intended, never more.
+
 ### `prob`
 
 A rule with `prob=N` decides only about N% of the packets its conditions all
@@ -1223,7 +1252,7 @@ as ordinary text rather than rejected:
 | Quantifier with nothing to repeat: `sender=*Bot`, `sender=a**` | Accepted, but matches nothing: there is no symbol for the quantifier to repeat. Before 2026-10 it matched or not depending on whichever pattern matched before it | `sender=Bot\d*` |
 | Anchor away from an edge: `sender=A^B` | Accepted, but matches nothing: `^` and `$` only anchor at the edges. Same caveat | `sender=^A.*B$` |
 | Counted repeat: `\d{3}` | Matches literal `{3}` | `\d\d\d` |
-| Case-insensitive: `/i`, `(?i)` | Not supported; always case-sensitive | `^[Bb][Oo][Tt]$` |
+| Case-insensitive: `/i`, `(?i)` | Not supported in the pattern | `case=any` on the rule, with a lowercase pattern (see [case](#case)) |
 | Word boundary: `\b` | Matches the literal letter `b` | See the word-boundary recipe below |
 | Lookahead: `(?=...)` | Not supported | Two fragments → two rules, or `RX.*OK` for ordered text |
 | `\n`, `\t` escapes | Match the letters `n`, `t` | `\s` for whitespace |
@@ -1319,8 +1348,8 @@ always confirm what the repeater actually stored with `filter get <idx>`.
   bytes, so `P/M£<$£H` is ten bytes even though it looks like eight characters.
   A pattern cannot count characters, so there is no `sender=^........$`-style
   rule for "exactly N characters" when multibyte characters are in play.
-- There is no case-insensitive option. Use explicit choices like `[Bb]`, and
-  note that accented letters can't be handled that way; match them literally.
+- [`case=any`](#case) folds only ASCII `A` to `Z`. Accented capitals don't
+  fold: match them literally, or list both forms with `|`.
 
 ### Troubleshooting
 
