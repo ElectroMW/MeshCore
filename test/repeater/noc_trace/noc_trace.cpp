@@ -226,6 +226,7 @@ public:
     for (int i = 1; i <= n; ++i) say("rule %s", run("noc rules " + std::to_string(i)).c_str());
     say("filter-stats %s", run("filter stats").c_str());
     say("filter-spam %s", run("filter spam").c_str());
+    say("filter-spam-feed %s", run("filter spam feed").c_str());
     say("filter-list %s", run("filter list").c_str());
   }
 
@@ -387,7 +388,9 @@ void fuzz(Trace& t, Random& r, long parts) {
   traceListener.name = "#far";
   for (long n = 0; n < parts; ++n) {
     if (n % 5000 == 0) {
-      t.run(n % 10000 ? "filter spam shadow" : "filter spam off");
+      // The owner's own mode, or none: only then can a feed's E1 setting change anything.
+      static const char* const Spam[] = {"filter spam off", "filter spam shadow", "filter spam default"};
+      t.say("spam %s", t.run(Spam[(n / 5000) % 3]).c_str());
       t.run(std::string("filter spam feed ") + (n % 15000 ? "on" : "off"));
       t.run(std::string("noc chanhash ") + (n % 20000 ? "on" : "off"));
     }
