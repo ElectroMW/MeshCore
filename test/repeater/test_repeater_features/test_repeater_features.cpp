@@ -22,6 +22,9 @@ struct Probe : public RepeaterFeature {
   void onHeardRaw(float, float, const uint8_t*, int) override { note("raw"); }
   void onTxPower(int8_t) override { note("power"); }
   void onSelfAdvert() override { note("advert"); }
+  void beforeLoop(FILESYSTEM*) override { note("early"); }
+  void onRadioParams(uint8_t, float) override { note("radio"); }
+  bool needsAwake() const override { return !answer; }
   void beforeReceive(mesh::Packet*) override { note("before"); }
   void afterReceive(mesh::Packet*) override { note("after"); }
   bool allowForward(const mesh::Packet*) override { note("allow"); return answer; }
@@ -192,6 +195,21 @@ TEST_F(RepeaterFeaturesTest, EveryFeatureSeesOwnAdverts) {
   take();
   f.onSelfAdvert();
   EXPECT_EQ(take(), "aadvert badvert ");
+}
+
+TEST_F(RepeaterFeaturesTest, RadioSettingsAndStayingAwake) {
+  Probe a('a'), b('b');
+  installed[0] = &a; installed[1] = &b;
+  RepeaterFeatures f;
+  EXPECT_FALSE(f.needsAwake());   // nothing added yet
+  f.begin(mesh, &fs);
+  take();
+  f.beforeLoop(&fs);
+  f.onRadioParams(8, 62.5f);
+  EXPECT_EQ(take(), "aearly bearly aradio bradio ");
+  EXPECT_FALSE(f.needsAwake());
+  b.answer = false;   // any one of them is enough
+  EXPECT_TRUE(f.needsAwake());
 }
 
 TEST_F(RepeaterFeaturesTest, ExampleFeatureSavesItsSetting) {
