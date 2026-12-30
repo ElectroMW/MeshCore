@@ -98,6 +98,7 @@ inline Bucket& featureBucket(int i, Kind k) { return state().cur.f[k][i < MAXF ?
 
 }  // namespace cpuprof
 
+#ifndef CPU_RATE_ONLY   // rate-only: `sys rate` alone, no timers (their own cost hides small differences)
 #define CPUPROF_CAT2(a, b) a##b
 #define CPUPROF_CAT(a, b) CPUPROF_CAT2(a, b)
 #define CPUPROF_PROBE(id) cpuprof::Scope CPUPROF_CAT(cpuprof_scope_, __LINE__)(cpuprof::state().cur.p[cpuprof::id])
@@ -106,6 +107,13 @@ inline Bucket& featureBucket(int i, Kind k) { return state().cur.f[k][i < MAXF ?
 #define CPUPROF_T0(v) const uint32_t v = micros()
 #define CPUPROF_END(v, id) cpuprof::add(cpuprof::state().cur.p[cpuprof::id], micros() - (v))
 #define ITEM(i, kind) cpuprof::Timed<RepeaterFeature>(_items[i], cpuprof::featureBucket(i, cpuprof::kind))
+#else
+#define CPUPROF_PROBE(id)
+#define CPUPROF_ROLL()
+#define CPUPROF_T0(v)
+#define CPUPROF_END(v, id)
+#define ITEM(i, kind) _items[i]
+#endif   // CPU_RATE_ONLY
 
 #else
 
