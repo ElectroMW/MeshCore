@@ -116,3 +116,51 @@ TEST(FilterFeatureWiring, LoopSavesNothingByItselfWhenTheStoreOwnsTheSave) {
   r.feature.loop(&r.fs);   // the filter's own save path must stay off
   EXPECT_FALSE(r.fs.exists("/filter_cfg"));
 }
+
+// Review F2 (10a-5/6 review, #71 sibling): with `filter off` the scorer and the
+// advert limiter still act, so their drops must still be billed their airtime.
+TEST(FilterFeatureWiring, LimiterDropWithTheFilterOffIsBilledItsAirtime) {
+  Rig r;
+  r.mesh.airtime_ms = 250;
+  r.cmd("filter ratelimit advert 1");
+  r.cmd("filter off");
+  ASSERT_FALSE(r.filter.isEnabled());
+  const uint8_t key[4] = { 1, 2, 3, 4 };
+  auto a = makeAdvert(key);
+  EXPECT_TRUE(r.feature.allowForward(&a));
+  EXPECT_TRUE(r.feature.confirmForward(&a));
+  const uint64_t before = r.filter.getAirSavedMs();
+  EXPECT_FALSE(r.feature.allowForward(&a));     // the limiter drops it, rules off
+  EXPECT_EQ(r.filter.getAirSavedMs() - before, 250u);
+}
+
+TEST(FilterFeatureWiring, ScorerDropWithTheFilterOffIsBilledItsAirtime) {
+  Rig r;
+  r.mesh.airtime_ms = 250;
+  const uint32_t t0 = 1000000u;
+  r.filter.spamScorer().setMode(SpamScorer::MODE_SHADOW, t0);
+  for (int i = 0; i < 130; i++) {
+    char name[16];
+    snprintf(name, sizeof(name), "Warm%03d", i);
+    r.filter.spamScorer().evaluate(t0, (uint8_t)(1 + (i % 40)), 0x7A, name, strlen(name), "Hi", 2);
+  }
+  r.filter.resetSpamCounters();
+  r.cmd("filter spam drop");
+  r.cmd("filter off");
+  ASSERT_FALSE(r.filter.isEnabled());
+  const char* line = "Free solar panel quote today visit example.com now";
+  auto chan = channelFromStore(r.filter, 0);
+  int drops = 0;
+  const uint64_t before = r.filter.getAirSavedMs();
+  const char* names[] = { "AliceNew", "BobNew", "CaraNew", "DanNew" };
+  for (int i = 0; i < 4; i++) {
+    g_mock_millis = (t0 + 100u + 30u * i) * 1000u;
+    auto payload = makeGroupText(names[i], line);
+    auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, payload.len);
+    r.feature.beforeReceive(&pkt);
+    if (!r.feature.onGroupData(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, payload.data, payload.len)) drops++;
+    r.feature.afterReceive(&pkt);
+  }
+  ASSERT_GT(drops, 0);
+  EXPECT_EQ(r.filter.getAirSavedMs() - before, 250u * drops);
+}
