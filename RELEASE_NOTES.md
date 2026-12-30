@@ -18,9 +18,10 @@ SX1262 chip that stop receiving (PR 3824), and one for safer detection of sensor
 
 These are in the next release, not in v1.1.0.
 
-- **`filter off` now turns off your own filter rules only.** The spam scorer and the advert limiter keep
-  following their own settings (`filter spam …`, `filter ratelimit advert …`), and feed (NOC) rules still
-  stop with `filter off`.
+- **`filter off` now turns off filter rules only: yours and the feed's (NOC).** The spam scorer and the advert
+  limiter keep running on their own settings. To switch everything off as before, also run `filter spam off`
+  and `filter ratelimit advert 0`. While the rules are off, your forward rules don't protect anyone from the
+  spam scorer.
 - **New: `filter enable all`** turns every rule and the filter back on.
 
 ## Before you start
