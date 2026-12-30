@@ -94,7 +94,7 @@ void FilterRules::loop(FILESYSTEM* fs) {
   const uint64_t now_ms = uptimeMillis(millis());
   if (spam_feed) refreshSpamPolicy(now_ms);   // a lease may have ended
   if (!fork_managed && save_flag.due()) save(fs);
-  loopLearned(fs);
+  loopLearned(fs, now_ms);
 }
 
 // ---------------------------------------------------------------- enable / stats

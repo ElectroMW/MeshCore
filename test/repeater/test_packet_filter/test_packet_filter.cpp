@@ -3667,6 +3667,34 @@ static uint32_t advanceFilterClock(FilterRules& filter, uint32_t from, uint64_t 
   return t;
 }
 
+// The per-pass seconds value (one divide-free update per loop) must equal
+// uptimeSeconds() at every step: over the 32-bit millis() wrap and long gaps.
+TEST_F(FilterTest, LoopSecondsMatchUptimeSecondsAcrossWrapAndGaps) {
+  uint32_t t = 0xFFFFF000u;   // just before the wrap
+  g_mock_millis = t;
+  filter.uptimeMillis(t);
+  const uint32_t steps[] = {0, 1, 7, 999, 1000, 1001, 2500, 4000, 60000, 3600000u, 0x7FFFFFFFu, 0xF0000000u, 0xFFFFFF00u, 1, 999, 1};
+  for (int rep = 0; rep < 3; rep++) {
+    for (uint32_t d : steps) {
+      t += d;
+      g_mock_millis = t;
+      const uint64_t ms = filter.uptimeMillis(t);
+      EXPECT_EQ(filter.uptimeSecondsAt(ms), (uint32_t)(ms / 1000)) << "ms=" << ms;
+      EXPECT_EQ(filter.uptimeSecondsAt(ms), filter.uptimeSeconds());
+    }
+  }
+  // many small steps, crossing the wrap one tick at a time
+  t = 0xFFFFFF00u;
+  g_mock_millis = t;
+  filter.uptimeMillis(t);
+  for (int i = 0; i < 5000; i++) {
+    t += 37;
+    g_mock_millis = t;
+    const uint64_t ms = filter.uptimeMillis(t);
+    ASSERT_EQ(filter.uptimeSecondsAt(ms), (uint32_t)(ms / 1000)) << "ms=" << ms;
+  }
+}
+
 TEST_F(FilterTest, LongIdleBeyondOneMillisWrapIsStillTimedCorrectly) {
   // The case a 32-bit clock cannot express at all: a rule dormant for longer than
   // one full millis cycle. Unsigned subtraction read 49.7 days + 1 s as 1 s, so
