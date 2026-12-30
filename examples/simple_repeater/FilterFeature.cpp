@@ -13,7 +13,8 @@ public:
   FilterRules _filter;
 private:
   MyMesh* _mesh = NULL;
-  uint32_t airtime(const mesh::Packet* p) { return _filter.isEnabled() ? _mesh->getEstAirtimeFor(p) : 0; }
+  // Whatever can bill airtime: with the rules off the scorer and the limiter may still act.
+  uint32_t airtime(const mesh::Packet* p) { return _filter.needsAirtime() ? _mesh->getEstAirtimeFor(p) : 0; }
 public:
   void setup(MyMesh& mesh, ForkConfig& store) override { _mesh = &mesh; store.addFeature(FORK_FIELD_FILTER, _filter); }
   void loop(FILESYSTEM* fs) override { _filter.loop(fs); }
