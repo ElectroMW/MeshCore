@@ -226,6 +226,45 @@ TEST_F(NocIgnoreCaps, ARuleThatCannotUseItIsLeftOut) {
   EXPECT_FALSE(send({0x12, 3, 'b', 'o', 'b', 0x1E, 0}));             // never beside 12
 }
 
+// ---------------------------------------------------------------- current parts (8ef44bfc)
+
+namespace {
+uint32_t g_uptime = 0;
+Bytes partAt(uint32_t revision) {
+  const Bytes records{0xE3, 5, 0x31, 8, 2, 0, 0x40};
+  Bytes part{uint8_t(revision), uint8_t(revision >> 8), uint8_t(revision >> 16), uint8_t(revision >> 24),
+             0, 1, 1, 0, uint8_t(records.size())};
+  part.insert(part.end(), records.begin(), records.end());
+  part.resize(part.size() + mesh::noc::SignatureSize);
+  return part;
+}
+}  // namespace
+
+// A part more than 10 minutes older than the newest heard from its publisher isn't current, and
+// that needs no clock. The newest counts for 2 hours unless a newer one comes.
+TEST(NocCurrentPart, AnOldRecordingIsNotCurrentOnceANewerPartIsHeard) {
+  CarelessHost host;
+  NocRules core;
+  core.attach(&host);
+  mesh::noc::Receiver receiver{[](const uint8_t*, const uint8_t*, const uint8_t*, size_t) { return true; }};
+  receiver.setUptime([]() -> uint32_t { return g_uptime; });
+  uint8_t publisher[32] = {9};
+  ASSERT_TRUE(receiver.addHandler(core));
+  ASSERT_TRUE(receiver.addPublisher(publisher));
+  const uint32_t now = 1800000000;
+  auto receive = [&](uint32_t revision) {
+    const Bytes part = partAt(revision);
+    receiver.receive(publisher, part.data(), part.size(), nullptr);
+    return receiver.lastWasCurrent();
+  };
+  EXPECT_TRUE(receive(now));
+  EXPECT_FALSE(receive(now));                 // a repeat gets nothing more
+  EXPECT_TRUE(receive(now - 600));           // 10 minutes behind: still current
+  EXPECT_FALSE(receive(now - 601));          // older than that: a recording
+  g_uptime += mesh::noc::NewestPartMillis;    // nothing newer for 2 hours
+  EXPECT_TRUE(receive(now - 1200));          // the newest is forgotten
+}
+
 TEST_F(NocCore, WithoutAHostTheCoreTakesNoPart) {
   NocRules alone;
   EXPECT_FALSE(alone.supports(1, 1));

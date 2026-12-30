@@ -67,10 +67,16 @@ public:
   // Always lets the features below see the packet: the filter's own rules still apply to it.
   bool onGroupData(mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel,
                    uint8_t* data, size_t len) override {
-    if (type == PAYLOAD_TYPE_GRP_DATA && packet->isRouteFlood() && _noc.onGroupData(channel, data, len) && _rules) {
-      // Fresh: the core lets it through every feed rule, and the host's forwarding pause too.
+    if (type == PAYLOAD_TYPE_GRP_DATA && packet->isRouteFlood()) {
+      const bool fresh = _noc.onGroupData(channel, data, len) != 0;
+      // Current: up to date, a repeat of the latest included. A host may protect its relay (an old
+      // recording isn't current, or someone could use up such an allowance with them).
+      const bool current = _noc.lastWasCurrent();
+      // Fresh: the core lets it through every feed rule, and the host's own rules too.
       // Signed: application id (2), length (1), then the signed bytes and their signature.
-      _rules->partChecked(packet, {data, size_t(3 + data[2] - mesh::noc::SignatureSize), true, false});
+      if ((fresh || current) && _rules) {
+        _rules->partChecked(packet, {data, size_t(3 + data[2] - mesh::noc::SignatureSize), fresh, current});
+      }
     }
     if (_rules) _rules->packetRead(packet);
     return true;

@@ -20,6 +20,10 @@ constexpr uint32_t LeaseMillis = 3600000;
 // window around the receiver's clock. Both limits are inclusive.
 constexpr uint32_t MaxPartAgeSeconds = 2 * 60 * 60;
 constexpr uint32_t MaxPartAheadSeconds = 10 * 60;
+// A part this much older than the newest one heard from its publisher isn't current.
+constexpr uint32_t MaxPartLagSeconds = 10 * 60;
+// The newest one counts for this long, unless a newer one comes.
+constexpr uint32_t NewestPartMillis = MaxPartAgeSeconds * 1000;
 
 struct TargetBlock {
   uint8_t kind;
@@ -72,6 +76,7 @@ using VerifySignature = bool (*)(const uint8_t*, const uint8_t*, const uint8_t*,
 
 using SaveRevision = bool (*)(void*, const uint8_t*, uint32_t);
 using ReadClock = uint32_t (*)(void*);  // UTC Unix seconds
+using ReadUptime = uint32_t (*)();      // milliseconds, may wrap
 
 class Receiver {
   friend class Part;
@@ -80,6 +85,8 @@ class Receiver {
     uint32_t revision;
     uint16_t parts;
     uint8_t total;
+    uint32_t newest;        // the highest revision heard, for any node, applied or not
+    uint32_t newestMillis;  // when it was heard
   };
 
   Publisher _publishers[MaxPublishers] = {};
@@ -96,9 +103,12 @@ class Receiver {
   void* _clockContext = nullptr;
   uint32_t _earliestTime = 0;
   bool _clockCheck = false;
+  ReadUptime _readUptime = nullptr;
+  bool _current = false;
 
   size_t publisherIndex(const uint8_t* key) const;
   bool matches(const TargetBlock& block) const;
+  bool noteRevision(Publisher& publisher, uint32_t revision);
   Handler* findHandler(uint8_t schema, uint8_t version) const;
 
 public:
@@ -117,6 +127,7 @@ public:
   // Turning the check on also forgets the held revisions: one taken while it was
   // off may be far in the future. Nothing else forgets them, whatever the clock does.
   void setClockCheck(bool on);
+  void setUptime(ReadUptime uptime) { _readUptime = uptime; }
   bool clockIsSet() const { return _readClock && _readClock(_clockContext) >= _earliestTime; }
 
   size_t publisherCount() const { return _publisherCount; }
@@ -134,6 +145,16 @@ public:
   Result receive(const uint8_t* key, const uint8_t* payload, size_t size, uint32_t* verifiedRevision = nullptr);
   Result receiveGroupData(const uint8_t* key, const uint8_t* plaintext, size_t size,
                           uint32_t* verifiedRevision = nullptr);
+
+  // After a receive() with verifiedRevision: was it a genuine part from a trusted
+  // publisher, not refused for its age, and no more than MaxPartLagSeconds behind the
+  // newest one from that publisher? This works without a clock, and for parts that are
+  // for other nodes. It shows a recording for what it is, once a newer part has been heard.
+  //
+  // A publisher whose clock was once far ahead must not make its later parts look old for
+  // good. So a newest part from the future is forgotten as soon as this node's own clock
+  // (with the check on) shows it to be one, and otherwise after NewestPartMillis.
+  bool lastWasCurrent() const { return _current; }
 };
 
 }  // namespace noc

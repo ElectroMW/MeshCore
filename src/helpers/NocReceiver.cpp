@@ -113,6 +113,7 @@ bool Receiver::matches(const TargetBlock& block) const {
 
 Result Receiver::receiveGroupData(const uint8_t* key, const uint8_t* data, size_t size, uint32_t* verifiedRevision) {
   if (verifiedRevision) *verifiedRevision = 0;
+  _current = false;
   if (size < 3 || size % 16) return Result::Invalid;
   const uint16_t app = uint16_t(data[0]) | uint16_t(data[1]) << 8;
   const size_t length = data[2];
@@ -133,6 +134,7 @@ void Receiver::setClockCheck(bool on) {
       _publishers[i].revision = 0;
       _publishers[i].parts = 0;
       _publishers[i].total = 0;
+      _publishers[i].newest = 0;
     }
   }
   _clockCheck = on;
@@ -145,8 +147,23 @@ Handler* Receiver::findHandler(uint8_t schema, uint8_t version) const {
   return nullptr;
 }
 
+bool Receiver::noteRevision(Publisher& publisher, uint32_t revision) {
+  const uint32_t uptime = _readUptime ? _readUptime() : 0;
+  if (_clockCheck && clockIsSet()) {
+    const uint32_t now = _readClock(_clockContext);
+    if (publisher.newest > now && publisher.newest - now > MaxPartAheadSeconds) publisher.newest = 0;
+  }
+  if (uptime - publisher.newestMillis >= NewestPartMillis) publisher.newest = 0;
+  if (revision > publisher.newest) {   // only a newer one starts the time again: a repeat must not
+    publisher.newest = revision;
+    publisher.newestMillis = uptime;
+  }
+  return publisher.newest - revision <= MaxPartLagSeconds;
+}
+
 Result Receiver::receive(const uint8_t* key, const uint8_t* payload, size_t size, uint32_t* verifiedRevision) {
   if (verifiedRevision) *verifiedRevision = 0;
+  _current = false;
   if (size < HeaderSize + SignatureSize + 3 || size > MaxPayloadSize) return Result::Invalid;
   const size_t first = key ? publisherIndex(key) : 0;
   if (first == _publisherCount) return Result::Untrusted;
@@ -212,6 +229,10 @@ Result Receiver::receive(const uint8_t* key, const uint8_t* payload, size_t size
   if (verifiedRevision && !replay && (age == Result::Applied || age == Result::ClockUnset)) {
     *verifiedRevision = part.revision;
   }
+  // A lower revision than the one applied is judged by noteRevision() alone. With the check
+  // off, one applied from the future would otherwise count against every part after it.
+  const bool repeated = replay && part.revision == publisher.revision;
+  if (!repeated && (age == Result::Applied || age == Result::ClockUnset)) _current = noteRevision(publisher, part.revision);
   if (!handler) return Result::Unsupported;
   if (!matched) return Result::NoTarget;
   if (age != Result::Applied) return age;
