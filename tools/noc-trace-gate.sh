@@ -23,6 +23,7 @@
 # says NOT THE GATE on every result line and at the end, and exits 3 even if all it ran passed.
 # Exit status: 0 the gate passed; 1 something failed; 2 bad arguments; 3 not the gate.
 set -u
+SD=$(cd $(dirname $0) && pwd)
 B=${B:-$PWD/noc-trace-gate}; REPO=${REPO:-https://github.com/ElectroMW/MeshCore}; J=${J:-2}
 ONLY_DEF="s01 s02 bbn"; ONLY=${ONLY:-$ONLY_DEF}; FAULTS=${FAULTS:-all}
 SANF_DEF="-fsanitize=address,undefined -fno-omit-frame-pointer"
@@ -34,6 +35,10 @@ SELFTEST=${GATE_SELFTEST:-}; SELFBAD=0
 GATE=1; [ "$SANF" = "$SANF_DEF" ] && [ "$ONLY" = "$ONLY_DEF" ] && [ "$FAULTS" = all ] && [ -z "$SELFTEST" ] || GATE=0
 NG=; [ $GATE = 1 ] || NG=" (NOT THE GATE)"
 inforce() { echo "=== in force: SANF=\"$SANF\" ONLY=\"$ONLY\" FAULTS=\"$FAULTS\" DRV=$DRV$NG"; }
+# READER_ONLY=1 (with GATE_SELFTEST=1): run only the expected-differences reader's self-test (light:
+# no clone, no build); the six SHAs and DRV are not needed.
+READER_ONLY=${READER_ONLY:-}
+if [ -n "$READER_ONLY" ]; then for v in S01_OLD S01_NEW S02_OLD S02_NEW BBN_OLD BBN_NEW DRV; do eval ": \${$v:=none}"; done; fi
 for v in S01_OLD S01_NEW S02_OLD S02_NEW BBN_OLD BBN_NEW DRV; do
   [ -n "${!v:-}" ] || { echo "set $v"; exit 2; }
 done
@@ -41,30 +46,86 @@ declare -A SHA=([s01-old]=$S01_OLD [s01-new]=$S01_NEW [s02-old]=$S02_OLD [s02-ne
 mkdir -p $B/o $B/traces; cd $B || exit 2
 FAILED=0
 inforce
-# expected.py <tree> <list> < diff: every differing line covered by an entry for <tree>, every such
-# entry seen at least once. An entry: [name], trees = s01 s02 bbn, side = < or > or <>,
-# match = <Python regex, searched in the line without its "< "/"> ">, why = <reason>.
+# expected.py <tree> <list> [<old trace> <new trace>] < diff: every differing line is covered by an
+# entry for <tree>, each entry covers exactly its pinned count of lines, and every pair is whole.
+# An entry: [name], trees = s01 s02 bbn, side = < or > (one side per entry), match = <Python regex,
+# searched in the line without its "< "/"> ">, count = <the exact number of lines it covers>,
+# why = <reason>, and either side-only = yes, or (on the old side) pair = <regex> with = <the new
+# side entry>: each line, with the pair regex's matches replaced, must have a partner on the other
+# entry's side, the same apart from what the regex names. Optional: rise = <regex, one group> (the
+# new side's number must be higher than the old side's), filter = on|off and scorer = <mode> (the
+# filter and spam scorer state in force at that line of the trace, which needs the two traces).
 cat > $B/expected.py <<'PY'
-import configparser, re, sys
-tree, path = sys.argv[1:]
+import collections, configparser, re, sys
+tree, path = sys.argv[1:3]
+trace = {'<': sys.argv[3] if len(sys.argv) > 4 else None, '>': sys.argv[4] if len(sys.argv) > 4 else None}
 c = configparser.ConfigParser(interpolation=None, delimiters=('=',)); c.optionxform = str
 c.read(path)
-es = []
+def die(m): print("  expected-diffs " + m); sys.exit(1)
+es = {}
 for n in c.sections():
     e = c[n]
-    for k in ('trees', 'side', 'match', 'why'):
-        if not e.get(k, '').strip(): print(f"  expected-diffs [{n}]: no {k}"); sys.exit(1)
-    if tree in e['trees'].split(): es.append([n, e['side'].strip(), re.compile(e['match']), e['why'], 0])
-bad = []
+    for k in ('trees', 'side', 'match', 'why', 'count'):
+        if not e.get(k, '').strip(): die(f"[{n}]: no {k}")
+    if e['side'].strip() not in ('<', '>'): die(f"[{n}]: side must be < or > (one entry per side)")
+    if not e['count'].strip().isdigit(): die(f"[{n}]: count must be a whole number")
+    if e.get('pair', '').strip() and not e.get('with', '').strip(): die(f"[{n}]: pair needs with")
+    if tree in e['trees'].split():
+        es[n] = dict(n=n, side=e['side'].strip(), re=re.compile(e['match']), why=e['why'], count=int(e['count']),
+                     pair=re.compile(e['pair']) if e.get('pair', '').strip() else None, w=e.get('with', '').strip(),
+                     rise=re.compile(e['rise']) if e.get('rise', '').strip() else None,
+                     filt=e.get('filter', '').strip(), scorer=e.get('scorer', '').strip(), lines=[])
+for e in es.values():
+    if e['pair'] and (e['w'] not in es or es[e['w']]['side'] == e['side'] or es[e['w']]['pair']): die(f"[{e['n']}]: with must name an entry for the other side that has no pair of its own")
+for e in es.values():
+    so = c[e['n']].get('side-only', '').strip() == 'yes'; tgt = any(x['w'] == e['n'] for x in es.values())
+    if e['pair'] and so: die(f"[{e['n']}]: pair and side-only together")
+    if not e['pair'] and not so and not tgt: die(f"[{e['n']}]: say side-only = yes, or pair = <regex> with = <entry>, or be named by an entry's with")
+def states(p):   # per line of a trace: (filter, scorer mode) in force when that line was printed
+    out = [('on', '')]; f, s = 'on', ''
+    for l in open(p, errors='replace'):
+        m = re.match(r'\d+ (on|off) OK - filter (on|off)$', l)
+        if m: f = m[1]
+        m = re.match(r'\d+ filter-spam spam (\w+);', l)
+        if m: s = m[1]
+        out.append((f, s))
+    return out
+need = any(e['filt'] or e['scorer'] for e in es.values())
+st = {k: (states(v) if v and need else None) for k, v in trace.items()}
+bad = []; ol = nl = 0; cnt = collections.Counter()
 for line in sys.stdin:
+    m = re.match(r'(\d+)(?:,(\d+))?([acd])(\d+)(?:,(\d+))?$', line)
+    if m: ol = int(m[1]) - 1; nl = int(m[4]) - 1; continue
     if line[:2] not in ('< ', '> '): continue
-    for e in es:
-        if line[0] in e[1] and e[2].search(line[2:]): e[4] += 1; break
+    side = line[0]
+    if side == '<': ol += 1; pos = ol
+    else: nl += 1; pos = nl
+    text = line[2:].rstrip('\n')
+    for e in es.values():
+        if e['side'] != side or not e['re'].search(text): continue
+        if e['filt'] or e['scorer']:
+            s = st[side]
+            if s is None: continue
+            f, sc = s[pos] if pos < len(s) else ('?', '?')
+            if (e['filt'] and f != e['filt']) or (e['scorer'] and sc != e['scorer']): continue
+        e['lines'].append(text); break
     else: bad.append(line.rstrip('\n'))
 ok = not bad
-for n, side, m, why, k in es:
-    print(f"  listed [{n}] {side} {k} lines: {why}" if k else f"  LISTED BUT NOT SEEN [{n}]: {why}")
-    ok = ok and k > 0
+def keyed(e, p): return collections.Counter(p.sub('#', t) for t in e['lines'])
+for e in es.values():
+    k = len(e['lines'])
+    print(f"  listed [{e['n']}] {e['side']} {k} lines (pinned {e['count']}): {e['why']}" if k == e['count'] else f"  WRONG COUNT [{e['n']}]: {k} lines, pinned {e['count']}: {e['why']}")
+    ok = ok and k == e['count']
+for e in es.values():
+    if not e['pair']: continue
+    w = es[e['w']]; a, b = keyed(e, e['pair']), keyed(w, e['pair'])
+    if a != b:
+        ok = False; print(f"  ONE-SIDED or CHANGED [{e['n']}] against [{w['n']}]: {sum((a - b).values())} old-side lines with no partner, {sum((b - a).values())} new-side lines with no partner")
+        for t in list((a - b).elements())[:3] + list((b - a).elements())[:3]: print('   ', t[:200])
+    elif e['rise']:
+        old = {e['pair'].sub('#', t): int(e['rise'].search(t)[1]) for t in e['lines']}
+        low = [t for t in w['lines'] if int(e['rise'].search(t)[1]) <= old[e['pair'].sub('#', t)]]
+        if low: ok = False; print(f"  NOT HIGHER [{e['n']}]: {len(low)} new-side lines whose count is not above the old side's; the first: {low[0][:200]}")
 if bad:
     print(f"  {len(bad)} differing lines no entry covers; the first:")
     for l in bad[:20]: print('   ', l[:260])
@@ -76,14 +137,76 @@ if [ -n "$SELFTEST" ]; then   # the reader, on made-up diffs: <case> <want 0|1> 
     printf '%b' "$4" > $B/st-list.txt; printf '%b' "$3" | python3 $B/expected.py s01 $B/st-list.txt > /dev/null; local got=$?
     [ $got = $2 ] && echo "  selftest reader $1: ok" || { echo "  selftest reader $1: WRONG (exit $got, wanted $2)"; SELFBAD=1; }
   }
-  E='[e]\ntrees = s01\nside = >\nmatch = ^pkt x\nwhy = test\n'
+  E='[e]\ntrees = s01\nside = >\nmatch = ^pkt x\ncount = 1\nside-only = yes\nwhy = test\n'
   rcase "no diff, no entry" 0 "" ""
   rcase "a diff no entry covers" 1 "1c1\n< pkt x\n---\n> pkt y\n" ""
   rcase "an entry never seen" 1 "" "$E"
   rcase "an entry covers it" 0 "1a2\n> pkt x 1\n" "$E"
   rcase "the entry is for the wrong side" 1 "1d0\n< pkt x 1\n" "$E"
   rcase "the entry is for another tree" 1 "1a2\n> pkt x 1\n" "${E/s01/s02}"
-  rcase "an entry with no reason" 1 "1a2\n> pkt x 1\n" "[e]\ntrees = s01\nside = >\nmatch = x\n"
+  rcase "an entry with no reason" 1 "1a2\n> pkt x 1\n" "[e]\ntrees = s01\nside = >\nmatch = x\ncount = 1\nside-only = yes\n"
+  rcase "an entry with no count" 1 "1a2\n> pkt x 1\n" "${E/count = 1\\n/}"
+  rcase "more lines than the pinned count" 1 "1a2,3\n> pkt x 1\n> pkt x 2\n" "$E"
+  rcase "an entry for both sides" 1 "1a2\n> pkt x 1\n" "${E/side = >/side = <>}"
+  rcase "neither side-only nor paired" 1 "1a2\n> pkt x 1\n" "${E/side-only = yes\\n/}"
+  # The reviewer's made-up differences (10a-3b review, F1), each on a small old and new trace pair
+  # shaped like the driver's: the legitimate #71 pair must pass, and each of the rest must be refused.
+  cat > $B/st-gen.py <<'GEN'
+import subprocess, sys
+want = sys.argv[1]
+ST = lambda mode, n, tail: f"filter-spam spam {mode}; threshold 80; scored {n}; flagged 0; dropped 0{tail}"
+PK = lambda h, b='15AA', r=1, k='fuzz': f"pkt {k} {b} relayed={r} heard={h}"
+def base():
+    o = [ST('off', 0, ''), 'off OK - filter off', ST('shadow', 5, '; warmed up'), PK(0), ST('shadow', 6, '; warmed up'),
+         'on OK - filter on', ST('off', 0, ''), PK(0, '15BB')]
+    n = list(o); n[2] = ST('shadow', 6, '; warmed up'); n[3] = PK(1); n[4] = ST('shadow', 8, '; warmed up'); n[6] = ST('off', 1, '')
+    return o, n
+o, n = base()
+if want == 'real': pass
+elif want == 'mode-changes': n[6] = ST('shadow', 1, '; warmed up')
+elif want == 'count-down': n[4] = ST('shadow', 2, '; warmed up')
+elif want == 'tail-changes': n[4] = ST('shadow', 8, '; warming up 9h')
+elif want == 'status-line-old-only': del n[4]
+elif want == 'status-line-new-only': del o[4]
+elif want == 'text-heard-with-filter-on': n[7] = PK(1, '15BB')
+elif want == 'text-heard-scorer-off': o[2:2] = [ST('off', 0, ''), PK(0, '15CC')]; n[2:2] = [ST('off', 0, ''), PK(1, '15CC')]
+elif want == 'packet-missing-from-new': del n[3]
+elif want == 'packet-extra-on-new': n.insert(4, PK(1, '15DD'))
+elif want == 'packet-bytes-differ': n[3] = PK(1, '15AB')
+elif want == 'one-sided-counts-equal': del n[3]; n.insert(4, PK(1, '15EE'))
+elif want == 'relayed-changes': n[3] = PK(1, r=0)
+elif want == 'not-a-fuzz-packet': o[3] = PK(0, k='real'); n[3] = PK(1, k='real')
+else: sys.exit('no such case ' + want)
+for name, t in (('old', o), ('new', n)):
+    open(f'st-{name}.txt', 'w').write(''.join(f'{i:06d} {l}\n' for i, l in enumerate(t)))
+GEN
+  SL="[g-old]\ntrees = s01\nside = <\nmatch = ^\\\\d+ pkt fuzz 15[0-9A-F]+ relayed=1 heard=0\$\nfilter = off\nscorer = shadow\npair = heard=\\\\d\nwith = g-new\ncount = 1\nwhy = t\n"
+  SL="$SL\n[g-new]\ntrees = s01\nside = >\nmatch = ^\\\\d+ pkt fuzz 15[0-9A-F]+ relayed=1 heard=1\$\nfilter = off\nscorer = shadow\ncount = 1\nwhy = t\n"
+  for m in off shadow; do
+    case $m in off) T=''; N=1;; shadow) T='(; warmed up|; warming up \\dh)'; N=2;; esac
+    for sd in old new; do
+      SL="$SL\n[s-$m-$sd]\ntrees = s01\nside = $([ $sd = old ] && echo '<' || echo '>')\nmatch = ^\\\\d+ filter-spam spam $m; threshold 80; scored \\\\d+; flagged 0; dropped 0$T\$\ncount = $N\nwhy = t\n"
+      [ $sd = old ] && SL="$SL""pair = scored \\\\d+\nrise = scored (\\\\d+)\nwith = s-$m-new\n"
+    done
+  done
+  printf '%b' "$SL" > $B/st-list.txt
+  scase() {   # scase <case> <want 0|1>
+    (cd $B && python3 st-gen.py $1 && { diff st-old.txt st-new.txt > st.diff; python3 expected.py s01 st-list.txt st-old.txt st-new.txt < st.diff > st.out; }); local got=$?
+    [ $got = $2 ] && echo "  selftest reader $1: ok$([ $2 = 1 ] && echo " (refused: $(grep -E 'WRONG|ONE-SIDED|NOT HIGHER|no entry covers' $B/st.out | head -1 | cut -c1-90))")" || { echo "  selftest reader $1: WRONG (exit $got, wanted $2)"; sed 's/^/    /' $B/st.out | head -5; SELFBAD=1; }
+  }
+  scase real 0
+  for c in mode-changes count-down tail-changes status-line-old-only status-line-new-only text-heard-with-filter-on \
+           text-heard-scorer-off packet-missing-from-new packet-extra-on-new packet-bytes-differ one-sided-counts-equal \
+           relayed-changes not-a-fuzz-packet; do scase $c 1; done
+  # The real 10a-3b diffs (the builder's saved s01 traces), against this tree's expected-diffs.txt.
+  TR=${SELFTEST_TR:-/mnt/media/meshcore-firmware-tmp/10a-3/tr}; LIST=$SD/../test/repeater/noc_trace/expected-diffs.txt
+  if [ -s $TR/old.txt ] && [ -s $TR/e.txt ] && [ -s $TR/diff.txt ] && [ -s $LIST ]; then
+    python3 $B/expected.py s01 $LIST $TR/old.txt $TR/e.txt < $TR/diff.txt > $B/st.out; got=$?
+    [ $got = 0 ] && echo "  selftest reader the real 10a-3b diffs: ok ($(grep -c '^  listed' $B/st.out) entries, counts exact)" || { echo "  selftest reader the real 10a-3b diffs: WRONG (exit $got)"; head -5 $B/st.out; SELFBAD=1; }
+    grep -v '^> .* heard=1$' $TR/diff.txt | python3 $B/expected.py s01 $LIST $TR/old.txt $TR/e.txt > /dev/null; got=$?
+    [ $got = 1 ] && echo "  selftest reader the real diffs with new-side packet lines dropped: ok (refused)" || { echo "  selftest reader the real diffs with new-side packet lines dropped: WRONG (exit $got)"; SELFBAD=1; }
+  else echo "  selftest reader the real 10a-3b diffs: not checked ($TR has no old.txt, e.txt, diff.txt)"; fi
+  if [ -n "$READER_ONLY" ]; then echo "=== selftest (reader only): $([ $SELFBAD = 0 ] && echo ok || echo WRONG)"; exit $SELFBAD; fi
 fi
 G=$B/gtest
 [ -d $G ] || git clone -q --depth 1 -b v1.14.0 https://github.com/google/googletest $G
@@ -173,7 +296,7 @@ pair() {   # pair <s01|s02|bbn>: old against new
   done
   if [ $ok = 1 ]; then
     diff traces/$t-old.txt traces/$t-new.txt > traces/$t.diff
-    if python3 $B/expected.py $t $EXPECT < traces/$t.diff; then
+    if python3 $B/expected.py $t $EXPECT traces/$t-old.txt traces/$t-new.txt < traces/$t.diff; then
       if [ -s traces/$t.diff ]; then echo "GATE $t: ONLY THE LISTED DIFFERENCES, no sanitizer reports$NG"
       else echo "GATE $t: IDENTICAL, no sanitizer reports$NG"; fi
     else ok=0; fi
