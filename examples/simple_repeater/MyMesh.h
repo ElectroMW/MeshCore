@@ -37,6 +37,7 @@
 #include <helpers/RegionMap.h>
 #include <helpers/RoutingPolicy.h>
 #include "RateLimiter.h"
+#include "RepeaterFeatures.h"
 
 #ifdef WITH_BRIDGE
 extern AbstractBridge* bridge;
@@ -97,6 +98,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   TransportKey default_scope;
   uint32_t last_read_time;
   RateLimiter discover_limiter, anon_limiter;
+  RepeaterFeatures features;
   uint32_t pending_discover_tag;
   unsigned long pending_discover_until;
   bool region_load_active;
@@ -136,6 +138,8 @@ protected:
   }
 
   bool allowPacketForward(const mesh::Packet* packet) override;
+  int searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel channels[], int max_matches) override;
+  void onGroupDataRecv(mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel, uint8_t* data, size_t len) override;
   const char* getLogDateTime() override;
   void logRxRaw(float snr, float rssi, const uint8_t raw[], int len) override;
 
@@ -236,7 +240,8 @@ public:
   void saveIdentity(const mesh::LocalIdentity& new_id) override;
   void clearStats() override;
 
-  void handleCommand(uint32_t sender_timestamp, char* command, char* reply);
+  void handleCommand(uint32_t sender_timestamp, char* command, char* reply,
+                     const ClientInfo* client = nullptr, Stream* usb = nullptr);
   void loop();
 
 #if defined(WITH_BRIDGE)
@@ -261,6 +266,11 @@ public:
 
   // To check if there is pending work
   bool hasPendingWork() const;
+
+  // For added features (see RepeaterFeature.h)
+  RegionMap& getRegionMap() { return region_map; }
+  RegionEntry* getRecvRegion() const { return recv_pkt_region; }   // region of the packet being handled, or NULL
+  uint32_t getEstAirtimeFor(const mesh::Packet* packet) { return _radio->getEstAirtimeFor(packet->getRawLength()); }
 
   bool setRxBoostedGain(bool enable) override;
 

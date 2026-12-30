@@ -20,7 +20,14 @@ jobs:
         uses: ./.github/actions/setup-build-environment
 
       - name: Run Unit Tests
-        run: pio test -e native -e native_kiss_modem -vv
+        # Every native environment, so a new suite needs no change here.
+        run: |
+          envs=$(pio project config --json-output | python3 -c '
+          import json, sys
+          names = [s[4:] for s, _ in json.load(sys.stdin) if s.startswith("env:native")]
+          print(" ".join("-e " + n for n in names))')
+          echo "Environments: $envs"
+          pio test $envs -vv
 
       - name: Upload Test Results
         # Upload test results even if the test step failed.
