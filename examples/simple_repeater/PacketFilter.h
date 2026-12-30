@@ -34,6 +34,7 @@
 #include "PacketFilterConfig.h"
 #include "PatternMatch.h"
 #include "PersistUtil.h"
+#include "ForkConfig.h"
 #include "AdvertRateLimiter.h"
 #include "SpamScorer.h"
 
@@ -437,6 +438,8 @@ public:
   bool forkDirty() const { return save_flag.isDirty(); }
   void forkClearDirty() { save_flag.reset(); }
   void setForkManaged(bool managed) { fork_managed = managed; }
+  void forkImportLegacy(FILESYSTEM* fs) { begin(fs); }   // also adds Public on a new node
+  void forkRemoveLegacy(FILESYSTEM* fs) { forkLegacyRemove(fs, "/filter_cfg"); }
 
 private:
   // state of a fresh node, and the baseline load() resets to before reading
