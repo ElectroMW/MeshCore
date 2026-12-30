@@ -71,4 +71,22 @@ public:
   // stops the relay, and later features are not asked.
   virtual bool allowForward(const mesh::Packet* packet) { return true; }
   virtual bool confirmForward(const mesh::Packet* packet) { return true; }
+
+  // Is this relay one that must get through? A feature that knows, such as one that
+  // checks signatures, answers true. A feature that would delay, drop or cancel a
+  // relay to save airtime asks MyMesh::relayProtected() first and leaves it alone.
+  // The owner's own filter rules don't ask: they apply to everything.
+  virtual bool protectsRelay(const mesh::Packet* packet) { return false; }
+
+  // The random wait before a relay is multiplied by the largest answer. 1 leaves it as it is.
+  virtual uint8_t relayDelayFactor(const mesh::Packet* packet) { return 1; }
+
+  // A packet, ours or a relay, is about to be sent. Return false to drop it instead.
+  // The first feature to return false stops it, and later features are not asked.
+  virtual bool beforeTransmit(mesh::Packet* packet) { return true; }
+
+  // Every packet the radio decoded, copies of one already seen included, before it's
+  // handled; and every packet sent. `len` is the bytes on air.
+  virtual void onHeard(const mesh::Packet* packet, int len) { }
+  virtual void onSent(const mesh::Packet* packet, int len) { }
 };

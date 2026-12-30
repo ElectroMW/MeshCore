@@ -31,6 +31,11 @@ public:
   void afterReceive(mesh::Packet* packet);
   bool allowForward(const mesh::Packet* packet);
   bool confirmForward(const mesh::Packet* packet);
+  bool relayProtected(const mesh::Packet* packet);
+  uint8_t relayDelayFactor(const mesh::Packet* packet);
+  bool beforeTransmit(mesh::Packet* packet);
+  void onHeard(const mesh::Packet* packet, int len);
+  void onSent(const mesh::Packet* packet, int len);
 };
 
 // Adds this build's features, in order. Defined in RepeaterFeatureList.cpp.

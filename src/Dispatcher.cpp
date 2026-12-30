@@ -305,6 +305,10 @@ void Dispatcher::checkSend() {
   cad_busy_start = 0;  // reset busy state
 
   outbound = _mgr->getNextOutbound(_ms->getMillis());
+  if (outbound && !onBeforeTransmit(outbound)) {
+    releasePacket(outbound);
+    outbound = NULL;
+  }
   if (outbound) {
     int len = 0;
     uint8_t raw[MAX_TRANS_UNIT];
