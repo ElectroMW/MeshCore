@@ -8,8 +8,18 @@ passed=$(grep -oE '\[  PASSED  \] [0-9]+ tests?' "$log" | tail -n 1 | grep -oE '
 if [ -z "$passed" ]; then
   echo "::error::$name: no gtest result in the log. The suite did not run."; exit 1
 fi
-if grep -q '\[  SKIPPED \]' "$log"; then
-  echo "::error::$name: a test was skipped."; grep '\[  SKIPPED \]' "$log"; exit 1
+# Plus (schema 02) has no FORK_HAS_SAVE_REPORT (fix/settings-damage is BBN only), so these two,
+# and only these, may skip. Each is shown with its reason; any other skip fails.
+allowed_skips="LearnedFiles.NamesAreRemovedWhenTheSettingsCannotBeSaved LearnedFiles.EverySettleChecksNoSaveIsPending"
+skipped=$(grep -oE '^\[  SKIPPED \] [A-Za-z0-9_]+\.[A-Za-z0-9_/]+' "$log" | awk '{print $NF}' | sort -u)
+for t in $skipped; do
+  case " $allowed_skips " in
+    *" $t "*) echo "$name: skipped $t (needs FORK_HAS_SAVE_REPORT, BBN only)" ;;
+    *) echo "::error::$name: a test was skipped: $t"; exit 1 ;;
+  esac
+done
+if grep '\[  SKIPPED \]' "$log" | grep -qvE '^\[  SKIPPED \] ([A-Za-z0-9_]+\.[A-Za-z0-9_/]+|[0-9]+ tests?, listed below:)'; then
+  echo "::error::$name: a skip line this check can't read."; grep '\[  SKIPPED \]' "$log"; exit 1
 fi
 if grep -q '\[  FAILED  \]' "$log"; then
   echo "::error::$name: a test failed."; exit 1
@@ -17,4 +27,4 @@ fi
 if [ "$passed" -lt "$min" ]; then
   echo "::error::$name: only $passed tests ran, at least $min expected."; exit 1
 fi
-echo "$name: $passed tests passed, none skipped."
+echo "$name: $passed tests passed, no other test skipped."

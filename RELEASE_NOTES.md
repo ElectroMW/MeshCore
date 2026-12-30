@@ -13,7 +13,8 @@ MeshCore v1.19.0 with these additions for repeaters:
 
 It is version **2.0.0** because the filter underneath is now jhuebert's own. The filter starts switched on, but
 with no rules, so it drops nothing. The flow guard counts traffic and changes nothing. Everything else waits until
-you set it up. The guides are [FILTER.md](./FILTER.md) and [docs/noc_receiver.md](./docs/noc_receiver.md). Room
+you set it up. The guides are [FILTER.md](./FILTER.md), [SPAM.md](./SPAM.md),
+[FLOW.md](./FLOW.md), [MESHCLOCK.md](./MESHCLOCK.md) and [docs/noc_receiver.md](./docs/noc_receiver.md). Room
 servers and companion radios get standard MeshCore.
 
 ## What changed from v1.1.0
@@ -41,7 +42,6 @@ servers and companion radios get standard MeshCore.
   condition it runs itself.
 - **`noc caps` no longer shows the last update; use `noc caps last`.**
 - **This build doesn't have the forwarding pause.** A pause setting copied from a BBN Brew repeater is ignored.
-- **If the settings can't be saved, learned names are kept** (BBN Brew drops them to make room).
 
 **Not in this release any more.** These came with v1.1.0 and are in BBN Brew only:
 
