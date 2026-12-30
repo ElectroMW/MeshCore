@@ -98,6 +98,8 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 
 **Warning:** _**This is destructive!**_
 
+**Before you give an ESP32 board away,** use `erase` while it runs this firmware, or erase the whole flash over USB. This firmware keeps a second copy of the private key, and standard MeshCore's own `erase` can leave traces of it that can be read over USB.
+
 ---
 
 ## Neighbors (Repeater Only)
