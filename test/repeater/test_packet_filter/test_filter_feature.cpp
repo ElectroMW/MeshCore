@@ -137,25 +137,31 @@ TEST(FilterFeatureWiring, LimiterDropWithTheFilterOffIsBilledItsAirtime) {
 TEST(FilterFeatureWiring, ScorerDropWithTheFilterOffIsBilledItsAirtime) {
   Rig r;
   r.mesh.airtime_ms = 250;
-  const uint32_t t0 = 1000000u;
-  r.filter.spamScorer().setMode(SpamScorer::MODE_SHADOW, t0);
-  for (int i = 0; i < 130; i++) {
-    char name[16];
-    snprintf(name, sizeof(name), "Warm%03d", i);
-    r.filter.spamScorer().evaluate(t0, (uint8_t)(1 + (i % 40)), 0x7A, name, strlen(name), "Hi", 2);
+  {   // a node that rebooted with a saved name memory: no warm-up, drops allowed (as warmSpam() in test_dale_filtering.cpp)
+    FilterRules donor;
+    donor.setSpamMode(SPAM_MODE_SHADOW);
+    const uint32_t saved_ms = g_mock_millis;
+    donor.spamScorer().score(donor.uptimeSeconds(), 0x21, 0x11, 3, 51, "Donor", 5, "hello", 5);
+    g_mock_millis += SPAM_WARMUP_S * 1000;
+    ASSERT_TRUE(donor.saveSpamNames(&r.fs));
+    g_mock_millis = saved_ms;
+    r.filter.setSpamMode(SPAM_MODE_SHADOW);
+    r.filter.loadSpamState(&r.fs);
+    ASSERT_TRUE(r.filter.spamNamesLoaded());
   }
-  r.filter.resetSpamCounters();
   r.cmd("filter spam drop");
+  r.cmd("filter flow off");
   r.cmd("filter off");
   ASSERT_FALSE(r.filter.isEnabled());
-  const char* line = "Free solar panel quote today visit example.com now";
   auto chan = channelFromStore(r.filter, 0);
   int drops = 0;
   const uint64_t before = r.filter.getAirSavedMs();
-  const char* names[] = { "AliceNew", "BobNew", "CaraNew", "DanNew" };
-  for (int i = 0; i < 4; i++) {
-    g_mock_millis = (t0 + 100u + 30u * i) * 1000u;
-    auto payload = makeGroupText(names[i], line);
+  for (int i = 0; i < 20; i++) {
+    char name[9];
+    for (int c = 0; c < 8; c++) name[c] = "ABCDEFGHJKLMNPQRSTUVWXYZ0123456789%*<>(+=$"[(i * 7 + c * 13) % 42];
+    name[8] = 0;
+    g_mock_millis = 1000000u + i * 20000u;
+    auto payload = makeGroupText(name, "Join the new mesh at example dot invalid now.");
     auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, payload.len);
     r.feature.beforeReceive(&pkt);
     if (!r.feature.onGroupData(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, payload.data, payload.len)) drops++;

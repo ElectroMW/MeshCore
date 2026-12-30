@@ -1390,3 +1390,29 @@ TEST_F(FilterTest, AllowlistRecipeEndToEnd) {
   EXPECT_EQ(check(rebooted, makeDatagram(FLOOD, PAYLOAD_TYPE_TXT_MSG, B, 0x77)), FILTER_ACT_DROP);
   EXPECT_EQ(check(rebooted, makePacket(DIRECT, PAYLOAD_TYPE_ACK, 6, 1, 1)), FILTER_ACT_FORWARD);
 }
+
+// Review F12 (10a-5/6 review): a protected packet (setAdminPacket: a verified NOC or fleet
+// message) is neither scored nor held with `filter off`, while the scorer drops and the guard holds.
+TEST_F(FilterTest, ProtectedPacketIsNeitherScoredNorHeldWithTheFilterOff) {
+  warmSpam(filter, fs);
+  cli(filter, "spam drop");
+  cli(filter, "flow hold");
+  filter.setEnabled(false);
+  ASSERT_GT(flowFlood(filter, 27u * 3600u * 1000u), 200);      // the guard holds with the filter off
+  const uint32_t held = filter.flowGuard().heldPackets();
+  filter.setAdminPacket(true);
+  EXPECT_EQ(flowPkt(filter, g_mock_millis + 1000, 0xF1, 0x22, 6, 3, true), FILTER_ACT_ALLOW);
+  filter.setAdminPacket(true);
+  EXPECT_EQ(flowPkt(filter, g_mock_millis + 1000, 0xF1, 0x22, 6, 5, false), FILTER_ACT_ALLOW);   // unread too
+  EXPECT_EQ(filter.flowGuard().heldPackets(), held);
+  filter.endReceive();
+  EXPECT_EQ(flowPkt(filter, g_mock_millis + 1000, 0xF1, 0x22, 6, 4, true), FILTER_ACT_DROP);       // unprotected: held
+  filter.endReceive();
+  cli(filter, "flow off");
+  const uint32_t scored = filter.getSpamScored();
+  filter.setAdminPacket(true);
+  EXPECT_EQ(spamBurst(filter, FILTER_ACT_ALLOW, g_mock_millis + 100000), 0);
+  EXPECT_EQ(filter.getSpamScored(), scored);
+  filter.endReceive();
+  EXPECT_GT(spamBurst(filter, FILTER_ACT_DROP, g_mock_millis + 1000000, 3), 0);                     // unprotected: scored
+}
