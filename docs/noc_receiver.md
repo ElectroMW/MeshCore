@@ -9,7 +9,7 @@ the receiver.
 
 The filter rules need the packet filter. In a build without it, the repeater
 applies no rules, but still relays the feed. `noc caps` shows `schemas=none` and
-has no `fields`, a trusted part reads `last=unsupported`, and there is no
+has no `fields`, a trusted part reads `last=unsupported` in `noc caps last`, and there is no
 `noc rules` command.
 
 ## Setting up a repeater
@@ -21,7 +21,7 @@ trust the NOC:
 2. Set the clock: use your app's clock sync, or `time <UTC Unix seconds>`. Check it with
    `clock`. The time is UTC.
 3. `noc caps`. It should show `clock=ok`. Rules arrive with the NOC's next update, which
-   may take 15 minutes or more. Then `last=applied` appears and `noc rules` lists them.
+   may take 15 minutes or more. Then `noc caps last` says `last=applied` and `noc rules` lists them.
 
 **Set the clock again after a restart** unless the board has a clock chip or a GPS fix.
 nRF52 and RP2040 boards without a clock chip lose the time at every restart. ESP32 boards keep it
@@ -40,7 +40,8 @@ use `clkreboot`, then set the time again.
 | --- | --- |
 | `noc` | Show the channel, key and group counts, channel-tag setting, schema handler count and whether the clock is set. USB also lists the keys and groups |
 | `noc rules [n]` | Show one active feed rule, with its schema, ID, publisher, seconds left and drop, forward or shadow count. `channel=not-added` at the end means it does nothing until you add its channel |
-| `noc caps` | Report the supported filter schema IDs, the channel-tag and spam-feed settings, the firmware version, what happened to the last feed part, how many rules were skipped, and whether the clock is set |
+| `noc caps` | Report the supported filter schema IDs, the channel-tag and spam-feed settings, the host and its condition kinds, the firmware version, how many rules were skipped, and whether the clock is set |
+| `noc caps last` | Report what happened to the last feed part: its result, its signed revision if it has one, and its age |
 | `noc keys [n]` | Read one full public key with its index and total |
 | `noc groups [n]` | Read one full group name with its index and total |
 | `noc trust <public-key>` | Enroll a publisher by full 64-digit hexadecimal public key |
@@ -52,7 +53,8 @@ use `clkreboot`, then set the time again.
 | `noc reset` | Clear all publisher and group enrollment, restore `#noc`, and turn on channel-tag rules and the clock check |
 
 `noc caps` returns one line, for example
-`NOC schemas=01 chanhash=on spamfeed=unsupported fields=1E host=jh1 kinds=00003F7F fw=schema-01-v2.0.0 last=applied rev=1798333323 ago=34s clock=ok`.
+`NOC schemas=01 chanhash=on spamfeed=unsupported fields=1E host=jh1 kinds=00003F7F fw=schema-01-v2.0.0 clock=ok`.
+**`noc caps` no longer shows the last update; use `noc caps last`,** which replies for example `last=applied rev=1798333323 ago=34s`.
 `fields` is the highest rule field the build understands, as two hex digits. A rule that carries a
 higher field is skipped whole, so a publisher can use it to decide whether to send a fallback rule.
 `host` names the packet filter the rules are applied through (`jh1` is Jason's filter, as in Schema 1),
@@ -61,8 +63,8 @@ lowest digit's lowest bit; the order is `NocKind` in NocHost.h). A kind outside 
 can't run, so a rule that needs it is left out. `jh1` has bits 0 to 6 and 8 to 13 (`00003F7F`): packet types, both
 routes, hops, length, channel tag, stored channel, sender and text patterns, ignore capitals (in part, see `1E`),
 first repeater, throttle and let-through. It has no unadded-channel reading, no unfamiliar names (`15`), no
-spam policy and no schema 02. A build with no filter shows neither token.
-`fw` is the NOC firmware version (v1.0.0 has no `noc caps` command). `last` is the result of the most recent
+spam policy and no schema 02. A build with no filter shows neither token. With a filter, both are always there.
+`fw` is the NOC firmware version (v1.0.0 has no `noc caps` command). `noc caps last` replies with `last`, the result of the most recent
 feed part received on the NOC channel: `applied`, `replay`, `rejected`, `untrusted`, `unsupported`,
 `notarget` (valid but addressed to someone else), `invalid`, `noclock`, `tooold`, `toonew`, or `none`
 since boot. The clock check section explains the last three. `rev` is the signed
@@ -149,7 +151,7 @@ have added with `filter chan add`.
   acting once you add the channel. Until then `noc rules` ends the rule with `channel=not-added`. That goes
   for `#` channels as well: schema-01 firmware doesn't work out their keys from the name.
 - **A let-through on a `#` channel you haven't added is refused, with its whole part.** It would match
-  nothing, and the blocks signed beside it would then stop what it was meant to let through. `noc caps`
+  nothing, and the blocks signed beside it would then stop what it was meant to let through. `noc caps last`
   shows `last=rejected`, and the rules from before stay until they run out. Add the channel and the next
   update applies.
 - **Removing a channel under a live let-through ends its part.** If you `filter chan del` a channel that a

@@ -230,7 +230,7 @@ public:
 
   // Everything the NOC and the filter show of their state.
   void state(const char* why) {
-    say("state %s caps=[%s]", why, run("noc caps").c_str());
+    say("state %s caps=[%s %s]", why, run("noc caps").c_str(), run("noc caps last").c_str());
     const int n = held();
     for (int i = 1; i <= n; ++i) say("rule %s", run("noc rules " + std::to_string(i)).c_str());
     say("filter-stats %s", run("filter stats").c_str());

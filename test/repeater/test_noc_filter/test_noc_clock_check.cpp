@@ -82,8 +82,11 @@ protected:
   }
 
   std::string field(const std::string& name) {
-    const std::string caps = run("noc caps") + " ";
-    const size_t at = caps.find(" " + name + "=");
+    // The last feed part (last=, rev=, ago=) is in `noc caps last`.
+    const bool inLast = name == "last" || name == "rev" || name == "ago";
+    const std::string caps = run(inLast ? "noc caps last" : "noc caps") + " ";
+    const size_t at = caps.find(name + "=") == 0 ? 0 : caps.find(" " + name + "=");
+    if (at == 0) return caps.substr(name.size() + 1, caps.find(' ') - name.size() - 1);
     if (at == std::string::npos) return "(none)";
     const size_t from = at + name.size() + 2;
     return caps.substr(from, caps.find(' ', from) - from);
@@ -796,22 +799,25 @@ TEST_F(NocClockCheck, LongestStatusLineIsNotCut) {
   now = UnsetClock;
   hear(UINT32_MAX, DropAdverts, 0, 3);
   g_mock_millis += 4294966000u;
+  // The last feed part is its own reply, at the limits of its numbers.
+  EXPECT_EQ(run("noc caps last"), "last=unsupported rev=4294967295 ago=4294966s");
+  // `noc caps` is the longest it gets: host= and kinds=, 99 skipped, and room for chanhash=off and a
+  // 24 character version. With schema 02 the line is shorter: schemas=01,02 adds three characters and
+  // spamfeed=off saves eight. It is whole, and under the reply limit.
   const std::string caps = run("noc caps");
-  EXPECT_NE(caps.find(" last=unsupported rev=4294967295 ago=4294966s skipped=99 clock=unset"), std::string::npos) << caps;
-  // Room for chanhash=off and a 24 character version. With schema 02 the line is shorter:
-  // schemas=01,02 adds three characters and spamfeed=off saves eight.
-  EXPECT_LT(caps.size() + 1 + 24 - strlen(NOC_FIRMWARE_VERSION), size_t(CLI_REPLY_MAX));
-  // Here, with a revision and an age at their limits, host= and kinds= (25 characters) don't fit, and
-  // are the part left off. Nothing else is cut. (A usual line has them: CapabilitiesReportHighest...)
-  EXPECT_EQ(caps.find(" host="), std::string::npos) << caps;
-  EXPECT_EQ(caps.find(" kinds="), std::string::npos) << caps;
-  EXPECT_NE(caps.find(" fields=1E fw="), std::string::npos) << caps;
+  EXPECT_NE(caps.find(" fields=1E host=jh1 kinds=00003F7F fw="), std::string::npos) << caps;
+  EXPECT_NE(caps.find(" skipped=99 clock=unset"), std::string::npos) << caps;
+  EXPECT_EQ(caps.find("last="), std::string::npos) << caps;
+  EXPECT_LT(caps.size() + 3 /* chanhash=off */ + 24 - strlen(NOC_FIRMWARE_VERSION), size_t(CLI_REPLY_MAX));
 }
 
-// A usual line, with the 10-digit revision of a real clock and the longest version text, keeps host= and kinds=.
-TEST_F(NocClockCheck, AUsualStatusLineKeepsHostAndKinds) {
+TEST_F(NocClockCheck, NocCapsLastIsWhatLastWasInNocCaps) {
+  EXPECT_EQ(run("noc caps last"), "last=none");
   ASSERT_NE(hear(real, DropAdverts, 0, 1), 0u);
+  const std::string last = run("noc caps last");
+  EXPECT_EQ(last.find("last=applied rev=" + std::to_string(real) + " ago="), 0u) << last;
   const std::string caps = run("noc caps");
+  EXPECT_EQ(caps.find("last="), std::string::npos) << caps;
   EXPECT_NE(caps.find(" host=jh1 kinds=00003F7F "), std::string::npos) << caps;
   EXPECT_LT(caps.size(), size_t(CLI_REPLY_MAX)) << caps;
 }
