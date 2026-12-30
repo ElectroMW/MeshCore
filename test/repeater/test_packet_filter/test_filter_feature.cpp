@@ -17,7 +17,9 @@ struct Rig {
     g_mock_millis = 1000;
     filter.clearRules();
     filter.setEnabled(true);
+    filter.setForwardingPaused(false, 1000);
     filter.setAdvertRatelimit(0);
+    while (filter.forwardingKeyCount()) filter.removeForwardingKey(filter.forwardingKey(0));
     feature.setup(mesh, store);
     store.begin(&fs);
     feature.begin(&fs);
@@ -67,6 +69,27 @@ TEST(FilterFeatureWiring, AllowForwardAsksThePacketRules) {
   EXPECT_TRUE(r.feature.allowForward(&req));
   r.cmd("filter off");
   EXPECT_TRUE(r.feature.allowForward(&txt));
+}
+
+TEST(FilterFeatureWiring, PauseStopsRelayingUnlessTheAdvertIsFromAKey) {
+  Rig r;
+  const std::string key(64, '1');
+  ASSERT_EQ(r.cmd(("filter pause add " + key).c_str()), "OK");
+  ASSERT_EQ(r.cmd("filter pause on"), "OK - forwarding pause on");
+  auto advert = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT, 64);
+  auto other = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  EXPECT_FALSE(r.feature.allowForward(&other));
+  EXPECT_FALSE(r.feature.allowForward(&advert));
+  // the advert's signature checked out, from the kept key: it passes, for this packet only
+  uint8_t pub[PUB_KEY_SIZE];
+  memset(pub, 0x11, sizeof pub);
+  mesh::Identity id(pub);
+  r.feature.beforeReceive(&advert);
+  r.feature.onAdvert(&advert, id, 0);
+  EXPECT_TRUE(r.feature.allowForward(&advert));
+  EXPECT_FALSE(r.feature.allowForward(&other));
+  r.feature.afterReceive(&advert);
+  EXPECT_FALSE(r.feature.allowForward(&advert));   // the receive is over, so is the exception
 }
 
 TEST(FilterFeatureWiring, ContentDropStopsTheFeaturesBelowAndTheRelay) {

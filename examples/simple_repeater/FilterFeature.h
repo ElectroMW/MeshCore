@@ -4,6 +4,7 @@
 // filterRules() from its own feature's setup() or hooks, for example:
 //
 //   filterRules().setRuleSource(&mySource);
+//   filterRules().allowAuthenticatedManagementForward(packet);
 //
 // It never creates a FilterRules of its own: this is the one the repeater uses,
 // and it is the one saved in the settings file.
