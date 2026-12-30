@@ -253,6 +253,11 @@ public:
   // conditions decide; there is no "match by default".
   virtual bool alsoMatches(int index, PacketHashCache& hash, const FilterMessage* msg, uint64_t now) = 0;
   virtual void applied(int index, const mesh::Packet* packet, uint8_t action, uint64_t now) {}
+  // Ours only, not in the general hook (patch/filter-rule-source): the key of a channel the rule
+  // names and the owner hasn't stored, if its on-air tag is `tag`. The filter reads such a
+  // message for the source's rules only, and no other rule, scorer or feature sees it, which a
+  // key offered through the feature hooks can't do.
+  virtual bool extraKey(int, uint8_t /*tag*/, mesh::GroupChannel&) const { return false; }
 protected:
   ~FilterRuleSource() = default;
 };
@@ -265,6 +270,7 @@ class FilterRules {
   int num_rules;
   FilterChannel channels[FILTER_MAX_CHANNELS];
   int num_channels;
+  uint8_t first_untried_channel = 0;
   AdvertRateLimiter limiter;   // per-node advert repeat window
   uint8_t dead_pair_carried;   // fork-store field 5 (dead-pair switch): no effect here, kept
                                // through load and save so a move to another build keeps it
@@ -390,9 +396,21 @@ public:
 
   // supply keyed-channel candidates for core's group decryption
   int searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel dest[], int max_matches);
+  // Core tries four keys at most. Stored channels from this index on weren't offered to it
+  // for the packet being received, so one of them may still be able to read it.
+  int firstUntriedChannel() const { return first_untried_channel; }
+  // The next packet: none of the store has been offered to core for it yet.
+  void clearUntriedChannel() { first_untried_channel = 0; }
+  // Is this channel, by its key, one the owner has stored? The scorer learns names on those.
+  bool storesChannel(const mesh::GroupChannel& channel) const;
+  // checkContent() just dropped a message on a channel the owner hasn't stored, and only a
+  // source rule wanted that. It isn't relayed, but the feature whose key read it still gets
+  // to see it: a feed mustn't silence the owner's bot.
+  bool droppedForOverlayOnly() const { return overlay_only_drop; }
 
   // Spam scorer (state lives in SpamScorer, RAM-only; config in fork store)
   SpamScorer& spamScorer() { return spam; }
+  bool isUnfamiliarName(const char* sender, uint32_t now) { return spam.isUnfamiliarName(sender, now); }
   uint8_t getSpamMode() const { return spam.getMode(); }
   void setSpamMode(uint8_t m) {
     spam.setMode(m, uptimeSeconds());
@@ -454,6 +472,10 @@ private:
   bool regexMatches(const char* pattern, const char* subject);
   bool channelMatchesStore(const FilterRule* r, const mesh::GroupChannel& channel) const;
   bool resolveRssi(const mesh::Packet* pkt, int32_t& rssi) const;
+  bool overlay_only_drop = false;   // see droppedForOverlayOnly()
+  bool decideUnstoredChannel(const mesh::Packet* pkt, PacketHashCache& pkt_hash, uint64_t now,
+                             const RegionEntry* region, uint32_t est_air_ms, int32_t rssi,
+                             bool rssi_known, int count, uint8_t& action);
   // match gates + commit, shared by checkPacket()/checkContent(): run the prob
   // roll and the throttle gate; when the rule decides, record the hit, bill
   // the saved airtime, and store its action in `out`. Returns false when a

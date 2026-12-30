@@ -29,10 +29,10 @@ public:
   bool onGroupData(mesh::Packet* p, uint8_t type, const mesh::GroupChannel& ch, uint8_t* data, size_t len) override {
     if (_filter.checkContent(p, type, ch, data, len, _mesh->getRecvRegion(), airtime(p)) != FILTER_ACT_DROP) return true;
     p->markDoNotRetransmit();
-    return false;
+    return _filter.droppedForOverlayOnly();   // true: the features after this one still see it
   }
-  void beforeReceive(mesh::Packet*) override { _filter.clearContentVerdict(); }
-  void afterReceive(mesh::Packet*) override { _filter.clearContentVerdict(); }
+  void beforeReceive(mesh::Packet*) override { _filter.clearContentVerdict(); _filter.clearUntriedChannel(); }
+  void afterReceive(mesh::Packet*) override { _filter.clearContentVerdict(); _filter.clearUntriedChannel(); }
   bool allowForward(const mesh::Packet* p) override {
     return _filter.checkPacket(p, millis(), _mesh->getRecvRegion(), airtime(p)) != FILTER_ACT_DROP;
   }
