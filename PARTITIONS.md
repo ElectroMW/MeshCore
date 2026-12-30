@@ -56,6 +56,17 @@ If 0.3.x was only ever put on over Wi-Fi, or your board isn't in the list, there
 nothing special to do.
 <!-- bbn-0.3.x:end -->
 
+## Board notes
+
+- **Station G2 and Station G3 (ESP32) repeaters** are built with `-fno-exceptions` and
+  `-mno-target-align`, and the whole Station G2 and G3 range with `NO_RGB_LED`, which
+  leaves out the framework's driver for an RGB LED these boards don't have
+  ([`NoRgbLed.cpp`](src/helpers/NoRgbLed.cpp)). Nothing is dropped: nothing here uses C++
+  exceptions, and the boards have no RGB LED. Measured on the Station G2 logging ESP-NOW
+  bridge: about 94 KB smaller in all, of which about 13 KB is from `-mno-target-align`
+  and `NO_RGB_LED`. That keeps the Wi-Fi update inside stock's 1,310,720-byte firmware
+  area. All three builds (BBN Brew, Plus and Minimal) have it.
+
 ## For people who build their own
 
 - The smallest firmware area is 1,310,720 bytes (`default.csv`), with the settings at
