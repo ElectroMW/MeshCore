@@ -34,6 +34,11 @@ servers and companion radios get standard MeshCore.
 - **`srcname=` now follows `case=any`.** Before, it ignored it. With `case=any`, `srcname=spam` also matches `SPAM`
   or `Spam`, and a look-alike capital such as a Cyrillic one counts too. Write the name in lowercase; with
   `case=any` a name with a capital is refused, as patterns are. `srcname=` alone is enough for `case=any`.
+- **The NOC's rules on the built-in channels (Public, `#test`, `#wardriving`, `#ping`, `#bot`, `#testing`,
+  `#weather`) work even if you deleted the channel.** Their keys are known, so the NOC's rules read those
+  messages with them, as they already do for other `#` channels. Your own rules, the spam scorer and the flow
+  guard still can't read them, and a channel you do store is used as before. `noc rules` no longer says
+  `channel=not-added` for them.
 - **"Ignore capitals" (field 1E) from the NOC now works on sender and text patterns,** in full, with `[ ]`
   classes and long patterns. A NOC pattern with a capital is left out.
 - **Deleting a channel that isn't a `#` channel while a feed let-through on it is active ends every rule from
