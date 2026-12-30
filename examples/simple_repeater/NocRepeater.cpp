@@ -205,36 +205,46 @@ bool NocRepeater::handleCommand(const char* command, char* reply, const ClientIn
     const bool schema02 = _receiver.supportsSchema(0x02, 0x01);
     const char* schemas = schema01 ? (schema02 ? "01,02" : "01") : (schema02 ? "02" : "none");
     const char* spam = schema02 ? (spamFeedEnabled ? "on" : "off") : "unsupported";
-    size_t used = snprintf(reply, CLI_REPLY_MAX, "NOC schemas=%s chanhash=%s spamfeed=%s",
-                           schemas, channelHashEnabled() ? "on" : "off", spam);
-    // Appended fields: highest rule field this build understands (a rule carrying a
-    // higher one is skipped whole), the firmware version, and the last feed part.
-    if (filter) {
-      used += snprintf(reply + used, CLI_REPLY_MAX - used, " fields=%02X", filter->highestRuleField());
-      // Which host applies the rules, and the condition kinds it runs itself (NocKind bits).
-      if (filter->hostName()) {
-        used += snprintf(reply + used, CLI_REPLY_MAX - used, " host=%s kinds=%08lX", filter->hostName(),
-                         (unsigned long)filter->hostKinds());
+    // The longest line (a 24-character version, a revision and age at their limits, 99 skipped) is
+    // about 176 characters, more than CLI_REPLY_MAX. So it is written whole into a larger buffer
+    // first; if it is too long for a reply, it is written again without host= and kinds=, which are
+    // left off only then. A usual line, with the 10-digit revision of a real clock, fits with them.
+    char line[200];
+    for (int withHost = 1; withHost >= 0; --withHost) {
+      size_t used = snprintf(line, sizeof(line), "NOC schemas=%s chanhash=%s spamfeed=%s",
+                             schemas, channelHashEnabled() ? "on" : "off", spam);
+      // Appended fields: highest rule field this build understands (a rule carrying a
+      // higher one is skipped whole), the host and its kinds, the firmware version, and the last
+      // feed part.
+      if (filter) {
+        used += snprintf(line + used, sizeof(line) - used, " fields=%02X", filter->highestRuleField());
+        // Which host applies the rules, and the condition kinds it runs itself (NocKind bits).
+        if (withHost && filter->hostName()) {
+          used += snprintf(line + used, sizeof(line) - used, " host=%s kinds=%08lX", filter->hostName(),
+                           (unsigned long)filter->hostKinds());
+        }
       }
-    }
-    used += snprintf(reply + used, CLI_REPLY_MAX - used, " fw=%.24s", NOC_FIRMWARE_VERSION);
-    if (!_haveLast) {
-      used += snprintf(reply + used, CLI_REPLY_MAX - used, " last=none");
-    } else {
-      const char* name = resultName(_lastResult);
-      if (_lastRevision) {
-        used += snprintf(reply + used, CLI_REPLY_MAX - used, " last=%s rev=%lu ago=%lus", name,
-                         (unsigned long)_lastRevision, (unsigned long)((uint32_t)(millis() - _lastAtMillis) / 1000));
+      used += snprintf(line + used, sizeof(line) - used, " fw=%.24s", NOC_FIRMWARE_VERSION);
+      if (!_haveLast) {
+        used += snprintf(line + used, sizeof(line) - used, " last=none");
       } else {
-        used += snprintf(reply + used, CLI_REPLY_MAX - used, " last=%s ago=%lus", name,
-                         (unsigned long)((uint32_t)(millis() - _lastAtMillis) / 1000));
+        const char* name = resultName(_lastResult);
+        if (_lastRevision) {
+          used += snprintf(line + used, sizeof(line) - used, " last=%s rev=%lu ago=%lus", name,
+                           (unsigned long)_lastRevision, (unsigned long)((uint32_t)(millis() - _lastAtMillis) / 1000));
+        } else {
+          used += snprintf(line + used, sizeof(line) - used, " last=%s ago=%lus", name,
+                           (unsigned long)((uint32_t)(millis() - _lastAtMillis) / 1000));
+        }
       }
+      if (filter && filter->skippedRules()) {
+        used += snprintf(line + used, sizeof(line) - used, " skipped=%u", filter->skippedRules());
+      }
+      used += snprintf(line + used, sizeof(line) - used, " clock=%s",
+                       !clockGateEnabled() ? "off" : _receiver.clockIsSet() ? "ok" : "unset");
+      if (used < CLI_REPLY_MAX) break;
     }
-    if (filter && filter->skippedRules()) {
-      used += snprintf(reply + used, CLI_REPLY_MAX - used, " skipped=%u", filter->skippedRules());
-    }
-    snprintf(reply + used, CLI_REPLY_MAX - used, " clock=%s",
-             !clockGateEnabled() ? "off" : _receiver.clockIsSet() ? "ok" : "unset");
+    snprintf(reply, CLI_REPLY_MAX, "%s", line);
     return true;
   }
 
