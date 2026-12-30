@@ -6,7 +6,11 @@
 // (NocSchema1Adapter, jh1), or, where noc_schema2 is merged in, ours with Dale's filtering
 // (NocSchema2Adapter, jh2).
 
-#if __has_include("NocSchema2Adapter.h")
+#if __has_include("NocBbnAdapter.h")   // BBN Brew: Schema 2's host and the forwarding pause
+#include "NocBbnAdapter.h"
+typedef NocBbnAdapter NocFilterAdapter;
+#define NOC_HOST_JH2 1
+#elif __has_include("NocSchema2Adapter.h")
 #include "NocSchema2Adapter.h"
 typedef NocSchema2Adapter NocFilterAdapter;
 #define NOC_HOST_JH2 1   // for tests whose expectations differ between the two hosts

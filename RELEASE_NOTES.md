@@ -53,6 +53,9 @@ says `NOT SAVED`.
 - **`noc caps` also shows `host=jh2 kinds=...`:** the filter that applies the rules, and which kinds of condition
   it runs itself. **It no longer shows the last update; use `noc caps last`.**
 
+- **During a forwarding pause (`filter pause on`), each NOC feed part gets past once.** A recording of a part this
+  repeater can't use, such as one for another node, is no longer carried every time it is played again.
+
 **Fixes from the main MeshCore project**
 
 - **SX1262 radios:** the fix for the receiver getting stuck after strong interference is now the main project's

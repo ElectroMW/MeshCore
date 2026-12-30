@@ -281,7 +281,10 @@ During a forwarding pause (BBN Brew only), a fresh NOC part with a valid signatu
 trusted by that repeater permits the packet to pass the pause, even if it targets another
 node. Fresh means it passes the replay check: a revision and part this repeater already
 holds, or an older revision, is a replay and gets no exemption, even though its signature
-is good. A part refused as `tooold` or `toonew` gets none either. While the clock is unset
+is good. A part refused as `tooold` or `toonew` gets none either. The pause also keeps its own
+record of the parts it let through (the last 32, for 2 hours), so a part the repeater can't apply,
+such as one for another node or for a schema it doesn't run, passes once and not on every replay.
+While the clock is unset
 the repeater can't judge age, so it still relays signed parts and applies none. Local filters, hop limits, and routing checks still apply. The proof is
 confined to that received packet. Public channel access alone grants no exception.
 Feed filters skip fresh verified NOC packets in both forwarding modes. They skip a repeat of the revision
