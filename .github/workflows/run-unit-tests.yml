@@ -20,11 +20,13 @@ jobs:
         uses: ./.github/actions/setup-build-environment
 
       - name: Run Unit Tests
-        # Every native environment, so a new suite needs no change here.
+        # Every native environment, so a new suite needs no change here. The
+        # NOC and filter suites run in their own job below, so a skip is seen.
         run: |
           envs=$(pio project config --json-output | python3 -c '
           import json, sys
-          names = [s[4:] for s, _ in json.load(sys.stdin) if s.startswith("env:native")]
+          own = ("env:native_noc_filter", "env:native_packet_filter")
+          names = [s[4:] for s, _ in json.load(sys.stdin) if s.startswith("env:native") and not s.startswith(own)]
           print(" ".join("-e " + n for n in names))')
           echo "Environments: $envs"
           pio test $envs -vv
@@ -36,3 +38,32 @@ jobs:
         with:
           name: test-results
           path: .pio/build/native/
+
+  # The NOC rules only act through the packet filter. A suite that skips itself
+  # still ends as PASSED, so this job reads the test log and fails when
+  # native_noc_filter, or Jason's packet-filter suite, did not run in full,
+  # plain and with the sanitizers. It applies wherever the filter is in the code.
+  noc-filter:
+    runs-on: ubuntu-latest
+    steps:
+
+      - name: Clone Repo
+        uses: actions/checkout@v4
+
+      - name: Setup Build Environment
+        uses: ./.github/actions/setup-build-environment
+
+      - name: Run the NOC and filter tests, and require them to run in full
+        run: |
+          # A pipe ends with the status of its last command, which is tee. Without
+          # pipefail, a failed test or a leak found by the sanitizer would pass.
+          set -o pipefail
+          if [ ! -f examples/simple_repeater/FilterFeature.h ]; then
+            echo "No packet filter in this branch: nothing to require."; exit 0
+          fi
+          for suite in "native_noc_filter 87" "native_noc_filter_san 87" \
+                       "native_packet_filter 389" "native_packet_filter_san 389"; do
+            set -- $suite
+            pio test -e $1 -vv 2>&1 | tee $1.log
+            .github/scripts/require-suite.sh $1.log $2 $1
+          done
