@@ -569,6 +569,15 @@ TEST(LearnedFiles, NamesAreRemovedWhenTheSettingsCannotBeSaved) {
   EXPECT_FALSE(n.store->savePending());
   EXPECT_GE(n.filter.spamNamesNextSaveS(), 3600u);   // and it stays away for a good while
 }
+#else
+// Review F13: on a build without a save report these two checks cannot run. Say so in
+// the suite's own count (as skipped) instead of leaving them silently out.
+TEST(LearnedFiles, NamesAreRemovedWhenTheSettingsCannotBeSaved) {
+  GTEST_SKIP() << "FORK_HAS_SAVE_REPORT is 0: this build's settings store reports no failed saves";
+}
+TEST(LearnedFiles, EverySettleChecksNoSaveIsPending) {
+  GTEST_SKIP() << "FORK_HAS_SAVE_REPORT is 0: savePending() does not exist, so settle() cannot check it";
+}
 #endif
 
 // Counts the times the name memory's file is written, by watching what is in it.
