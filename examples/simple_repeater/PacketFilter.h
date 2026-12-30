@@ -376,6 +376,13 @@ class FilterRules {
   // an origin the moment it returned. RAM-only; nothing here is persisted.
   uint64_t uptime_ms;
   uint32_t last_millis;
+  // Seconds of the monotonic clock, kept so the loop need not divide a 64-bit
+  // value by 1000 (done in software on the ESP32) each pass. Invariant once
+  // secs_valid: secs_ms == secs_now * 1000 + secs_rem, secs_rem < 1000.
+  uint64_t secs_ms = 0;
+  uint32_t secs_now = 0;
+  uint16_t secs_rem = 0;
+  bool secs_valid = false;
   uint32_t budget_aborts;     // regex evaluations aborted on step-budget exhaustion
   uint64_t air_saved_ms;      // estimated TX airtime (ms) saved by rule + limiter drops
   uint64_t air_evaluated_ms;  // estimated TX airtime (ms) evaluated; both counters RAM-only
@@ -555,6 +562,21 @@ public:
   // lists just the model's own flags and drops (no `*` rule, no replies), where any
   // false drop would be.
   void formatSpamLast(char* out, size_t out_len, uint32_t now_s, int skip = 0, bool model_only = false) const;
+  // Same value as (uint32_t)(now_ms / 1000), for a now_ms that only ever moves
+  // forward (the uptimeMillis() result). Does a 32-bit divide in the normal case.
+  uint32_t uptimeSecondsAt(uint64_t now_ms) {
+    if (secs_valid && now_ms >= secs_ms && now_ms - secs_ms < 0xFFFFF000ULL) {
+      const uint32_t total = (uint32_t)(now_ms - secs_ms) + secs_rem;   // < 2^32
+      secs_now += total / 1000;
+      secs_rem = (uint16_t)(total % 1000);
+    } else {
+      secs_now = (uint32_t)(now_ms / 1000);
+      secs_rem = (uint16_t)(now_ms % 1000);
+      secs_valid = true;
+    }
+    secs_ms = now_ms;
+    return secs_now;
+  }
   uint32_t uptimeSeconds() { return (uint32_t)(uptimeMillis(millis()) / 1000); }
   uint16_t getSpamLines() { return spam.convCount(uptimeSeconds()); }
   bool isSpamWarming() const { return spam.isWarming(); }
@@ -568,7 +590,7 @@ public:
 
   // Learned state (FilterMemory.cpp).
   void loadLearned(FILESYSTEM* fs);     // once at start-up, after the settings
-  void loopLearned(FILESYSTEM* fs);
+  void loopLearned(FILESYSTEM* fs, uint64_t now_ms);
   bool dropLearned(FILESYSTEM* fs);     // frees the scorer's files for something that matters more; false: none there
   void loadSpamState(FILESYSTEM* fs);   // names and lines, once the scorer has memory to hold them
   bool saveSpamNames(FILESYSTEM* fs);
