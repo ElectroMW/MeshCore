@@ -258,6 +258,8 @@ protected:
 class ForkReader;
 class ForkWriter;
 
+constexpr uint8_t FILTER_FORWARDING_KEYS = 5;
+
 // The signal strength a packet was received at, in dBm. False if it isn't known.
 typedef bool (*FilterRssiFn)(const mesh::Packet* packet, int16_t& dbm);
 
@@ -291,6 +293,11 @@ class FilterRules {
   LazySave save_flag;         // needs save, written back by loop()
   bool fork_managed = false;  // ForkConfig owns the save when true
   FilterRuleSource* source = nullptr;   // extra rules from other code; not owned, never saved
+  uint8_t forwarding_keys[FILTER_FORWARDING_KEYS][PUB_KEY_SIZE];
+  uint8_t forwarding_key_count;
+  uint64_t forward_pause_until_ms;
+  const mesh::Packet* verified_forwarding_packet;
+  const mesh::Packet* verified_management_packet;
 
 public:
   FilterRules();
@@ -315,6 +322,26 @@ public:
 
   bool isEnabled() const { return enabled; }
   void setEnabled(bool on);
+
+  // A pause controls transit only. An exception still goes through the
+  // usual route, battery and filter checks.
+  bool setForwardingPaused(bool on, uint32_t now_millis);
+  uint32_t forwardingPauseSeconds(uint32_t now_millis);
+  bool allowsForwardingDuringPause(const mesh::Packet* packet, uint32_t now_millis);
+  // Call only after authenticating the packet to this exact public key.
+  void recordAuthenticatedForwardingSource(const mesh::Packet* packet, const uint8_t* public_key);
+  // Call only for a separately verified, locally trusted management packet.
+  void allowAuthenticatedManagementForward(const mesh::Packet* packet) { verified_management_packet = packet; }
+  void clearAuthenticatedForwardingSource() {
+    verified_forwarding_packet = nullptr;
+    verified_management_packet = nullptr;
+  }
+  uint8_t forwardingKeyCount() const { return forwarding_key_count; }
+  const uint8_t* forwardingKey(uint8_t index) const {
+    return index < forwarding_key_count ? forwarding_keys[index] : nullptr;
+  }
+  bool addForwardingKey(const uint8_t* public_key);
+  bool removeForwardingKey(const uint8_t* public_key);
 
   // Install (or, with NULL, remove) the source of extra rules. A verdict
   // stashed under the old set must not answer for the new one.
@@ -459,6 +486,8 @@ public:
 private:
   // state of a fresh node, and the baseline load() resets to before reading
   void resetToDefaults();
+  bool appendForwardingKey(const uint8_t* public_key);
+  uint8_t findForwardingKey(const uint8_t* public_key) const;
   uint32_t uptimeSeconds();
   // Airtime telemetry, both RAM-only. `billEvaluated` counts a packet that was
   // looked at exactly once per packet — checkPacket() bills every packet it
