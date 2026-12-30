@@ -9,6 +9,7 @@
 #include "KeyedChannel.h"
 #include "NocFilterSchema.h"
 
+extern bool withDale;   // test_noc_filter_link.cpp: Dale's features in the list (Schema 2)
 namespace {
 typedef std::vector<uint8_t> Bytes;
 
@@ -360,7 +361,7 @@ Bytes named(uint8_t id, const std::string& name, const Bytes& fields) {
 // The NOC learns names (1B who = 1) through nocNamesFeature(), directly above the filter in the
 // list: every sender on a channel the owner stores, while the filter is on, whether or not any
 // rule is active and whatever the scorer does. Not a channel only another feature reads.
-TEST(NocNames, TheNamesFeatureHearsEverySenderTheFilterReadsOnAStoredChannel) {
+void namesFeatureHearsEverySender() {
   Named r;
   const NocRules& core = *static_cast<NocRules*>(nocFilterAttach());
   // The native SHA-256 is a stand-in that a short name doesn't change: these differ at byte 16.
@@ -390,6 +391,17 @@ TEST(NocNames, TheNamesFeatureHearsEverySenderTheFilterReadsOnAStoredChannel) {
   twice("Public", "Fred");
   EXPECT_EQ(core.names().established(), ++expected);
 }
+TEST(NocNames, TheNamesFeatureHearsEverySenderTheFilterReadsOnAStoredChannel) { namesFeatureHearsEverySender(); }
+
+#if NOC_HOST_JH2
+// Schema 2 (design 10a §2.5, card 10a-6c): the same with the firmware's feature list, relay
+// protection above and Dale's TrafficFeature below the filter, so 81885a28 isn't needed there.
+TEST(NocNames, OnSchema2TheNamesFeatureHearsEverySenderWithDalesFilteringInPlace) {
+  withDale = true;
+  namesFeatureHearsEverySender();
+  withDale = false;
+}
+#endif
 
 // Everything the owner can see of their own filtering.
 std::string ownersView(Named& r) {
