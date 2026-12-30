@@ -14,7 +14,19 @@
 # Expected differences (design 6.3 step 4): $DRV's test/repeater/noc_trace/expected-diffs.txt
 # lists, for this stage, each trace difference old against new that is expected, with its
 # reason. A pair passes only if every differing line is covered by an entry for that tree, and
-# every entry for that tree covers at least one line. Empty list: the traces must be identical.
+# every entry for that tree covers exactly its pinned count. Empty list: the traces must be identical.
+#
+# Units (card 10a-5c): the driver writes the trace in units (section-number at the start of every
+# line), each on a fresh repeater with its own generator, so a difference can't run on into
+# another unit. A build that changes behaviour on purpose is gated by cause entries: a unit that
+# differs is passed only if the parts it signed hold one of the causes the reader checks itself
+# (the list is CAUSES in expected.py: field 15, field 1E, field 16 mode 03, field 07 naming a channel
+# not stored, the same with 0C = 1, the owner's pause command), and if old and new are the same
+# unit line for line apart from what the entry names: a few named values (relayed, heard, last,
+# held, skipped), a few named line kinds, and rule lines. Packet lines, signed parts and the part
+# lines must otherwise be the same. Each cause entry pins its number of units and lines.
+# expected-diffs.txt's [driver] injected = <trees>: those pairs' new trees are pins from an earlier
+# stage that predate the driver, so they get DRV's driver as an old tree does.
 #
 # Usage: S01_OLD=<sha> S01_NEW=<sha> S02_OLD=<sha> S02_NEW=<sha> BBN_OLD=<sha> BBN_NEW=<sha> \
 #        DRV=<sha> [B=<work dir>] [J=<jobs>] [ONLY="s01 s02 bbn"] [FAULTS="m1 n13 ..."] \
@@ -62,9 +74,32 @@ trace = {'<': sys.argv[3] if len(sys.argv) > 4 else None, '>': sys.argv[4] if le
 c = configparser.ConfigParser(interpolation=None, delimiters=('=',)); c.optionxform = str
 c.read(path)
 def die(m): print("  expected-diffs " + m); sys.exit(1)
-es = {}
+# The causes the reader can check, each from the unit's own lines (see the gate's header).
+CAUSES = ('15', '1E', '16-mode-03', 'unadded', 'unadded-let-through', 'pause')
+# What a cause entry may name, and nothing else: values whose token may change or come and go,
+# line kinds whose text after the kind may change, and line kinds that may come and go.
+VALUES = ('relayed', 'heard', 'last', 'held', 'skipped')
+KINDS = ('filter-stats', 'filter-spam', 'pause')
+FREE = ('rule',)
+es = {}; cs = {}
 for n in c.sections():
     e = c[n]
+    if n == 'driver': continue   # read by the gate itself
+    if e.get('cause', '').strip():
+        for k in ('trees', 'cause', 'units', 'lines', 'why'):
+            if not e.get(k, '').strip(): die(f"[{n}]: no {k}")
+        for k in ('side', 'match', 'count', 'pair', 'with', 'side-only', 'rise', 'filter', 'scorer'):
+            if k in e: die(f"[{n}]: a cause entry has no {k}")
+        if e['cause'].strip() not in CAUSES: die(f"[{n}]: no such cause {e['cause'].strip()} (the reader knows {' '.join(CAUSES)})")
+        if not e['units'].strip().isdigit() or not e['lines'].strip().isdigit(): die(f"[{n}]: units and lines must be whole numbers")
+        values, kinds, free = (e.get(k, '').split() for k in ('values', 'kinds', 'free'))
+        if not values and not kinds and not free: die(f"[{n}]: say what may change: values =, kinds = or free =")
+        if any(x not in VALUES for x in values) or any(x not in KINDS for x in kinds) or any(x not in FREE for x in free):
+            die(f"[{n}]: values may name only {' '.join(VALUES)}; kinds only {' '.join(KINDS)}; free only {' '.join(FREE)}")
+        if tree in e['trees'].split():
+            cs[n] = dict(n=n, cause=e['cause'].strip(), units=int(e['units']), lines=int(e['lines']), why=e['why'],
+                         values=values, kinds=set(kinds), free=set(free), got_units=0, got_lines=0)
+        continue
     for k in ('trees', 'side', 'match', 'why', 'count'):
         if not e.get(k, '').strip(): die(f"[{n}]: no {k}")
     if e['side'].strip() not in ('<', '>'): die(f"[{n}]: side must be < or > (one entry per side)")
@@ -81,18 +116,77 @@ for e in es.values():
     so = c[e['n']].get('side-only', '').strip() == 'yes'; tgt = any(x['w'] == e['n'] for x in es.values())
     if e['pair'] and so: die(f"[{e['n']}]: pair and side-only together")
     if not e['pair'] and not so and not tgt: die(f"[{e['n']}]: say side-only = yes, or pair = <regex> with = <entry>, or be named by an entry's with")
-def states(p):   # per line of a trace: (filter, scorer mode) in force when that line was printed
-    out = [('on', '')]; f, s = 'on', ''
+if cs and not (trace['<'] and trace['>']): die("cause entries need the two traces")
+
+# A trace line is "<unit> <text>", a unit's name being section-number (six digits). An older
+# trace's lines start with a running number instead, or nothing (a reply's later lines): no unit,
+# so all its lines are one unit together.
+def split(l):
+    l = l.rstrip('\n'); k, _, t = l.partition(' ')
+    if re.fullmatch(r'[a-z][a-z0-9]*-\d{6}', k): return k, t
+    return '', (t if k.isdigit() else l)
+def load(p):
+    lines = [None]; units = collections.OrderedDict()
     for l in open(p, errors='replace'):
-        m = re.match(r'\d+ (on|off) OK - filter (on|off)$', l)
+        k, t = split(l); lines.append((k, t)); units.setdefault(k, []).append(t)
+    return lines, units
+tr = {k: (load(v) if v else None) for k, v in trace.items()}
+
+def states(side):   # per line of a trace: (filter, scorer mode) in force when that line was printed
+    out = [('on', '')]; f, s, unit = 'on', '', None
+    for k, t in tr[side][0][1:]:
+        if k != unit: unit = k; f, s = 'on', ''
+        m = re.match(r'(on|off) OK - filter (on|off)$', t)
         if m: f = m[1]
-        m = re.match(r'\d+ filter-spam spam (\w+);', l)
+        m = re.match(r'unit .*\bfilter=(on|off) spam=(\w+)', t)
+        if m: f, s = m[1], m[2]
+        m = re.match(r'filter-spam spam (\w+);', t)
         if m: s = m[1]
         out.append((f, s))
     return out
 need = any(e['filt'] or e['scorer'] for e in es.values())
-st = {k: (states(v) if v and need else None) for k, v in trace.items()}
-bad = []; ol = nl = 0; cnt = collections.Counter()
+st = {k: (states(k) if tr[k] and need else None) for k in tr}
+
+# The causes a unit holds: from each part it signed (the records, and the channels stored then),
+# and the owner's pause command.
+def fields(body):
+    out = []; i = 0
+    while i + 1 < len(body):
+        t, n = body[i], body[i + 1]; v = body[i + 2:i + 2 + n]
+        if len(v) < n: break
+        out.append((t, v)); i += 2 + n
+    return out
+def records(h):
+    b = bytes.fromhex(h); i = 0; out = []
+    while i < len(b):
+        e = b[i]; i += 1
+        if e in (0x12, 0x13): continue
+        if i >= len(b): break
+        if e == 0xE1 or 0xE4 <= e <= 0xEF: i += 1 + b[i]; continue
+        if e not in (0xE0, 0xE2, 0xE3): break
+        n = b[i]; i += 1
+        if e != 0xE2 and n: out.append(fields(b[i + 1:i + n]))
+        i += n
+    return out
+def causes(lines):
+    got = set()
+    for t in lines:
+        m = re.fullmatch(r'signed by=\d rev=\S+ schema=\d stored=(\S+) rec=([0-9A-F]*)', t)
+        if m:
+            stored = m[1].split(',')
+            for fs in records(m[2]):
+                tags = {t for t, v in fs}
+                if 0x15 in tags: got.add('15')
+                if 0x1E in tags: got.add('1E')
+                if any(t == 0x16 and v[:1] == b'\x03' for t, v in fs): got.add('16-mode-03')
+                if any(t == 7 and v.decode('latin1') not in stored for t, v in fs):
+                    got.add('unadded')
+                    if any(t == 0x0C and v == b'\x01' for t, v in fs): got.add('unadded-let-through')
+        if re.match(r'pause \[filter pause', t): got.add('pause')
+    return got
+
+# The diff, line by line.
+diff = []; ol = nl = 0
 for line in sys.stdin:
     m = re.match(r'(\d+)(?:,(\d+))?([acd])(\d+)(?:,(\d+))?$', line)
     if m: ol = int(m[1]) - 1; nl = int(m[4]) - 1; continue
@@ -100,7 +194,43 @@ for line in sys.stdin:
     side = line[0]
     if side == '<': ol += 1; pos = ol
     else: nl += 1; pos = nl
-    text = line[2:].rstrip('\n')
+    diff.append((side, pos, line.rstrip('\n')))
+
+bad = []; badunits = []; ok = True
+# Units with a cause first: the whole unit, old against new, may differ only in what its entry names.
+taken = set()
+if cs:
+    byunit = collections.OrderedDict()
+    for side, pos, line in diff: byunit.setdefault(tr[side][0][pos][0], []).append((side, pos))
+    def norm(u, t, e):
+        for x in es.values():   # a line-level difference the list names (the caps) is set aside first
+            if x['pair'] and (x['re'].search(u + ' ' + t) or es[x['w']]['re'].search(u + ' ' + t)): t = x['pair'].sub('', t)
+        kind = t.split(' ', 1)[0]
+        if kind in e['kinds']: return kind + ' #'
+        for v in e['values']: t = re.sub(r' ?(?<![\w-])' + re.escape(v) + r'=[^\s\]]*', '', t)
+        return t
+    for u, where in byunit.items():
+        if u == '': continue
+        O, N = tr['<'][1].get(u, []), tr['>'][1].get(u, [])
+        so, sn = [t for t in O if t.startswith('signed ')], [t for t in N if t.startswith('signed ')]
+        got = causes(O)
+        if not got: continue
+        e = next((x for x in cs.values() if x['cause'] in got), None)
+        if not e: continue
+        if so != sn:
+            ok = False; badunits.append(f"{u}: SIGNED PARTS DIFFER (cause {' '.join(sorted(got))})"); taken.add(u); continue
+        a = [norm(u, t, e) for t in O if t.split(' ', 1)[0] not in e['free']]
+        b = [norm(u, t, e) for t in N if t.split(' ', 1)[0] not in e['free']]
+        taken.add(u)
+        if a != b:
+            ok = False; badunits.append(f"{u}: CHANGED BEYOND ITS CAUSE [{e['n']}] (cause {' '.join(sorted(got))})")
+        else:
+            e['got_units'] += 1; e['got_lines'] += len(where)
+
+# Every other differing line: the line entries.
+for side, pos, line in diff:
+    if tr[side] and tr[side][0][pos][0] in taken: continue
+    text = line[2:]
     for e in es.values():
         if e['side'] != side or not e['re'].search(text): continue
         if e['filt'] or e['scorer']:
@@ -109,13 +239,17 @@ for line in sys.stdin:
             f, sc = s[pos] if pos < len(s) else ('?', '?')
             if (e['filt'] and f != e['filt']) or (e['scorer'] and sc != e['scorer']): continue
         e['lines'].append(text); break
-    else: bad.append(line.rstrip('\n'))
-ok = not bad
-def keyed(e, p): return collections.Counter(p.sub('#', t) for t in e['lines'])
+    else: bad.append((side, pos, line))
+ok = ok and not bad
+def keyed(e, p): return collections.Counter(p.sub('', t) for t in e['lines'])
 for e in es.values():
     k = len(e['lines'])
     print(f"  listed [{e['n']}] {e['side']} {k} lines (pinned {e['count']}): {e['why']}" if k == e['count'] else f"  WRONG COUNT [{e['n']}]: {k} lines, pinned {e['count']}: {e['why']}")
     ok = ok and k == e['count']
+for e in cs.values():
+    good = e['got_units'] == e['units'] and e['got_lines'] == e['lines']
+    print(f"  {'listed' if good else 'WRONG COUNT'} [{e['n']}] cause {e['cause']}: {e['got_units']} units, {e['got_lines']} lines (pinned {e['units']}, {e['lines']}): {e['why']}")
+    ok = ok and good
 for e in es.values():
     if not e['pair']: continue
     w = es[e['w']]; a, b = keyed(e, e['pair']), keyed(w, e['pair'])
@@ -123,12 +257,16 @@ for e in es.values():
         ok = False; print(f"  ONE-SIDED or CHANGED [{e['n']}] against [{w['n']}]: {sum((a - b).values())} old-side lines with no partner, {sum((b - a).values())} new-side lines with no partner")
         for t in list((a - b).elements())[:3] + list((b - a).elements())[:3]: print('   ', t[:200])
     elif e['rise']:
-        old = {e['pair'].sub('#', t): int(e['rise'].search(t)[1]) for t in e['lines']}
-        low = [t for t in w['lines'] if int(e['rise'].search(t)[1]) <= old[e['pair'].sub('#', t)]]
+        old = {e['pair'].sub('', t): int(e['rise'].search(t)[1]) for t in e['lines']}
+        low = [t for t in w['lines'] if int(e['rise'].search(t)[1]) <= old[e['pair'].sub('', t)]]
         if low: ok = False; print(f"  NOT HIGHER [{e['n']}]: {len(low)} new-side lines whose count is not above the old side's; the first: {low[0][:200]}")
+if badunits:
+    print(f"  {len(badunits)} units with a cause changed beyond it; the first:")
+    for l in badunits[:20]: print('   ', l)
 if bad:
-    print(f"  {len(bad)} differing lines no entry covers; the first:")
-    for l in bad[:20]: print('   ', l[:260])
+    us = list(dict.fromkeys(tr[s][0][p][0] for s, p, l in bad if tr[s])) if tr['<'] else []
+    print(f"  {len(bad)} differing lines no entry covers, in {len(us)} units" + (f" (the first units: {' '.join(us[:20])})" if us else "") + "; the first lines:")
+    for s, p, l in bad[:20]: print('   ', l[:260])
 sys.exit(0 if ok else 1)
 PY
 [ $GATE = 1 ] || echo "=== NOT THE GATE: SANF, ONLY or FAULTS is not at its default, or GATE_SELFTEST is set, so nothing below is the gate's result"
@@ -199,13 +337,63 @@ GEN
            text-heard-scorer-off packet-missing-from-new packet-extra-on-new packet-bytes-differ one-sided-counts-equal \
            relayed-changes not-a-fuzz-packet; do scase $c 1; done
   # The real 10a-3b diffs (the builder's saved s01 traces), against this tree's expected-diffs.txt.
-  TR=${SELFTEST_TR:-/mnt/media/meshcore-firmware-tmp/10a-3/tr}; LIST=$SD/../test/repeater/noc_trace/expected-diffs.txt
+  TR=${SELFTEST_TR:-/mnt/media/meshcore-firmware-tmp/10a-3/tr}; LIST=$SD/../test/repeater/noc_trace/expected-diffs-10a-3b.txt
   if [ -s $TR/old.txt ] && [ -s $TR/e.txt ] && [ -s $TR/diff.txt ] && [ -s $LIST ]; then
     python3 $B/expected.py s01 $LIST $TR/old.txt $TR/e.txt < $TR/diff.txt > $B/st.out; got=$?
     [ $got = 0 ] && echo "  selftest reader the real 10a-3b diffs: ok ($(grep -c '^  listed' $B/st.out) entries, counts exact)" || { echo "  selftest reader the real 10a-3b diffs: WRONG (exit $got)"; head -5 $B/st.out; SELFBAD=1; }
     grep -v '^> .* heard=1$' $TR/diff.txt | python3 $B/expected.py s01 $LIST $TR/old.txt $TR/e.txt > /dev/null; got=$?
     [ $got = 1 ] && echo "  selftest reader the real diffs with new-side packet lines dropped: ok (refused)" || { echo "  selftest reader the real diffs with new-side packet lines dropped: WRONG (exit $got)"; SELFBAD=1; }
   else echo "  selftest reader the real 10a-3b diffs: not checked ($TR has no old.txt, e.txt, diff.txt)"; fi
+  # Units and causes (card 10a-5c), on small made-up traces in the driver's unit form: a unit whose
+  # signed part holds a cause may differ in what its entry names, and nothing else may differ.
+  cat > $B/ut-gen.py <<'GEN'
+import sys
+want = sys.argv[1]
+R15 = 'E006310101011500'       # a rule with field 15 (left out on the new side)
+PLAIN = 'E009310101010203414243'  # a rule without it
+def unit(name, rec, stored='Public,#test', new=False, relayed=None, extra=None):
+    l = [f'unit chans={stored} own=0 filter=on spam=off warm=0 feed=on chanhash=on',
+         f'signed by=1 rev=+3601 schema=1 stored={stored} rec={rec}',
+         'part by=1 schema=1 rec=' + rec + (' last=applied held=0 skipped=1' if new else ' last=applied held=1 skipped=(none)')]
+    if not new: l.append('rule 1/1 schema=01 id=31 shadow=0 left=3600s key=AB')
+    l += ['pkt fuzz 1501AA relayed=%d heard=0' % (relayed if relayed is not None else (1 if new else 0)),
+          'filter-stats lim:0 abort:0 air:0s:%d%%; hits:' % (0 if new else 3), 'filter-list no rules']
+    if extra: extra(l)
+    return [f'{name} {x}' for x in l]
+def same(name, rec=PLAIN): return unit(name, rec, new=False)
+o = unit('fuzz-000001', R15) + same('fuzz-000002')
+n = unit('fuzz-000001', R15, new=True) + same('fuzz-000002')
+if want == 'real': pass
+elif want == 'cascade':   # the next unit, which holds no cause, differs too
+    n = n[:len(n) - 7] + unit('fuzz-000002', PLAIN, relayed=1)
+elif want == 'no-cause':   # the same differences in a unit whose part holds no cause
+    o = unit('fuzz-000001', PLAIN) + same('fuzz-000002'); n = unit('fuzz-000001', PLAIN, new=True) + same('fuzz-000002')
+elif want == 'packet-bytes-differ': n = [x.replace('pkt fuzz 1501AA', 'pkt fuzz 1501AB') for x in n]
+elif want == 'packet-missing': n = [x for x in n if not x.startswith('fuzz-000001 pkt')]
+elif want == 'line-kind-not-named': n = [x.replace('filter-list no rules', 'filter-list 0: drop type=txt') for x in n]
+elif want == 'signed-differs': n = [x.replace('rec=' + R15, 'rec=' + R15 + '12') if 'signed' in x else x for x in n]
+elif want == 'stored-channel-not-unadded':   # 07 #test with #test stored is no cause
+    rec = 'E00831070523746573740'[:-1]
+    o = unit('fuzz-000001', rec) + same('fuzz-000002'); n = unit('fuzz-000001', rec, new=True) + same('fuzz-000002')
+else: sys.exit('no such case ' + want)
+for name, t in (('old', o), ('new', n)): open(f'ut-{name}.txt', 'w').write(''.join(x + '\n' for x in t))
+GEN
+  UL='[c]\ntrees = s01\ncause = CAUSE\nvalues = relayed heard last held skipped\nkinds = filter-stats\nfree = rule\nunits = 1\nlines = LINES\nwhy = t\n'
+  ucase() {   # ucase <case> <want 0|1> [list text]
+    printf '%b' "${3:-$(echo "$UL" | sed 's/CAUSE/15/; s/LINES/7/')}" > $B/ut-list.txt
+    (cd $B && python3 ut-gen.py $1 && { diff ut-old.txt ut-new.txt > ut.diff; python3 expected.py s01 ut-list.txt ut-old.txt ut-new.txt < ut.diff > ut.out; }); local got=$?
+    [ $got = $2 ] && echo "  selftest reader units $1: ok$([ $2 = 1 ] && echo " (refused: $({ grep -E 'CHANGED|DIFFER|no entry covers|expected-diffs' $B/ut.out; grep -E 'WRONG|ONE-SIDED' $B/ut.out; } | head -1 | sed 's/^ *//' | cut -c1-90))")" || { echo "  selftest reader units $1: WRONG (exit $got, wanted $2)"; sed 's/^/    /' $B/ut.out | head -5; SELFBAD=1; }
+  }
+  ucase real 0
+  for u in cascade no-cause packet-bytes-differ packet-missing line-kind-not-named signed-differs stored-channel-not-unadded; do ucase $u 1; done
+  ucase "real" 1 "$(echo "$UL" | sed 's/CAUSE/15/; s/LINES/6/')"; echo "    (that was: the lines pinned one short)"
+  ucase "real" 1 "$(echo "$UL" | sed 's/CAUSE/15/; s/LINES/7/; s/units = 1/units = 2/')"; echo "    (that was: the units pinned wrong)"
+  ucase "real" 1 "$(echo "$UL" | sed 's/CAUSE/1E/; s/LINES/7/')"; echo "    (that was: an entry for a cause the unit doesn't hold)"
+  ucase "real" 1 "$(echo "$UL" | sed 's/CAUSE/anything/; s/LINES/7/')"; echo "    (that was: a cause the reader doesn't know)"
+  for broad in 'kinds = filter-stats/kinds = filter-stats pkt' 'kinds = filter-stats/kinds = filter-stats part' \
+               'kinds = filter-stats/kinds = filter-stats state' 'values = relayed/values = rec relayed' 'free = rule/free = rule signed'; do
+    ucase "real" 1 "$(echo "$UL" | sed "s/CAUSE/15/; s/LINES/7/; s/$broad/")"; echo "    (that was: a broad entry, ${broad#*/})"
+  done
   if [ -n "$READER_ONLY" ]; then echo "=== selftest (reader only): $([ $SELFBAD = 0 ] && echo ok || echo WRONG)"; exit $SELFBAD; fi
 fi
 G=$B/gtest
@@ -217,13 +405,19 @@ git -C $B/MeshCore fetch -q origin
 EXPECT=$B/expected-diffs.txt
 git -C $B/MeshCore show $DRV:test/repeater/noc_trace/expected-diffs.txt > $EXPECT 2>/dev/null ||
   { echo "DRV $DRV has no test/repeater/noc_trace/expected-diffs.txt"; exit 2; }
+INJECTED=$(python3 -c "import configparser,sys; c=configparser.ConfigParser(interpolation=None,delimiters=('=',)); c.read(sys.argv[1]); print(c.get('driver','injected',fallback=''))" $EXPECT)
+[ -n "$INJECTED" ] && echo "=== driver injected into the new trees of: $INJECTED"
 
 tree() {   # tree <name>: a worktree at its sha; an old one gets the driver under test
   local n=$1; rm -rf $B/w-$n; git -C $B/MeshCore worktree prune
   git -C $B/MeshCore worktree add -q --detach $B/w-$n ${SHA[$n]} || { echo "TREE FAILED $n"; return 1; }
   case $n in
     *-old) rm -rf $B/w-$n/test/repeater/noc_trace; git -C $B/w-$n checkout -q $DRV -- test/repeater/noc_trace;;
-    *-new) git -C $B/MeshCore diff --quiet $DRV ${SHA[$n]} -- test/repeater/noc_trace ||
+    *-new) if [[ " $INJECTED " == *" ${n%-new} "* ]]; then
+             rm -rf $B/w-$n/test/repeater/noc_trace; git -C $B/w-$n checkout -q $DRV -- test/repeater/noc_trace
+             echo "$n: given DRV's driver (an earlier stage's pin; expected-diffs.txt [driver] injected)"; return 0
+           fi
+           git -C $B/MeshCore diff --quiet $DRV ${SHA[$n]} -- test/repeater/noc_trace ||
              { echo "DRIVER MISMATCH $n: its test/repeater/noc_trace is not DRV $DRV's:"
                git -C $B/MeshCore diff --stat $DRV ${SHA[$n]} -- test/repeater/noc_trace; return 1; };;
   esac
