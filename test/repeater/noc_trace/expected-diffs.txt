@@ -1,0 +1,13 @@
+# Expected trace differences, old against new, for the stage this driver gates (design 6.3 step 4).
+# tools/noc-trace-gate.sh reads this file from the driver commit (DRV). A pair passes only if every
+# line of `diff old new` is covered by an entry for that tree, and every entry for that tree covers
+# at least one line. Lines are matched without their "< " or "> ". The first entry that covers a
+# line takes it. With no entries, the traces must be identical.
+#
+# [short name]
+# trees = s01 s02 bbn        the trees it applies to
+# side = <>                  < old only, > new only, <> either
+# match = <Python regex>     re.search on the line
+# why = <the reason, in a sentence>
+#
+# Stage A and card 10a-1c: none. Old and new must be byte-identical.

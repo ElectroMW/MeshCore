@@ -5,40 +5,111 @@
 # it plants each known fault in the new tree and checks that something sees it: the trace, or
 # the unit test named for it. A fault that nothing sees fails the gate.
 #
-# The old trees are given the driver of $DRV (the one under test), so both sides run the same one.
+# The old trees are given the driver of $DRV (the one under test), so both sides run the same one,
+# and a new tree whose test/repeater/noc_trace differs from $DRV's fails. Where two trees' APIs
+# differ, noc_trace_shim.h covers both (by what the tree's headers define), so the whole driver
+# directory is the same everywhere.
 # Native g++ only, no PlatformIO; the flags and sources come from the suites' platformio.ini.
+#
+# Expected differences (design 6.3 step 4): $DRV's test/repeater/noc_trace/expected-diffs.txt
+# lists, for this stage, each trace difference old against new that is expected, with its
+# reason. A pair passes only if every differing line is covered by an entry for that tree, and
+# every entry for that tree covers at least one line. Empty list: the traces must be identical.
 #
 # Usage: S01_OLD=<sha> S01_NEW=<sha> S02_OLD=<sha> S02_NEW=<sha> BBN_OLD=<sha> BBN_NEW=<sha> \
 #        DRV=<sha> [B=<work dir>] [J=<jobs>] [ONLY="s01 s02 bbn"] [FAULTS="m1 n13 ..."] \
 #        tools/noc-trace-gate.sh 2>&1 | tee <work dir>/report.txt
-# Exit status: 0 if every pair is identical and clean and every fault is caught.
+# Only the defaults (all three trees, every fault, ASan and UBSan) are the gate. Anything else
+# says NOT THE GATE on every result line and at the end, and exits 3 even if all it ran passed.
+# Exit status: 0 the gate passed; 1 something failed; 2 bad arguments; 3 not the gate.
 set -u
 B=${B:-$PWD/noc-trace-gate}; REPO=${REPO:-https://github.com/ElectroMW/MeshCore}; J=${J:-2}
-ONLY=${ONLY:-"s01 s02 bbn"}; FAULTS=${FAULTS:-all}
+ONLY_DEF="s01 s02 bbn"; ONLY=${ONLY:-$ONLY_DEF}; FAULTS=${FAULTS:-all}
+SANF_DEF="-fsanitize=address,undefined -fno-omit-frame-pointer"
+SANF=${SANF-$SANF_DEF}   # SANF= for a quick look only: not the gate
+MIN_LINES=100000         # a clean trace shorter than this didn't run the driver (the full one is ~450k)
+# GATE_SELFTEST=1: also plant faults the gate must NOT count as caught, and check it doesn't (and
+# check the expected-differences reader). Never the gate.
+SELFTEST=${GATE_SELFTEST:-}; SELFBAD=0
+GATE=1; [ "$SANF" = "$SANF_DEF" ] && [ "$ONLY" = "$ONLY_DEF" ] && [ "$FAULTS" = all ] && [ -z "$SELFTEST" ] || GATE=0
+NG=; [ $GATE = 1 ] || NG=" (NOT THE GATE)"
+inforce() { echo "=== in force: SANF=\"$SANF\" ONLY=\"$ONLY\" FAULTS=\"$FAULTS\" DRV=$DRV$NG"; }
 for v in S01_OLD S01_NEW S02_OLD S02_NEW BBN_OLD BBN_NEW DRV; do
   [ -n "${!v:-}" ] || { echo "set $v"; exit 2; }
 done
 declare -A SHA=([s01-old]=$S01_OLD [s01-new]=$S01_NEW [s02-old]=$S02_OLD [s02-new]=$S02_NEW [bbn-old]=$BBN_OLD [bbn-new]=$BBN_NEW)
 mkdir -p $B/o $B/traces; cd $B || exit 2
 FAILED=0
+inforce
+# expected.py <tree> <list> < diff: every differing line covered by an entry for <tree>, every such
+# entry seen at least once. An entry: [name], trees = s01 s02 bbn, side = < or > or <>,
+# match = <Python regex, searched in the line without its "< "/"> ">, why = <reason>.
+cat > $B/expected.py <<'PY'
+import configparser, re, sys
+tree, path = sys.argv[1:]
+c = configparser.ConfigParser(interpolation=None, delimiters=('=',)); c.optionxform = str
+c.read(path)
+es = []
+for n in c.sections():
+    e = c[n]
+    for k in ('trees', 'side', 'match', 'why'):
+        if not e.get(k, '').strip(): print(f"  expected-diffs [{n}]: no {k}"); sys.exit(1)
+    if tree in e['trees'].split(): es.append([n, e['side'].strip(), re.compile(e['match']), e['why'], 0])
+bad = []
+for line in sys.stdin:
+    if line[:2] not in ('< ', '> '): continue
+    for e in es:
+        if line[0] in e[1] and e[2].search(line[2:]): e[4] += 1; break
+    else: bad.append(line.rstrip('\n'))
+ok = not bad
+for n, side, m, why, k in es:
+    print(f"  listed [{n}] {side} {k} lines: {why}" if k else f"  LISTED BUT NOT SEEN [{n}]: {why}")
+    ok = ok and k > 0
+if bad:
+    print(f"  {len(bad)} differing lines no entry covers; the first:")
+    for l in bad[:20]: print('   ', l[:260])
+sys.exit(0 if ok else 1)
+PY
+[ $GATE = 1 ] || echo "=== NOT THE GATE: SANF, ONLY or FAULTS is not at its default, or GATE_SELFTEST is set, so nothing below is the gate's result"
+if [ -n "$SELFTEST" ]; then   # the reader, on made-up diffs: <case> <want 0|1> <diff text> <list text>
+  rcase() {
+    printf '%b' "$4" > $B/st-list.txt; printf '%b' "$3" | python3 $B/expected.py s01 $B/st-list.txt > /dev/null; local got=$?
+    [ $got = $2 ] && echo "  selftest reader $1: ok" || { echo "  selftest reader $1: WRONG (exit $got, wanted $2)"; SELFBAD=1; }
+  }
+  E='[e]\ntrees = s01\nside = >\nmatch = ^pkt x\nwhy = test\n'
+  rcase "no diff, no entry" 0 "" ""
+  rcase "a diff no entry covers" 1 "1c1\n< pkt x\n---\n> pkt y\n" ""
+  rcase "an entry never seen" 1 "" "$E"
+  rcase "an entry covers it" 0 "1a2\n> pkt x 1\n" "$E"
+  rcase "the entry is for the wrong side" 1 "1d0\n< pkt x 1\n" "$E"
+  rcase "the entry is for another tree" 1 "1a2\n> pkt x 1\n" "${E/s01/s02}"
+  rcase "an entry with no reason" 1 "1a2\n> pkt x 1\n" "[e]\ntrees = s01\nside = >\nmatch = x\n"
+fi
 G=$B/gtest
 [ -d $G ] || git clone -q --depth 1 -b v1.14.0 https://github.com/google/googletest $G
 [ -d $B/MeshCore ] || git clone -q $REPO $B/MeshCore
 git -C $B/MeshCore fetch -q origin
 [ -e $G/gtest-all.o ] || nice -n 19 g++ -std=c++17 -O1 -w -DGTEST_HAS_POSIX_RE=0 -I$G/googletest/include -I$G/googletest -c $G/googletest/src/gtest-all.cc -o $G/gtest-all.o
 [ -e $G/gtest_main.o ] || nice -n 19 g++ -std=c++17 -O1 -w -DGTEST_HAS_POSIX_RE=0 -I$G/googletest/include -c $G/googletest/src/gtest_main.cc -o $G/gtest_main.o
-SANF=${SANF-"-fsanitize=address,undefined -fno-omit-frame-pointer"}   # SANF= for a quick look only: not the gate
+EXPECT=$B/expected-diffs.txt
+git -C $B/MeshCore show $DRV:test/repeater/noc_trace/expected-diffs.txt > $EXPECT 2>/dev/null ||
+  { echo "DRV $DRV has no test/repeater/noc_trace/expected-diffs.txt"; exit 2; }
 
 tree() {   # tree <name>: a worktree at its sha; an old one gets the driver under test
   local n=$1; rm -rf $B/w-$n; git -C $B/MeshCore worktree prune
   git -C $B/MeshCore worktree add -q --detach $B/w-$n ${SHA[$n]} || { echo "TREE FAILED $n"; return 1; }
-  case $n in *-old) rm -rf $B/w-$n/test/repeater/noc_trace; git -C $B/w-$n checkout -q $DRV -- test/repeater/noc_trace;; esac
+  case $n in
+    *-old) rm -rf $B/w-$n/test/repeater/noc_trace; git -C $B/w-$n checkout -q $DRV -- test/repeater/noc_trace;;
+    *-new) git -C $B/MeshCore diff --quiet $DRV ${SHA[$n]} -- test/repeater/noc_trace ||
+             { echo "DRIVER MISMATCH $n: its test/repeater/noc_trace is not DRV $DRV's:"
+               git -C $B/MeshCore diff --stat $DRV ${SHA[$n]} -- test/repeater/noc_trace; return 1; };;
+  esac
 }
 
 # build <worktree> <suite> <outdir> [base outdir]: objects, then $O/run. With a base outdir, an
 # object is copied from it unless its source is $CHANGED or (for a changed header) includes it.
 build() {
-  local W=$1 S=$2 f; O=$3; BASE=${4:-}; mkdir -p $O; cd $W || return 1
+  local W=$1 S=$2 f; O=$3; BASE=${4:-}; rm -rf $O; mkdir -p $O; cd $W || return 1
   readarray -t L < <(python3 - $W $S <<'P'
 import configparser,sys,glob,os,shlex,re
 w,s=sys.argv[1:]
@@ -72,7 +143,8 @@ P
         *) eval g++ $F -MM $f 2>/dev/null | grep -q "$(basename $CHANGED)" || { cp $BASE/$(basename $o) $o; exit 0; };;
       esac
     fi
-    eval nice -n 19 g++ $F -c $f -o $o || echo "COMPILE FAILED $f"' < $O/list
+    eval nice -n 19 g++ $F -c $f -o $o || { echo "COMPILE FAILED $f"; touch $O/COMPILE_FAILED; }' < $O/list
+  [ -e $O/COMPILE_FAILED ] && { cd $B; return 1; }
   for f in lib/ed25519/*.c; do local o=$O/$(basename $f).o; [ -e $o ] || nice -n 19 gcc -O1 -w -c $f -o $o; done
   local M=$G/gtest_main.o; grep -qs 'int main' test/repeater/$S/*.cpp && M=
   nice -n 19 g++ ${SANF:+-fsanitize=address,undefined} $(while read f; do echo $O/$(echo $f | tr / _).o; done < $O/list) $O/*.c.o \
@@ -80,24 +152,34 @@ P
   cd $B
 }
 
+# Sets RC, SAN and LINES. A clean trace has exit 0, no sanitizer report and at least MIN_LINES.
 trace() {   # trace <name> <binary>: the full trace, and its sanitizer reports
-  local s=$(date +%s) rc
+  local s=$(date +%s)
+  rm -f $B/traces/$1.txt $B/traces/$1.log   # never read a trace an earlier run left behind
   NOC_TRACE_OUT=$B/traces/$1.txt UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 nice -n 19 $2 > $B/traces/$1.log 2>&1
-  rc=$?
+  RC=$?
   SAN=$(grep -c 'runtime error\|ERROR: AddressSanitizer\|ERROR: LeakSanitizer' $B/traces/$1.log)
-  echo "$1 exit=$rc seconds=$(( $(date +%s) - s )) lines=$(wc -l < $B/traces/$1.txt) sha256=$(sha256sum < $B/traces/$1.txt | cut -c1-16) sanitizer_reports=$SAN"
-  [ $rc = 0 ] && [ $SAN = 0 ]
+  touch $B/traces/$1.txt; LINES=$(wc -l < $B/traces/$1.txt)
+  echo "$1 exit=$RC seconds=$(( $(date +%s) - s )) lines=$LINES sha256=$(sha256sum < $B/traces/$1.txt | cut -c1-16) sanitizer_reports=$SAN$NG"
+  [ $RC = 0 ] && [ $SAN = 0 ]
 }
 
 pair() {   # pair <s01|s02|bbn>: old against new
   local t=$1 v ok=1
-  for v in old new; do
-    CHANGED=; tree $t-$v && build $B/w-$t-$v noc_trace $B/o/$t-$v && trace $t-$v $B/o/$t-$v/run || ok=0
+  rm -f traces/$t-old.txt traces/$t-new.txt
+  for v in new old; do   # new first: a driver mismatch stops the pair before anything is built
+    CHANGED=; tree $t-$v && build $B/w-$t-$v noc_trace $B/o/$t-$v && trace $t-$v $B/o/$t-$v/run || { ok=0; break; }
+    [ $LINES -ge $MIN_LINES ] || { ok=0; echo "$t-$v: only $LINES lines, fewer than $MIN_LINES: the driver didn't run"; }
   done
-  if [ $ok = 1 ] && cmp -s traces/$t-old.txt traces/$t-new.txt; then echo "GATE $t: IDENTICAL, no sanitizer reports"
-  else
-    FAILED=1; echo "GATE $t: FAILED"
-    [ -e traces/$t-old.txt ] && [ -e traces/$t-new.txt ] && diff traces/$t-old.txt traces/$t-new.txt | head -30 | cut -c1-260
+  if [ $ok = 1 ]; then
+    diff traces/$t-old.txt traces/$t-new.txt > traces/$t.diff
+    if python3 $B/expected.py $t $EXPECT < traces/$t.diff; then
+      if [ -s traces/$t.diff ]; then echo "GATE $t: ONLY THE LISTED DIFFERENCES, no sanitizer reports$NG"
+      else echo "GATE $t: IDENTICAL, no sanitizer reports$NG"; fi
+    else ok=0; fi
+  fi
+  if [ $ok = 0 ]; then
+    FAILED=1; echo "GATE $t: FAILED$NG"
   fi
   rm -rf $B/w-$t-old $B/o/$t-old; git -C $B/MeshCore worktree prune
 }
@@ -109,6 +191,7 @@ unit() {   # unit <fault> <tree> <suite> <gtest filter>
   if [ ! -e $B/o/$t-new-u-$s/run ]; then local was=$CHANGED; CHANGED=; build $B/w-$t-new $s $B/o/$t-new-u-$s; local ok=$?; CHANGED=$was; [ $ok = 0 ] || return 1; fi
   (cd $B/w-$t-new && UBSAN_OPTIONS=halt_on_error=1 $B/o/$t-new-u-$s/run --gtest_filter="$filter") > $B/traces/u-$t-$s.log 2>&1 ||
     { echo "  $s $filter FAILS ON THE CLEAN TREE"; return 1; }
+  grep -qE '^\[  PASSED  \] [1-9][0-9]* test' $B/traces/u-$t-$s.log || { echo "  $s $filter NAMES NO TEST"; return 1; }
   build $B/w-$n $s $B/o/$n-u $B/o/$t-new-u-$s || return 1
   (cd $B/w-$n && UBSAN_OPTIONS=halt_on_error=1 $B/o/$n-u/run --gtest_filter="$filter") > $B/traces/u-$n.log 2>&1 && return 1
   echo "  failed: $(grep -E '^\[  FAILED  \] [A-Za-z]' $B/traces/u-$n.log | head -3 | cut -c14- | tr '\n' ' ')"
@@ -135,19 +218,29 @@ fault() {
   local n=$1 t=$2 f=$3 e=$4 u=$5
   [ "$FAULTS" = all ] || [[ " $FAULTS " == *" $n "* ]] || return 0
   [[ " $ONLY " == *" $t "* ]] || return 0
+  [ -e $B/o/$t-new/run ] && [ -s traces/$t-new.txt ] ||
+    { RESULT[$n]="NOT RUN: the clean $t tree has no trace"; FAILED=1; echo "$n NOT RUN: the clean $t tree has no trace"; return; }
   rm -rf $B/w-$n; cp -a $B/w-$t-new $B/w-$n
   sed -i "$e" $B/w-$n/$f
   if cmp -s $B/w-$n/$f $B/w-$t-new/$f; then echo "$n PATCH DID NOT APPLY"; RESULT[$n]="NOT APPLIED"; FAILED=1; rm -rf $B/w-$n; return; fi
   CHANGED=$f
   if build $B/w-$n noc_trace $B/o/$n $B/o/$t-new; then
     if ! trace $n $B/o/$n/run > /dev/null; then
-      RESULT[$n]="trace (exit status or sanitizer report)"; echo "$n ($t, $f) CAUGHT: ${RESULT[$n]}"
+      # A crash counts only where the sanitizers can say what it was; any other non-zero exit
+      # (a failed ASSERT, a crash without them) is not a catch.
+      if [ -n "$SANF" ] && { [ $SAN -gt 0 ] || [ $RC -ge 128 ]; }; then
+        RESULT[$n]="crash (exit $RC, $SAN sanitizer reports)"; echo "$n ($t, $f) CAUGHT as a crash: ${RESULT[$n]}$NG"
+      else
+        RESULT[$n]="NOT CAUGHT: exit $RC with no sanitizer report"; FAILED=1
+        echo "$n ($t, $f) NOT CAUGHT: the trace exited $RC $([ -n "$SANF" ] && echo 'with no sanitizer report' || echo 'and sanitizers are off'); that is not a catch"
+      fi
     elif ! cmp -s traces/$n.txt traces/$t-new.txt; then
       RESULT[$n]="trace ($(diff traces/$t-new.txt traces/$n.txt | grep -c '^>') lines)"
-      echo "$n ($t, $f) CAUGHT by the trace: ${RESULT[$n]}; first: $(diff traces/$t-new.txt traces/$n.txt | sed -n 2p | cut -c1-200)"
+      echo "$n ($t, $f) CAUGHT by the trace$NG: ${RESULT[$n]}; first: $(diff traces/$t-new.txt traces/$n.txt | sed -n 2p | cut -c1-200)"
     fi
   else
-    RESULT[$n]="build"; echo "$n ($t, $f) does not build"
+    # F1: a fault that doesn't build tells us nothing about what the gate sees. Rewrite its sed.
+    RESULT[$n]="NOT CAUGHT: does not build"; FAILED=1; echo "$n ($t, $f) NOT CAUGHT: the planted fault does not build"
   fi
   if [ -z "${RESULT[$n]:-}" ]; then
     case "$u" in
@@ -155,7 +248,7 @@ fault() {
          [ -n "${SCAN:-}" ] && scan $n $t;;
       harmless:*) RESULT[$n]="allowed (${u#harmless: })"; echo "$n ($t, $f) not seen, as expected: ${u#harmless: }";;
       *) set -- $u
-         if unit $n $t $1 "$2"; then RESULT[$n]="unit $1 $2"; echo "$n ($t, $f) CAUGHT by unit test $1 $2"
+         if unit $n $t $1 "$2"; then RESULT[$n]="unit $1 $2"; echo "$n ($t, $f) CAUGHT by unit test $1 $2$NG"
          else RESULT[$n]="NOT CAUGHT"; FAILED=1; echo "$n ($t, $f) NOT CAUGHT by the trace or by $1 $2"; fi;;
     esac
   fi
@@ -165,6 +258,24 @@ fault() {
 NR=examples/simple_repeater/NocRules.cpp NH=examples/simple_repeater/NocRules.h PF=examples/simple_repeater/PacketFilter.cpp
 SL=examples/simple_repeater/NocSpamLeases.cpp S1=examples/simple_repeater/NocSchema1Adapter.h
 S2=examples/simple_repeater/NocSchema2Adapter.cpp NF=examples/simple_repeater/NocFeature.cpp
+
+# probe <fault args...> <the RESULT it must get, as a prefix>: a self-test fault. FAILED is kept.
+probe() {
+  local want=${@: -1} was=$FAILED FAULTS=all; fault "${@:1:$#-1}" -; FAILED=$was
+  [[ "${RESULT[$1]:-}" == "$want"* ]] && echo "  selftest $1: ok (${RESULT[$1]})" ||
+    { echo "  selftest $1: WRONG: got '${RESULT[$1]:-}', wanted '$want...'"; SELFBAD=1; }
+}
+probes_s01() {
+  local hit='if (named || contentOnly) return NocVerdict::Pass;'
+  probe p-nomatch s01 $NR 's/this text is nowhere in the file/x/' "NOT APPLIED"
+  probe p-build   s01 $NR "s/$hit/$hit this does not compile;/" "NOT CAUGHT: does not build"
+  probe p-noop    s01 $NR '1s|^|// a comment, no behaviour change\n|' "NOT CAUGHT"
+  probe p-exit    s01 $NR "s/$hit/if (named || contentOnly) { __builtin_exit(7); }/" "NOT CAUGHT: exit 7"
+  if [ -n "$SANF" ]; then want="crash"; else want="NOT CAUGHT: exit"; fi
+  probe p-crash   s01 $NR "s/$hit/if (named || contentOnly) { volatile char* q = nullptr; q[0] = 1; return NocVerdict::Pass; }/" "$want"
+  local was=$FAILED FAULTS=all; fault p-nounit s01 $NR "s/$hit/$hit int unused_probe = 0; (void)unused_probe;/" "test_noc NocCore.NoSuchTestName"; FAILED=$was
+  [[ "${RESULT[p-nounit]:-}" == "NOT CAUGHT"* ]] && echo "  selftest p-nounit: ok" || { echo "  selftest p-nounit: WRONG: ${RESULT[p-nounit]:-}"; SELFBAD=1; }
+}
 
 faults_s01() {
   # Card 10a-1b's six, and M7 in two halves.
@@ -209,11 +320,15 @@ for t in s01 s02 bbn; do
   echo "=== $t: old against new"
   pair $t
   echo "=== $t: planted faults"
-  case $t in s01) faults_s01;; s02) faults_s02;; esac
+  case $t in s01) [ -n "$SELFTEST" ] && probes_s01; faults_s01;; s02) faults_s02;; esac
   rm -rf $B/w-$t-new $B/o/$t-new $B/o/$t-new-u-*; git -C $B/MeshCore worktree prune
 done
 
-echo "=== planted faults"
+echo "=== planted faults$NG"
 for n in $(printf '%s\n' "${!RESULT[@]}" | sort -V); do printf '%-4s %s\n' $n "${RESULT[$n]}"; done
-echo "=== gate: $([ $FAILED = 0 ] && echo PASSED || echo FAILED)"
-exit $FAILED
+inforce
+if [ $GATE = 1 ]; then echo "=== gate: $([ $FAILED = 0 ] && echo PASSED || echo FAILED)"; exit $FAILED; fi
+[ -n "$SELFTEST" ] && echo "=== selftest: $([ $SELFBAD = 0 ] && echo ok || echo WRONG)"
+[ $SELFBAD = 0 ] || FAILED=1
+echo "=== NOT THE GATE: what ran $([ $FAILED = 0 ] && echo passed || echo FAILED); SANF, ONLY or FAULTS is not at its default"
+[ $FAILED = 0 ] && exit 3 || exit 1
