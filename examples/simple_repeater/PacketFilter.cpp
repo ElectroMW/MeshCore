@@ -678,14 +678,20 @@ __attribute__((noinline)) bool FilterRules::decideUnstoredChannel(
   bool has_text = false, has_sender = false;
   parseGroupText(data, len, sender, sizeof(sender), text, sizeof(text), &has_text, &has_sender);
   const FilterMessage msg = { has_sender ? sender : nullptr, has_text ? text : nullptr, &channel };
+  const char* folded_sender = NULL;   // case=any, as in checkContent()'s matcher
+  const char* folded_text = NULL;
   for (int i = 0; i < count; i++) {
     FilterRule* r = source->at(i);
     if (!r || !r->enabled || !source->mayMatch(i, &msg)) continue;
     if (!ruleMatchesPacket(r, pkt, PAYLOAD_TYPE_GRP_TXT, region, rssi, rssi_known)) continue;
     const uint8_t cp = contentPredicates(r);
     if ((cp & FILTER_CONTENT_CHAN) && !channelMatchesStore(r, channel)) continue;
-    if ((cp & FILTER_CONTENT_SENDER) && (!has_sender || !regexMatches(r->sender, sender))) continue;
-    if ((cp & FILTER_CONTENT_TEXT) && (!has_text || !regexMatches(r->text, text))) continue;
+    const bool nocase = (r->match_flags & FILTER_MATCH_NOCASE) != 0;
+    if (nocase && folded_sender == NULL) foldContent(sender, text, folded_sender, folded_text);
+    if ((cp & FILTER_CONTENT_SENDER) &&
+        (!has_sender || !regexMatches(r->sender, nocase ? folded_sender : sender))) continue;
+    if ((cp & FILTER_CONTENT_TEXT) &&
+        (!has_text || !regexMatches(r->text, nocase ? folded_text : text))) continue;
     if (!source->alsoMatches(i, pkt_hash, &msg, now)) continue;
     if (decideMatch(r, pkt_hash, now, est_air_ms, action)) {
       source->applied(i, pkt, action, now);
