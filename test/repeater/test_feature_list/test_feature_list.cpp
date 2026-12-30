@@ -1,4 +1,4 @@
-// schema-02's own feature list. RepeaterFeatureList.cpp is compiled as it is in the
+// BBN Brew's own feature list. RepeaterFeatureList.cpp is compiled as it is in the
 // firmware; each feature it names is replaced by a probe that notes when it is called.
 // If a merge drops a line from the list, a feature is silently missing from the
 // firmware and `noc caps` can still say rules are applied. This catches it.
@@ -19,12 +19,32 @@ struct Probe : public RepeaterFeature {
 };
 }
 
-RepeaterFeature& nocFeature() { static Probe p("noc"); return p; }
-RepeaterFeature& nocNamesFeature() { static Probe p("nocNames"); return p; }
-RepeaterFeature& filterFeature() { static Probe p("filter"); return p; }
-RepeaterFeature& relayProtection() { static Probe p("relay"); return p; }
-RepeaterFeature& trafficFeature() { static Probe p("traffic"); return p; }
-RepeaterFeature& clockFeature() { static Probe p("clock"); return p; }
+// In the order they must have. A probe that no line names, or a line that names no
+// probe, fails here: that is a feature silently missing from the firmware.
+#define FEATURES(X) \
+  X(nocFeature)        /* first: network control gets through whatever follows */ \
+  X(fleetFeature)      /* checks a fleet message before anything below asks */ \
+  X(fleetBattery) \
+  X(fleetRelay)        /* after fleetFeature, before the battery gate can stop it */ \
+  X(batteryFeature) \
+  X(powerFeature) \
+  X(deadPairFeature) \
+  X(relayProtection)   /* before anything that saves airtime */ \
+  X(nocNamesFeature)   /* the NOC's: directly above the filter, hears every group text it reads */ \
+  X(filterFeature)     /* decides before airtime control counts */ \
+  X(trafficFeature) \
+  X(clockFeature) \
+  X(botFeature)        /* sees nothing that the filter dropped */ \
+  X(sysFeature) \
+  X(oldCopiesFeature) \
+  X(oldBbnSettings)    /* below the filter and airtime control, which it sets */ \
+  X(hamFeature) \
+  X(identitySignFeature)
+
+#define PROBE(f) RepeaterFeature& f() { static Probe p(#f); return p; }
+FEATURES(PROBE)
+#define NAME(f) #f,
+static const std::vector<std::string> kWanted = { FEATURES(NAME) };
 
 TEST(FeatureList, EveryFeatureIsInTheListAndInTheRightOrder) {
   RepeaterFeatures features;
@@ -32,16 +52,7 @@ TEST(FeatureList, EveryFeatureIsInTheListAndInTheRightOrder) {
   mesh::Packet packet;
   order.clear();
   EXPECT_TRUE(features.allowForward(&packet));
-  ASSERT_GE(order.size(), 6u);
-  EXPECT_EQ(order[0], "noc");
-  EXPECT_EQ(order[1], "relay");   // before anything that saves airtime
-  EXPECT_EQ(order[2], "nocNames"); // directly above the filter: hears every group text it reads
-  EXPECT_EQ(order[3], "filter");  // decides before airtime control counts
-  for (const char* want : {"noc", "relay", "nocNames", "filter", "traffic", "clock"}) {
-    int count = 0;
-    for (const std::string& n : order) count += (n == want);
-    EXPECT_EQ(count, 1) << want << " must be in the list exactly once";
-  }
+  EXPECT_EQ(order, kWanted);
 }
 
 int main(int argc, char** argv) {

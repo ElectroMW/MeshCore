@@ -416,6 +416,26 @@ TEST(PrefsSave, TheRecoveryCopyIsComparedWithTheSettingsItCameFrom) {
   EXPECT_TRUE(got == before || got == after) << got;
 }
 
+// A board that ran this firmware, then stock, which doesn't know /prefs.tmp, then
+// this again: the copy is whole, and years old.
+TEST(PrefsSave, AnOldSecondCopyNeverReplacesNewerSettings) {
+  Chip chip = make(0);
+  fs::FS fs(chip, SZ);
+  std::string old = kBbnPrefs;
+  const size_t at = old.find("tx:14");
+  ASSERT_NE(at, std::string::npos);
+  put(fs, "/prefs.tmp", old.replace(at, 5, "tx:9 "));
+  for (int start = 0; start < 3; start++) {
+    Node n(&fs);
+    EXPECT_EQ(n.prefs.tx_power_dbm, 14) << start;
+    if (start == 1) EXPECT_EQ(n.run("set owner.info x"), "OK");   // and a save brings it up to date
+  }
+  put(fs, "/prefs.json", "{name:\"cut");   // now it's needed
+  Node n(&fs);
+  EXPECT_EQ(n.prefs.tx_power_dbm, 14);
+  EXPECT_STREQ(n.prefs.owner_info, "x");
+}
+
 // A cut in one save and another in the save after it, which needs each of the
 // two copies to be hit once. Not part of what the fix promises: it is counted so
 // that the figure is known.

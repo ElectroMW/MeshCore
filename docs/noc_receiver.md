@@ -54,7 +54,7 @@ use `clkreboot`, then set the time again.
 
 `noc caps` returns one line, for example
 `NOC schemas=01,02 chanhash=on spamfeed=off fields=1E host=jh2 kinds=0007FFFF fw=schema-02-v2.0.0 clock=ok`
-(schema-02 firmware), or
+(schema-02 firmware; BBN Brew shows the same with `fw=bbn-brew-v0.8.0`), or
 `NOC schemas=01 chanhash=on spamfeed=unsupported fields=1E host=jh1 kinds=00003F7F fw=schema-01-v2.0.0 clock=ok`
 (schema-01 firmware).
 **`noc caps` no longer shows the last update; use `noc caps last`,** which replies for example `last=applied rev=1798333323 ago=34s`.
@@ -277,6 +277,13 @@ rules never edit the saved local rule table.
 See the [schema reference](https://github.com/ElectroMW/meshcore-noc-protocol/blob/main/docs/filter-schemas-v1.md)
 for the exact records.
 
+During a forwarding pause (BBN Brew only), a fresh NOC part with a valid signature from a publisher
+trusted by that repeater permits the packet to pass the pause, even if it targets another
+node. Fresh means it passes the replay check: a revision and part this repeater already
+holds, or an older revision, is a replay and gets no exemption, even though its signature
+is good. A part refused as `tooold` or `toonew` gets none either. While the clock is unset
+the repeater can't judge age, so it still relays signed parts and applies none. Local filters, hop limits, and routing checks still apply. The proof is
+confined to that received packet. Public channel access alone grants no exception.
 Feed filters skip fresh verified NOC packets in both forwarding modes. They skip a repeat of the revision
 the repeater holds as well, because a publisher sends its parts more than once.
 An older revision, or a part that is too old or too new, can therefore be dropped by a feed rule.

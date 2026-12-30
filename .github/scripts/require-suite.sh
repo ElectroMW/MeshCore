@@ -11,6 +11,8 @@ fi
 # Plus (schema 02) has no FORK_HAS_SAVE_REPORT (fix/settings-damage is BBN only), so these two,
 # and only these, may skip. Each is shown with its reason; any other skip fails.
 allowed_skips="LearnedFiles.NamesAreRemovedWhenTheSettingsCannotBeSaved LearnedFiles.EverySettleChecksNoSaveIsPending"
+# BBN Brew has fix/settings-damage, so there they must run: no skip is allowed.
+if grep -q '^#define FORK_HAS_SAVE_REPORT 1' examples/simple_repeater/ForkConfig.h 2>/dev/null; then allowed_skips=""; fi
 skipped=$(grep -oE '^\[  SKIPPED \] [A-Za-z0-9_]+\.[A-Za-z0-9_/]+' "$log" | awk '{print $NF}' | sort -u)
 for t in $skipped; do
   case " $allowed_skips " in

@@ -1,141 +1,143 @@
-# MeshCore, NOC schema 01 (Minimal)
+# MeshCore: BBN Brew
 
-This is the **NOC schema 01** release of [ElectroMW/MeshCore](https://github.com/ElectroMW/MeshCore): standard
-MeshCore v1.19.0 with jhuebert's packet filter and the NOC receiver, and nothing else added.
+BBN Brew is a feature fork of [MeshCore](https://github.com/meshcore-dev/MeshCore) for the BBN community and anyone else
+who wants the same tools. It is standard MeshCore v1.19.0 plus everything in this fork: jhuebert's packet filter and
+repeater features, Dale Ruane's filtering, the NOC receiver, and BBN's own additions. The clients and protocols are
+the same as upstream; see the [upstream README](https://github.com/meshcore-dev/MeshCore#readme) for the general
+project, hardware support, and getting-started guide.
 
-- **Installing it?** Follow the [release notes](./RELEASE_NOTES.md) from the top, and read what changed from v1.1.0.
-- **The filter:** [FILTER.md](./FILTER.md). **The NOC receiver:** [docs/noc_receiver.md](./docs/noc_receiver.md).
-- **Board notes** (Station G2 and G3 build settings, and which ESP32 boards keep their settings over USB):
-  [PARTITIONS.md](./PARTITIONS.md#board-notes).
+`ver` shows both versions: `v1.19.0 (Build: ...) [BBN Brew ...]`.
 
-What follows is the standard MeshCore README.
+**Installing it?** Follow the **[release notes](./RELEASE_NOTES.md)** from the top. They cover saving your
+repeater's identity, choosing the right file, installing it, and what to do afterwards.
 
-## About MeshCore
+**Tested on real hardware, as repeaters:** Heltec V4 (ESP32-S3), RAK4631 (nRF52840) and SenseCAP Solar P1
+(nRF52840), so both the ESP32 and the nRF52 chip families. Updates were tested over USB (RAK4631), Wi-Fi
+(Heltec V4) and Bluetooth (RAK4631, SenseCAP Solar P1). From BBN Brew 0.1.0 (SenseCAP Solar P1) this build
+was tested; from 0.3.2 and 0.3.3 (RAK4631, Heltec V4) an earlier test build of it, which stores settings the
+same way. In each test the board kept its identity and settings.
 
-MeshCore is a lightweight, portable C++ library that enables multi-hop packet routing for embedded projects using LoRa and other packet radios. It is designed for developers who want to create resilient, decentralized communication networks that work without the internet.
+## What this build adds
 
-## 🔍 What is MeshCore?
+### Packet filter
 
-MeshCore now supports a range of LoRa devices, allowing for easy flashing without the need to compile firmware manually. Users can flash a pre-built binary using tools like Adafruit ESPTool and interact with the network through a serial console.
-MeshCore provides the ability to create wireless mesh networks, similar to Meshtastic and Reticulum but with a focus on lightweight multi-hop packet routing for embedded projects. Unlike Meshtastic, which is tailored for casual LoRa communication, or Reticulum, which offers advanced networking, MeshCore balances simplicity with scalability, making it ideal for custom embedded solutions, where devices (nodes) can communicate over long distances by relaying messages through intermediate nodes. This is especially useful in off-grid, emergency, or tactical situations where traditional communication infrastructure is unavailable.
+A remote-configurable drop-rule engine for the `simple_repeater` firmware.
+Rules match on packet type, route type, region, hop count, length, SNR, channel,
+and (on decrypted payloads) channel identity and sender/text patterns. Rules are
+managed over the repeater CLI, locally via serial or **remotely over the mesh**
+by an authenticated admin. No rebuild, no physical access.
 
-## ⚡ Key Features
+For incident response, the filter can pause transit forwarding for one hour
+and exempt packets authenticated against up to five full public keys.
+See [temporary forwarding pause](FILTER.md#temporary-forwarding-pause).
 
-* Multi-Hop Packet Routing
-  * Devices can forward messages across multiple nodes, extending range beyond a single radio's reach.
-  * Supports up to a configurable number of hops to balance network efficiency and prevent excessive traffic.
-  * Nodes use fixed roles where "Companion" nodes are not repeating messages at all to prevent adverse routing paths from being used.
-* Supports LoRa Radios – Works with Heltec, RAK Wireless, and other LoRa-based hardware.
-* Decentralized & Resilient – No central server or internet required; the network is self-healing.
-* Low Power Consumption – Ideal for battery-powered or solar-powered devices.
-* Simple to Deploy – Pre-built example applications make it easy to get started.
+Independently of the rules, flood-route adverts can be rate-limited per
+originating node: each node's advert is forwarded at most once per window
+(up to 30 days), taming advert storms on busy channels while still relaying
+each node about once per window.
 
-## 🎯 What Can You Use MeshCore For?
+Dale Ruane's filtering adds:
 
-* Off-Grid Communication: Stay connected even in remote areas.
-* Emergency Response & Disaster Recovery: Set up instant networks where infrastructure is down.
-* Outdoor Activities: Hiking, camping, and adventure racing communication.
-* Tactical & Security Applications: Military, law enforcement, and private security use cases.
-* IoT & Sensor Networks: Collect data from remote sensors and relay it back to a central location.
+- a **spam scorer** for floods of group text (`filter spam`; off by default)
+- a **flow guard**, which shows who is using the airtime and can hold back floods (`filter flow`; only counts by default)
+- **airtime control** and **request limits** for a busy mesh (`qos` and `req`; off by default)
+- rules for single nodes and exact names (`src=`, `dst=`, `peer=`, `srcname=`)
 
-## 🚀 How to Get Started
+Full guides: **[FILTER.md](./FILTER.md)**, **[SPAM.md](./SPAM.md)** and **[FLOW.md](./FLOW.md)**.
 
-- Watch the [MeshCore QuickStart Playlist](https://www.youtube.com/watch?v=iaFltojJrAc&list=PLshzThxhw4O4WU_iZo3NmNZOv6KMrUuF9) by The Comms Channel
-- Watch the [MeshCore Technical Presentation](https://www.youtube.com/watch?v=OwmkVkZQTf4) by Liam Cottle.
-- Read through our [Frequently Asked Questions](./docs/faq.md) and [Documentation](https://docs.meshcore.io).
-- Flash the MeshCore firmware on a supported device.
-- Connect with a supported client.
+### NOC receiver
 
-For developers:
+The repeater can receive signed rules from a network operations centre (NOC) on a
+public hashtag channel, and apply them as temporary filter rules. It trusts no
+publisher until you enroll one with `noc trust`, and it applies rules only while the
+repeater's clock is set. Local rules always run first, and the NOC never overrides an
+admin's setting, including "off".
+Guide: **[docs/noc_receiver.md](./docs/noc_receiver.md)**.
 
-- Install [PlatformIO](https://docs.platformio.org) in [Visual Studio Code](https://code.visualstudio.com).
-- Clone and open the MeshCore repository in Visual Studio Code.
-- For the LilyGO T3 STM32, see the [board build and flashing guide](./variants/lilygo_t3_stm32/README.md).
-- See the example applications you can modify and run:
-  - [Companion Radio](./examples/companion_radio) - For use with an external chat app, over BLE, USB or Wi-Fi.
-  - [KISS Modem](./examples/kiss_modem) - Serial KISS protocol bridge for host applications. ([protocol docs](./docs/kiss_modem_protocol.md))
-  - [Simple Repeater](./examples/simple_repeater) - Extends network coverage by relaying messages.
-  - [Simple Room Server](./examples/simple_room_server) - A simple BBS server for shared Posts.
-  - [Simple Secure Chat](./examples/simple_secure_chat) - Secure terminal based text communication between devices.
-  - [Simple Sensor](./examples/simple_sensor) - Remote sensor node with telemetry and alerting.
+### Mesh clock sync
 
-The Simple Secure Chat example can be interacted with through the Serial Monitor in Visual Studio Code, or with a Serial USB Terminal on Android.
+A repeater with no GPS and no battery-backed RTC can estimate UTC from signed adverts it
+hears (`clock mesh on`; off by default). With the NOC, use `clock mesh mode trusted`
+and pin up to 3 of your own nodes' keys with `clock mesh trusted add`.
+Guide: **[MESHCLOCK.md](./MESHCLOCK.md)**.
 
-## ⚡️ MeshCore Flasher
+### BBN Brew extras
 
-We have prebuilt firmware ready to flash on supported devices.
+- **Fleet management** (`fleet`): one message on a private channel runs commands on many repeaters. It can't change
+  passwords or permissions, read or set the private key, sign, erase, or use admin recovery.
+- **Battery gate** (`battery`), **ham mode** (`ham`), **chat bot** (`bot`) and **power settings** (`set cpu.freq`, `set radio.rxps`).
+- **Dead-pair backoff** and `rssi=` rules in the packet filter. See [FILTER.md](./FILTER.md).
+- **The `any` region**: [ANY_REGION.md](./ANY_REGION.md).
+- **Out of Hours adverts**: [OUT_OF_HOURS.md](./OUT_OF_HOURS.md).
+- **MQTT observer** builds, for boards with Wi-Fi.
 
-- Launch https://meshcore.io/flasher
-- Select a supported device
-- Flash one of the firmware types:
-  - Companion, Repeater or Room Server
-- Once flashing is complete, you can connect with one of the MeshCore clients below.
+**Board notes**
 
-## 📱 MeshCore Clients
+- **Station G2:** BBN Brew leaves out the VL53L0X distance-sensor driver on every Station G2 build, to make room
+  (`-UENV_INCLUDE_VL53L0X` in `variants/station_g2/platformio.ini`). A VL53L0X on its I2C port doesn't report.
+  Plus and Minimal keep it.
+- **Station G2 and G3 (ESP32):** built with `-fno-exceptions`, `-mno-target-align` and `NO_RGB_LED`. Nothing is
+  dropped. See [PARTITIONS.md](./PARTITIONS.md#board-notes).
 
-**Companion Firmware**
+Everything here is off until you turn it on, with two exceptions:
 
-The companion firmware can be connected to via BLE, USB or Wi-Fi depending on the firmware type you flashed.
+- **The `any` region** lets scoped messages of unknown regions through unless you deny it.
+- **Out of Hours** is automatic when the repeater has a saved position: its regular adverts wait for midnight to 06:00 local
+  time. Messages are relayed at all hours. To turn it off, see [OUT_OF_HOURS.md](./OUT_OF_HOURS.md).
 
-- Web: https://app.meshcore.nz
-- Android: https://play.google.com/store/apps/details?id=com.liamcottle.meshcore.android
-- iOS: https://apps.apple.com/us/app/meshcore/id6742354151?platform=iphone
-- NodeJS: https://github.com/liamcottle/meshcore.js
-- Python: https://github.com/fdlamotte/meshcore-cli
+### The `settings` command
 
-**Repeater and Room Server Firmware**
+`settings` tells you whether the repeater's saved settings are safe: `> saved`,
+`> saving soon` or `> NOT SAVED ...`, and what happened to the settings file at the
+last start. It changes nothing. See
+[FILTER.md](./FILTER.md#checking-that-your-settings-are-saved).
 
-The repeater and room server firmware can be set up via USB in the web config tool.
+## Getting the firmware
 
-- https://config.meshcore.io
+Download it from the [Releases page](https://github.com/ElectroMW/MeshCore/releases). For a new board, use
+the [web flasher](https://meshcore-flasher.thebuzzard.uk), which works over USB.
 
-They can also be managed via LoRa in the mobile app by using the Remote Management feature.
+**Moving an ESP32 repeater from standard MeshCore? Update it over Wi-Fi.** On most boards
+USB keeps the identity and settings too, if you don't choose a full erase. [PARTITIONS.md](./PARTITIONS.md) lists the
+boards where it doesn't. nRF52 boards,
+such as the RAK4631, update over Bluetooth. The steps are in the
+[release notes](./RELEASE_NOTES.md#how-to-install).
 
-## 🛠 Hardware Compatibility
+Some boards that standard MeshCore supports have no file here. See
+[Boards this build doesn't support](#boards-this-build-doesnt-support).
 
-MeshCore is designed for devices listed in the [MeshCore Flasher](https://meshcore.io/flasher)
+There are three releases, each built from its own branch:
 
-## 📜 License
+| Release | What it is | Branch | Tags |
+|---|---|---|---|
+| BBN Brew | Everything in this fork | `bbn-brew` | `bbn-brew-v*` |
+| NOC schema 01 | jhuebert's packet filtering and the NOC feed, nothing more | `repeater-filter-noc-schema-01` | `noc-schema-01-v*` |
+| NOC schema 02 | Schema 01 plus Dale's filtering | `repeater-filter-noc-schema-02` | `noc-schema-02-v*` |
 
-MeshCore is open-source software released under the MIT License. You are free to use, modify, and distribute it for personal and commercial projects.
+This README describes BBN Brew.
 
-## Contributing
+<!-- unsupported-boards:start -->
+## Boards this build doesn't support
 
-Please submit PR's using 'dev' as the base branch!
-For minor changes just submit your PR and we'll try to review it, but for anything more 'impactful' please open an Issue first and start a discussion. It is better to sound out what it is you want to achieve first, and try to come to a consensus on what the best approach is, especially when it impacts the structure or architecture of this codebase.
+Standard MeshCore has firmware for these boards, but this build ships no file for them. You won't find a download for them in the release, and the release build leaves them out rather than publish firmware that can't run.
 
-Here are some general principles you should try to adhere to:
-* Keep it simple. Please, don't think like a high-level lang programmer. Think embedded, and keep code concise, without any unnecessary layers.
-* No dynamic memory allocation, except during setup/begin functions.
-* Use the same brace and indenting style that's in the core source modules. (A .clang-format is probably going to be added soon, but please do NOT retroactively re-format existing code. This just creates unnecessary diffs that make finding problems harder)
+### Boards with too little program space
 
-Help us prioritize! Please react with thumbs-up to issues/PRs you care about most. We look at reaction counts when planning work.
+These boards use the STM32WL chip, which has 256 KB of program space. The repeater firmware in this build is far bigger than that, so it can't be built for them.
 
-### Running unit tests
+- **RAKwireless RAK3172 (RAK3x72)** (`RAK_3x72_repeater`): no repeater firmware (about 97 KB too big). Still in the release as companion radio firmware.
+- **Seeed Wio-E5 dev board** (`wio-e5_repeater`): no repeater firmware (about 97 KB too big). Still in the release as companion radio firmware.
+- **Seeed Wio-E5 mini** (`wio-e5-mini_repeater`): no repeater firmware (about 104 KB too big). Still in the release as companion radio firmware.
+- **ST NUCLEO-WL55JC dev board** (`nucleo_wl55jc_repeater`): no repeater firmware (about 94 KB too big). Still in the release as companion radio and room server firmware.
+- **Tiny Relay** (`Tiny_Relay_repeater`): no repeater firmware (about 97 KB too big). Still in the release as companion radio firmware.
 
-To run unit tests, run the following command:
+### Boards the repeater firmware does not build for
 
-```bash
-pio test --environment native --verbose
-```
+These boards use the STM32WL chip, which has 256 KB of program space. This build's spam scoring code doesn't compile for the chip, and the repeater would be far too big for it anyway.
 
-## Road-Map / To-Do
+- **LilyGo T3-STM32** (`LilyGo_T3_STM32_repeater`): no repeater firmware. Still in the release as companion radio firmware.
+- **LilyGo T3-STM32 with INA219 power monitor** (`LilyGo_T3_STM32_repeater_ina219`): no repeater firmware. Still in the release as companion radio firmware.
 
-There are a number of fairly major features in the pipeline, with no particular time-frames attached yet. In very rough chronological order:
-- [X] Companion radio: UI redesign
-- [X] Repeater + Room Server: add ACL's (like Sensor Node has)
-- [X] Standardise Bridge mode for repeaters
-- [ ] Repeater/Bridge: Standardise the Transport Codes for zoning/filtering
-- [X] Core + Repeater: enhanced zero-hop neighbour discovery
-- [ ] Core: round-trip manual path support
-- [ ] Companion + Apps: support for multiple sub-meshes (and 'off-grid' client repeat mode)
-- [ ] Core + Apps: support for LZW message compression
-- [ ] Core: dynamic CR (Coding Rate) for weak vs strong hops
-- [ ] Core: new framework for hosting multiple virtual nodes on one physical device
-- [ ] V2 protocol spec: discussion and consensus around V2 packet protocol, including path hashes, new encryption specs, etc
+This build only makes repeater, room server and companion radio (USB and Bluetooth) firmware. Other kinds of firmware that standard MeshCore offers for some boards, such as KISS modem, sensor, terminal chat and Wi-Fi, Ethernet or serial companions, aren't built here.
 
-## 📞 Get Support
-
-- Report bugs and request features on the [GitHub Issues](https://github.com/meshcore-dev/meshcore/issues) page.
-- Find additional guides and components on [my site](https://buymeacoffee.com/ripplebiz).
-- Join [MeshCore Discord](https://meshcore.gg) to chat with the developers and get help from the community.
+<!-- unsupported-boards:end -->

@@ -1,7 +1,10 @@
 name: Check BBN Brew rules
 
-# What BBN Brew must always be: schema-02's packet filter, file for file, plus the
-# dead-pair and rssi= add-ons, and no watchdog. Plain bash and git, no build.
+# What BBN Brew must always be: no watchdog. Plain bash and git, no build.
+# (0.8.0: the old "schema-02's packet filter, file for file" check is gone. BBN's filter
+# now carries the pause and dead-pair patches, and its hooks and settings-damage code
+# are BBN only, so it can't be the same file for file. tools/check-build-tree.sh
+# has a bbn profile instead.)
 on:
   push:
   pull_request:
@@ -13,9 +16,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0   # the filter is compared with schema-02's own commit
-      - name: The packet filter is schema-02's
-        run: .github/scripts/check_same_filter.sh
+          fetch-depth: 0   # the watchdog check looks for the watchdog commit in the history
       - name: Nothing starts a watchdog
-        if: always()
         run: .github/scripts/check_no_watchdog.sh

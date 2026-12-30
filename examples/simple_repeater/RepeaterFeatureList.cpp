@@ -30,6 +30,7 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
   // --- Power, fleet management and dead-pair backoff: can stop a packet before the filter counts it ---
   RepeaterFeature& fleetFeature(); features.add(fleetFeature());
   RepeaterFeature& fleetBattery(); features.add(fleetBattery());
+  RepeaterFeature& fleetRelay(); features.add(fleetRelay());
   RepeaterFeature& batteryFeature(); features.add(batteryFeature());
   RepeaterFeature& powerFeature(); features.add(powerFeature());
 #if __has_include("FilterFeature.h")   // it works through the packet filter
@@ -61,6 +62,7 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
   // --- Dale's extras ---
   RepeaterFeature& sysFeature(); features.add(sysFeature());
   RepeaterFeature& oldCopiesFeature(); features.add(oldCopiesFeature());
+  RepeaterFeature& oldBbnSettings(); features.add(oldBbnSettings());   // below the features it sets
 
 
   // --- Other features of this fork ---

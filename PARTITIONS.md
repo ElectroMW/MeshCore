@@ -22,38 +22,14 @@ Standard MeshCore changed how it divides the storage on these boards after those
 - **Save the key first anyway,** in case something goes wrong. Over the USB console,
   run `get prv.key` and keep the result somewhere private. Anyone who has it can pose
   as your repeater. Note your settings, admin list and regions too.
-- Over USB, use the **merged** file. Over Wi-Fi, use the one without `merged` in its
-  name.
+- Over USB, use our `--esp32.bin` file. Over Wi-Fi, use the `--esp32-wifi-update.bin` file. Standard
+  MeshCore's USB files have `merged` in their name, and its Wi-Fi files don't.
 
 <!-- bbn-0.3.x:start: only for BBN Brew. No other release needs this section. -->
 ## Coming from BBN Brew 0.3.x
 
-BBN Brew 0.3.2 and 0.3.3 used a different layout on these boards:
-
-- Ebyte EoRa-S3
-- Generic ESP32 with an E22 radio
-- LilyGo T3S3 and T-Beam 1W
-- Nibble Screen Connect and Zero Connect
-- Station G2 and Station G3 (ESP32)
-- Tenstar C3
-- ThinkNode M2 and M5
-- Xiao C3
-
-**Is yours one of these, and was 0.3.x put on it over USB?** Then it still has that
-layout.
-
-- **Update it over Wi-Fi.** That keeps the identity and settings, now and for every
-  later Wi-Fi update.
-- **USB loses them,** with this firmware or standard MeshCore. If you have to use it,
-  save the key and settings first. Then do a full erase, flash the merged file, put the
-  key back with `set prv.key <hex>`, restart, and enter your settings again. The board
-  then has the standard layout, and the table above applies.
-
-Not sure how 0.3.x was put on? Use Wi-Fi: it's safe either way. A companion radio has
-no Wi-Fi update, so save its identity from the app first.
-
-If 0.3.x was only ever put on over Wi-Fi, or your board isn't in the list, there's
-nothing special to do.
+On some ESP32 boards, 0.3.2 and 0.3.3 put on over USB used a different layout. **Update those over Wi-Fi.** USB, with
+this firmware or standard MeshCore, loses the identity and settings, so save the key and settings first if you must use it.
 <!-- bbn-0.3.x:end -->
 
 ## Board notes

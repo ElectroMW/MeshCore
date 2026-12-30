@@ -335,7 +335,7 @@ repeater keeps a compact memory of the names it has seen (an 8 KB Bloom filter
 that ages names out over one to two weeks). That memory is saved to flash
 (`/spam_names`) an hour after the scorer first starts and then every two days if
 anything was scored, even if the scorer is switched off and on in between (each save erases flash pages, and a remote node's flash
-has to last years; on nRF52 the save is skipped unless your settings could still be saved beside it), and restored at boot, so a reboot does not make every
+has to last years; on nRF52 the save is skipped unless your settings could still be saved beside it, and the file is deleted if a settings save ever fails), and restored at boot, so a reboot does not make every
 regular look new. It is kept as a single copy (no backup or scratch file): the
 filesystem on nRF52 boards is 28 KB and has no room for three. If power fails
 during that write, the file is rejected at the next boot and the scorer warms
