@@ -188,6 +188,7 @@ TEST(ForkConfig, CountsGroupsItCannotKeep) {
   ForkConfig store;
   store.addFeature(FORK_FIELD_CLOCK, clock);
   store.begin(&fs);
+  EXPECT_EQ(store.unknownsKept(), 12);
   EXPECT_EQ(store.unknownsLost(), 2);
 }
 
@@ -308,7 +309,9 @@ TEST(ForkConfig, CorruptOrShortFileFallsBackToTheBackup) {
   }
 }
 
-TEST(ForkConfig, OneBadGroupResetsOnlyThatFeature) {
+// The checksum is right but the values aren't. For damage, see
+// test_fork_config_faults.
+TEST(ForkConfig, GroupWithBadValuesResetsOnlyThatFeature) {
   Bytes bad;
   addField(bad, 1, { 9, 0, 0, 0 });
   addField(bad, 2, { 77 });   // out of range
@@ -347,7 +350,7 @@ TEST(ForkConfig, FieldRules) {
 }
 
 TEST(ForkConfig, RefusesBadRegistrations) {
-  RawFeature f[14];
+  RawFeature f[26];
   ForkConfig store;
   store.addFeature(0, f[0]);
   EXPECT_FALSE(f[0].managed);
@@ -355,11 +358,13 @@ TEST(ForkConfig, RefusesBadRegistrations) {
   store.addFeature(1, f[2]);
   EXPECT_TRUE(f[1].managed);
   EXPECT_FALSE(f[2].managed);
-  for (int i = 3; i < 14; i++) store.addFeature(i, f[i]);
-  EXPECT_TRUE(f[13].managed);   // the twelfth
+  EXPECT_EQ(store.featuresRefused(), 2);
+  for (int i = 3; i < 26; i++) store.addFeature(i, f[i]);
+  EXPECT_TRUE(f[25].managed);   // the twenty-fourth
   RawFeature extra;
   store.addFeature(0x8001, extra);
   EXPECT_FALSE(extra.managed);
+  EXPECT_EQ(store.featuresRefused(), 3);
 }
 
 int main(int argc, char** argv) {

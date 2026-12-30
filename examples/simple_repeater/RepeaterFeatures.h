@@ -10,10 +10,14 @@ class RepeaterFeatures {
   static const int MAX_FEATURES = 12;
   RepeaterFeature* _items[MAX_FEATURES];
   int _num = 0;
+  int _refused = 0;   // features that didn't fit
+  FILESYSTEM* _fs = NULL;
   ForkConfig _store;
 
+  void showSettings(char* reply) const;
+
 public:
-  // Returns false when the list is full.
+  // Returns false when the list is full. The `settings` command then says so.
   bool add(RepeaterFeature& feature);
 
   // Sets up every feature, loads the saved settings, then starts every feature.

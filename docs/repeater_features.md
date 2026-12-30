@@ -60,6 +60,8 @@ and some can stop the features below. For example, a feature that answers
 messages goes below the filter, so that it never answers a message the filter
 dropped. A new heading is added in the shared code too.
 
+There's room for 12 features. If one doesn't fit, `settings` says so.
+
 A feature that needs another one shouldn't reach into it. Put the code that
 joins them in a small file of its own, on the branch that has both.
 
@@ -74,9 +76,46 @@ files stay readable.
   without losing it.
 - **A feature with no group in the file** starts from its defaults, or from
   the old settings file it had before the shared one.
-- **A damaged group** resets that one feature. A damaged file falls back to
-  its backup.
+- **A damaged file** falls back to its backup, the copy from the save before.
+- **If both copies are damaged, or there's no backup,** every undamaged group is
+  kept, and only the features whose groups were damaged start again. The
+  damaged file is replaced only once a good one has been written and checked.
 - **With no features**, the file is neither read nor written.
+
+What can't be saved from a damaged file:
+
+- If a group's length is damaged, the next group has to be searched for. The
+  search recognises only numbers 1 to 9 and those of features in this build.
+  A group with any other number straight after the damage is lost too.
+- The checksum doesn't cover a group's number. If that is damaged, the group
+  passes for another feature's.
+- If the first four bytes are wrong, that copy isn't used at all.
+
+### When saves happen
+
+A change is saved about 3 seconds after it's made. If the save fails, for
+example because the flash is full, it's tried again after 3 seconds, then
+6, then 12, doubling up to every 10 minutes, so that the flash isn't worn out. A
+new change is tried promptly again. So is anything still waiting when an admin
+reboots the repeater or powers it off by command.
+
+A feature with a file of its own gets the same timing from `LazySave` in
+`PersistUtil.h`. It should also write any waiting change in `beforeReboot()`.
+
+### Checking
+
+`settings` shows whether everything is saved. It changes nothing.
+
+| Reply | Meaning |
+|---|---|
+| `> saved` | Nothing is waiting |
+| `> saving soon` | A change will be saved in a few seconds |
+| `> NOT SAVED: 3 failed, next try in 12 s` | The change is in use, but would be lost if the power went |
+
+It may add what happened at the last start (`started from the backup copy`,
+`file was damaged, some settings reset` or `file was unreadable, all reset`),
+how many groups are kept for features this build doesn't have (`5 unused
+kept`), and anything over a limit (`unused LOST`, `features NOT ADDED`).
 
 Inside a group it's different: a field the feature doesn't know is skipped, and
 lost at the next save. So when part of a feature is removed, keep reading its

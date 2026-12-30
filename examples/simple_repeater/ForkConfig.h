@@ -35,7 +35,10 @@
 //   shorter than its destination (zero-fill) or longer (read the prefix,
 //   skip the excess), and repeated elements in occurrence order (array
 //   order). A top-level field whose CRC fails makes the whole file fall
-//   back to the .bak copy via the usual staged-save choice.
+//   back to the .bak copy via the usual staged-save choice. If that is damaged
+//   too, or missing, every top-level field that's intact in either copy is
+//   kept, as long as the copy starts with the magic (see salvage()). The CRC
+//   doesn't cover the id, so damage there can't be told from another feature.
 // - Unknown top-level fields are preserved verbatim (bounded stash, see
 //   ForkConfig.cpp) so the settings of a feature this build does not have
 //   survive its saves, and are still there after a move to a build that has
@@ -71,6 +74,7 @@
 #define FORK_FIELD_HAM     7
 #define FORK_FIELD_MQTT    8
 // 9 reserved (power), see header comment
+#define FORK_FIELD_LAST    9
 
 // ---------------------------------------------------------------- writers
 
@@ -328,6 +332,17 @@ struct ForkCodec {
   bool found;   // the loaded file had this feature's field
 };
 
+#define FORK_MAX_CODECS 12          // features with settings
+#define FORK_UNKNOWN_MAX_FIELDS 12  // groups kept for features this build doesn't have
+
+// How start-up found the settings file.
+enum ForkLoadState {
+  FORK_LOAD_OK = 0,       // whole, or a new node with no file
+  FORK_LOAD_BACKUP,       // damaged: the backup copy was used
+  FORK_LOAD_PARTIAL,      // both copies damaged: every undamaged group was kept
+  FORK_LOAD_UNREADABLE,   // both copies damaged with nothing usable: defaults
+};
+
 // Base for a feature that never had a settings file of its own. One that did,
 // or that needs first-start values, defines these two itself:
 // - forkImportLegacy() runs once at start-up when the store has no field for
@@ -370,7 +385,7 @@ public:
   // Register a feature object that implements forkWrite/forkRead/forkReset/
   // forkDirty/forkClearDirty/setForkManaged and the two legacy functions
   // above. Call from the feature's setup(), before begin(). The store holds at
-  // most 12 registered codecs total. Downstream forks allocate ids from 0x8000
+  // most FORK_MAX_CODECS registered codecs. Downstream forks allocate ids from 0x8000
   // upward (see header comment):
   //   store.addFeature(0x8001, myFeature);
   // Adding a field to an existing feature needs no registration: pick the
@@ -396,16 +411,28 @@ public:
   void loop(FILESYSTEM* fs);
   void save(FILESYSTEM* fs);
   bool loaded() const { return loaded_; }
+  // Save now if anything is waiting: the last chance before a reboot.
+  void flush(FILESYSTEM* fs);
+
+  // For the `settings` command.
+  int numFeatures() const { return num_codecs_; }
+  int featuresRefused() const { return num_refused_; }   // over the limit, or a bad or repeated id
+  int unknownsKept() const { return num_unknowns_; }
   // Unknown fields that did not fit in memory at load. The next save loses them.
   int unknownsLost() const { return unknowns_lost_; }
+  bool savePending() const { return anyDirty() || save_flag_.isDirty(); }
+  int failedSaves() const { return save_flag_.failures(); }
+  uint32_t msToNextTry() const { return save_flag_.msToNextTry(); }
+  ForkLoadState loadState() const { return load_state_; }
 
 private:
-  ForkCodec codecs_[12];
+  ForkCodec codecs_[FORK_MAX_CODECS];
   int num_codecs_;
+  int num_refused_;
+  ForkLoadState load_state_;
 
   LazySave save_flag_;
   bool loaded_;
-  bool prev_any_dirty_;
   bool legacy_pending_;   // legacy files still to remove after the first unified save
 
   // Verbatim unknown top-level fields (whole encoded field incl. CRC),
@@ -414,13 +441,13 @@ private:
     uint8_t* data;
     uint16_t total;
   };
-  UnknownField unknowns_[12];
+  UnknownField unknowns_[FORK_UNKNOWN_MAX_FIELDS];
   int num_unknowns_;
   int unknowns_lost_;
   uint32_t unknown_bytes_;
 
   bool anyDirty() const;
-  void clearAllDirty();
+  void clearFeaturesDirty();
   ForkCodec* findCodec(uint16_t id);
   bool writeContainer(File& f);
   bool saveNow(FILESYSTEM* fs);
@@ -431,6 +458,10 @@ private:
   // unknown top-level fields into the stash.
   enum ScanMode { SCAN_FRAME, SCAN_VALIDATE, SCAN_DECODE };
   bool scanContainer(File& f, ScanMode mode);
+  bool scanGroup(ForkReader& in, const uint8_t hb[4], ScanMode mode);
+  static bool groupIntact(File& f, uint32_t pos, uint16_t& id, uint16_t& len);
+  bool haveGroup(uint16_t id);
+  int salvage(FILESYSTEM* fs, const char* path);
   friend bool forkWriteContainerCb(File& f, void* ctx);
   friend bool forkValidateFrameCb(File& f, void* ctx);
   friend bool forkValidateWritebackCb(File& f, void* ctx);

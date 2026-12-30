@@ -71,4 +71,9 @@ public:
   // stops the relay, and later features are not asked.
   virtual bool allowForward(const mesh::Packet* packet) { return true; }
   virtual bool confirmForward(const mesh::Packet* packet) { return true; }
+
+  // Just before an admin's reboot or power-off command is carried out. A
+  // feature with a file of its own writes it here if a save is waiting. The
+  // shared settings store does this by itself.
+  virtual void beforeReboot(FILESYSTEM* fs) { }
 };
