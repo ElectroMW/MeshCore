@@ -105,6 +105,14 @@ void FilterRules::setEnabled(bool on) {
   }
 }
 
+bool FilterRules::needsRssi() const {
+  if (!enabled) return false;
+  for (int i = 0; i < num_rules; i++) {
+    if (rules[i].enabled && rules[i].rssi.flags != 0) return true;
+  }
+  return false;
+}
+
 bool FilterRules::setForwardingPaused(bool on, uint32_t now_millis) {
   if (on && !enabled) return false;
   forward_pause_until_ms = on ? uptimeMillis(now_millis) + 3600000UL : 0;
@@ -132,16 +140,6 @@ void FilterRules::recordAuthenticatedForwardingSource(const mesh::Packet* packet
   if (forward_pause_until_ms && findForwardingKey(public_key) < forwarding_key_count) {
     verified_forwarding_packet = packet;
   }
-}
-
-// A source rule whose filter conditions all fit: the source has the last word, then the
-// rule's own gates (prob, throttle) decide, and the source hears what came of it.
-bool FilterRules::decideSourceMatch(int index, FilterRule* rule, PacketHashCache& hash, const FilterMessage* msg,
-                                    uint64_t now, uint32_t air_ms, uint8_t& action) {
-  if (!rule_source->alsoMatches(index, hash, msg, now)) return false;
-  if (!decideMatch(rule, hash, now, air_ms, action)) return false;
-  rule_source->applied(index, &hash.packet(), action, now);
-  return true;
 }
 
 uint8_t FilterRules::findForwardingKey(const uint8_t* public_key) const {
@@ -179,21 +177,28 @@ bool FilterRules::removeForwardingKey(const uint8_t* public_key) {
   return true;
 }
 
+// Without a source an rssi condition is carried from a rule saved by another
+// build, never applied: the rule matches nothing rather than more than its
+// owner meant.
+bool FilterRules::resolveRssi(const mesh::Packet* pkt, int32_t& rssi) const {
+  if (rssi != FILTER_RSSI_UNSET) return true;
+  int16_t recorded;
+  if (!rssi_source || pkt == NULL || !rssi_source(pkt, recorded)) return false;
+  rssi = recorded;
+  return true;
+}
+
 // Called from the successful end of allowPacketForward(), once every stock
 // forwarding check has passed. This is the only place an advert's window starts,
 // so a repeater that refuses to relay (manual off, hop limit, unknown region,
 // loop detect) never spends a node's budget.
 void FilterRules::onForwardAllowed(const mesh::Packet* pkt, uint32_t now_millis) {
-  if (!enabled) return;
+  // The limiter follows its own window, not the rules switch. A 0h window is
+  // off, so skip the payload checks and keep no history at all.
+  if (limiter.getHours() == 0) return;
   if (pkt->getPayloadType() != PAYLOAD_TYPE_ADVERT) return;
   if (!pkt->isRouteFlood()) return;      // the limiter only governs flood adverts
   limiter.recordForward(pkt, uptimeMillis(now_millis));
-}
-
-bool FilterRules::needsRssi() const {
-  if (!enabled) return false;
-  for (int i = 0; i < num_rules; i++) if (rules[i].enabled && rules[i].rssi.flags != 0) return true;
-  return false;
 }
 
 void FilterRules::resetStats() {
@@ -312,7 +317,9 @@ void FilterRules::delChannel(int idx) {
 }
 
 int FilterRules::searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel dest[], int max_matches) {
-  if (!enabled) return 0;   // filter off -> behave like stock (no channel DB)
+  // Rules off with spam off: behave like stock (no channel DB). With spam on
+  // the store still supplies keys so group traffic decrypts and can be scored.
+  if (!enabled && spam.getMode() == SpamScorer::MODE_OFF) return 0;
   int n = 0, i = 0;
   for (; i < num_channels && n < max_matches; i++) {
     if (channels[i].name[0] == 0) continue;   // null-key guard (same as BaseChatMesh)
@@ -505,7 +512,7 @@ static uint16_t ruleTypeMask(const FilterRule* r) {
 
 // Evaluate the packet-level predicates of one rule (shared by both phases).
 static bool ruleMatchesPacket(const FilterRule* r, const mesh::Packet* pkt, uint8_t payload_type,
-                              const RegionEntry* region, FilterRssiFn rssi_source) {
+                              const RegionEntry* region, int32_t rssi_dbm, bool rssi_known) {
   uint16_t type_all = ruleTypeMask(r);
   if (type_all != 0 && !(type_all & (1 << payload_type))) return false;
 
@@ -529,13 +536,7 @@ static bool ruleMatchesPacket(const FilterRule* r, const mesh::Packet* pkt, uint
 
   if (r->snr.flags != 0 && !intervalMatches(r->snr, (int16_t)lroundf(pkt->getSNR() * 4.0f))) return false;
 
-  // Without a source an rssi condition is carried from a rule saved by another
-  // build, never applied. Dropping the condition would make the rule match more
-  // packets than its owner meant, so the rule matches nothing instead.
-  if (r->rssi.flags != 0) {
-    int16_t dbm;
-    if (!rssi_source || !rssi_source(pkt, dbm) || !intervalMatches(r->rssi, dbm)) return false;
-  }
+  if (r->rssi.flags != 0 && (!rssi_known || !intervalMatches(r->rssi, rssi_dbm))) return false;
 
   if (r->src_count > 0) {               // src= predicate: match the src-hash byte
     // payload[1] is the src hash only on these types; everywhere else (and on
@@ -561,27 +562,15 @@ static bool ruleMatchesPacket(const FilterRule* r, const mesh::Packet* pkt, uint
   return true;
 }
 
-// The source's rules on a packet no owner's rule decided. A group message on a channel only a
-// source rule names is read here for them; anything else gets the packet-level pass.
-// Inlined into checkPacket(), its one caller: one frame fewer on the packet path.
-inline __attribute__((always_inline)) void FilterRules::checkSourcePacket(
-    const mesh::Packet* pkt, PacketHashCache& pkt_hash, uint64_t now, const RegionEntry* region,
-    uint32_t est_air_ms, uint8_t& action) {
-  const int count = rule_source->count(now);
-  if (count <= 0) return;
-  if (decideUnstoredChannel(pkt, pkt_hash, now, region, est_air_ms, count, action)) return;
-  const uint8_t payload_type = pkt->getPayloadType();
-  for (int i = 0; i < count; i++) {
-    FilterRule* r = rule_source->at(i);
-    if (!r || !r->enabled || ruleIsDeferred(r) || !rule_source->mayMatch(i, nullptr)) continue;
-    if (!ruleMatchesPacket(r, pkt, payload_type, region, rssi_source)) continue;
-    if (decideSourceMatch(i, r, pkt_hash, nullptr, now, est_air_ms, action)) break;
-  }
-}
-
 uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, const RegionEntry* region,
-                                 uint32_t est_air_ms) {
-  if (!enabled) return FILTER_ACT_ALLOW;
+                                 uint32_t est_air_ms, int32_t rssi_dbm) {
+  // Fully idle (rules off, limiter 0h, spam off): allow without hashing,
+  // scanning or billing, so a node with everything off does no filter work.
+  // Dead-pair needs no work here; it runs in allowPacketForward().
+  if (!enabled && limiter.getHours() == 0 && spam.getMode() == SpamScorer::MODE_OFF) {
+    clearContentVerdict();
+    return FILTER_ACT_ALLOW;
+  }
 
   // one hash for this packet, shared by the stash guard and any prob roll below
   const uint64_t now = uptimeMillis(now_millis);
@@ -608,19 +597,33 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
 
   billEvaluated(est_air_ms);
   uint8_t payload_type = pkt->getPayloadType();
+  int32_t rssi = rssi_dbm;
+  const bool rssi_known = resolveRssi(pkt, rssi);
+  // one matcher for manual and source rules alike
+  auto matches = [&](const FilterRule* r) {
+    if (!r || !r->enabled || ruleIsDeferred(r)) return false;   // deferred rules decide on decrypted content
+    return ruleMatchesPacket(r, pkt, payload_type, region, rssi, rssi_known);
+  };
   uint8_t action = FILTER_ACT_ALLOW;
   bool decided = false;
-  for (int i = 0; i < num_rules; i++) {
+  for (int i = 0; enabled && i < num_rules; i++) {
     FilterRule* r = &rules[i];
-    if (!r->enabled || ruleIsDeferred(r)) continue;   // deferred rules decide on decrypted content
-    if (!ruleMatchesPacket(r, pkt, payload_type, region, rssi_source)) continue;
-    if (decideMatch(r, pkt_hash, now, est_air_ms, action)) {
-      decided = true;
-      break;
+    if (!matches(r)) continue;
+    if (decideMatch(r, pkt_hash, now, est_air_ms, action)) { decided = true; break; }   // first match wins
+  }
+  // Source rules: asked only when no manual rule decided, behind the same switch.
+  if (enabled && source && !decided) {
+    const int n = source->count(now);
+    const bool read = decideUnstoredChannel(pkt, pkt_hash, now, region, est_air_ms, rssi, rssi_known, n, action);
+    for (int i = 0; !read && i < n; i++) {
+      FilterRule* r = source->at(i);
+      if (!source->mayMatch(i, nullptr) || !matches(r) || !source->alsoMatches(i, pkt_hash, nullptr, now)) continue;
+      if (decideMatch(r, pkt_hash, now, est_air_ms, action)) {
+        source->applied(i, pkt, action, now);
+        break;
+      }
     }
   }
-  // The owner's rules have let it through. From here only the source's are left.
-  if (!decided && rule_source) checkSourcePacket(pkt, pkt_hash, now, region, est_air_ms, action);
   if (action == FILTER_ACT_DROP) return FILTER_ACT_DROP;
 
   // limiter runs unless the rule list already dropped; forward adverts too
@@ -651,22 +654,6 @@ bool FilterRules::storesChannel(const mesh::GroupChannel& channel) const {
   return false;
 }
 
-bool FilterRules::regexMatches(const char* pattern, const char* subject) {
-  bool aborted = false;
-  if (patternMatches(pattern, subject, &aborted)) return true;
-  if (aborted) budget_aborts++;   // fail-open: worst case is a spam message repeated
-  return false;
-}
-
-bool FilterRules::ruleMatchesContent(const FilterRule* r, const mesh::GroupChannel& channel,
-                                     const char* sender, const char* text) {
-  const uint8_t cp = contentPredicates(r);
-  if ((cp & FILTER_CONTENT_CHAN) && !channelMatchesStore(r, channel)) return false;
-  if ((cp & FILTER_CONTENT_SENDER) && (!sender || !regexMatches(r->sender, sender))) return false;
-  if ((cp & FILTER_CONTENT_TEXT) && (!text || !regexMatches(r->text, text))) return false;
-  return true;
-}
-
 // A source rule can name a channel the owner hasn't stored. Core has no key for
 // it, so the message arrives here unread, like any other unread one. It is read now,
 // for the source's rules only and after the owner's: no other rule, scorer, guard
@@ -676,13 +663,14 @@ bool FilterRules::ruleMatchesContent(const FilterRule* r, const mesh::GroupChann
 // Not inlined: its buffers would otherwise be on the stack for every packet.
 __attribute__((noinline)) bool FilterRules::decideUnstoredChannel(
     const mesh::Packet* pkt, PacketHashCache& pkt_hash, uint64_t now, const RegionEntry* region,
-    uint32_t est_air_ms, int count, uint8_t& action) {
-  if (pkt->getPayloadType() != PAYLOAD_TYPE_GRP_TXT || !pkt->isRouteFlood() || pkt->payload_len < 1) return false;
+    uint32_t est_air_ms, int32_t rssi, bool rssi_known, int count, uint8_t& action) {
+  if (count <= 0 || pkt->getPayloadType() != PAYLOAD_TYPE_GRP_TXT || !pkt->isRouteFlood() ||
+      pkt->payload_len < 1) return false;
   mesh::GroupChannel channel;
   uint8_t data[MAX_PACKET_PAYLOAD];
   int len = 0;
   for (int i = 0; i < count && len <= 0; i++) {
-    if (!rule_source->extraKey(i, pkt->payload[0], channel)) continue;
+    if (!source->extraKey(i, pkt->payload[0], channel)) continue;
     len = mesh::Utils::MACThenDecrypt(channel.secret, data, &pkt->payload[1], pkt->payload_len - 1);
   }
   if (len <= 0) return false;
@@ -691,37 +679,46 @@ __attribute__((noinline)) bool FilterRules::decideUnstoredChannel(
   char text[MAX_PACKET_PAYLOAD + 1];
   bool has_text = false, has_sender = false;
   parseGroupText(data, len, sender, sizeof(sender), text, sizeof(text), &has_text, &has_sender);
-  const FilterMessage msg = { has_sender ? sender : NULL, has_text ? text : NULL, &channel };
+  const FilterMessage msg = { has_sender ? sender : nullptr, has_text ? text : nullptr, &channel };
   for (int i = 0; i < count; i++) {
-    FilterRule* r = rule_source->at(i);
-    if (!r || !r->enabled || !rule_source->mayMatch(i, &msg)) continue;
-    if (!ruleMatchesPacket(r, pkt, PAYLOAD_TYPE_GRP_TXT, region, rssi_source)) continue;
-    if (!ruleMatchesContent(r, channel, msg.sender, msg.text)) continue;
-    if (decideSourceMatch(i, r, pkt_hash, &msg, now, est_air_ms, action)) break;
+    FilterRule* r = source->at(i);
+    if (!r || !r->enabled || !source->mayMatch(i, &msg)) continue;
+    if (!ruleMatchesPacket(r, pkt, PAYLOAD_TYPE_GRP_TXT, region, rssi, rssi_known)) continue;
+    const uint8_t cp = contentPredicates(r);
+    if ((cp & FILTER_CONTENT_CHAN) && !channelMatchesStore(r, channel)) continue;
+    if ((cp & FILTER_CONTENT_SENDER) && (!has_sender || !regexMatches(r->sender, sender))) continue;
+    if ((cp & FILTER_CONTENT_TEXT) && (!has_text || !regexMatches(r->text, text))) continue;
+    if (!source->alsoMatches(i, pkt_hash, &msg, now)) continue;
+    if (decideMatch(r, pkt_hash, now, est_air_ms, action)) {
+      source->applied(i, pkt, action, now);
+      break;
+    }
   }
   return true;
 }
 
+bool FilterRules::regexMatches(const char* pattern, const char* subject) {
+  bool aborted = false;
+  if (patternMatches(pattern, subject, &aborted)) return true;
+  if (aborted) budget_aborts++;   // fail-open: worst case is a spam message repeated
+  return false;
+}
+
 uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::GroupChannel& channel,
                                   const uint8_t* data, size_t len, const RegionEntry* region,
-                                  uint32_t est_air_ms) {
-  // A disabled filter or non-group traffic reaches no content scan. That must
-  // not carry a verdict over from an earlier sequence in this same receive, so
-  // drop any stash before returning rather than leaving it to answer later.
+                                  uint32_t est_air_ms, int32_t rssi_dbm) {
+  // Rules and spam both off, or non-group traffic, reaches no content scan.
+  // That must not carry a verdict over from an earlier sequence in this same
+  // receive, so drop any stash before returning rather than leaving it to
+  // answer later.
   clearContentVerdict();
   overlay_only_drop = false;
-  if (!enabled) return FILTER_ACT_ALLOW;
   if (type != PAYLOAD_TYPE_GRP_TXT && type != PAYLOAD_TYPE_GRP_DATA) return FILTER_ACT_ALLOW;
-  // An empty store can match nothing, so a fresh node does no content work at
-  // all unless the spam scorer is active: no parse, no stack buffers, no packet
-  // hash for the stash.
-  if (!num_rules && !rule_source && spam.getMode() == SpamScorer::MODE_OFF) return FILTER_ACT_ALLOW;
-  const uint64_t now = uptimeMillis(millis());
-  // The source's pass starts once no owner's rule has decided. With no owner's rules, that's now.
-  int source_count = -1;
-  if (!num_rules && rule_source) source_count = rule_source->count(now);
-  const bool any_rule = num_rules > 0 || source_count > 0;
-  if (!any_rule && spam.getMode() == SpamScorer::MODE_OFF) return FILTER_ACT_ALLOW;
+  // With the rules off there is no rule scan, and an empty store can match
+  // nothing, so a fresh node does no content work at all unless the spam
+  // scorer is active: no parse, no stack buffers, no packet hash for the stash.
+  const bool spam_on = spam.getMode() != SpamScorer::MODE_OFF;
+  if (!spam_on && (!enabled || (num_rules == 0 && !source))) return FILTER_ACT_ALLOW;
 
   // single pass over the WHOLE rule list in listed order: packet-level
   // predicates and content predicates alike — every predicate is computable
@@ -735,26 +732,41 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   uint8_t verdict = FILTER_ACT_ALLOW;
   bool rule_decided = false;
   PacketHashCache pkt_hash(pkt);
-  const FilterMessage msg = { has_sender ? sender : NULL, has_text ? text : NULL, &channel };
-  for (int i = 0; i < num_rules; i++) {
+  // one clock reading for the whole scan, folded into the same 64-bit
+  // accumulator checkPacket() reads: a raw millis() reading would compare as a
+  // 32-bit wrap and hand out a fresh throttle pass milliseconds after the last
+  // one, and both phases stamp the same rule's rate state
+  const uint64_t now = uptimeMillis(millis());
+  int32_t rssi = rssi_dbm;
+  const bool rssi_known = resolveRssi(pkt, rssi);
+  // one matcher for manual and source rules alike
+  auto matches = [&](const FilterRule* r) {
+    if (!r || !r->enabled) return false;
+    if (!ruleMatchesPacket(r, pkt, type, region, rssi, rssi_known)) return false;
+    uint8_t cp = contentPredicates(r);
+    if ((cp & FILTER_CONTENT_CHAN) && !channelMatchesStore(r, channel)) return false;
+    if ((cp & FILTER_CONTENT_SENDER) && (!parsed || !has_sender || !regexMatches(r->sender, sender))) return false;
+    if ((cp & FILTER_CONTENT_TEXT) && (!parsed || !has_text || !regexMatches(r->text, text))) return false;
+    return true;
+  };
+  for (int i = 0; enabled && i < num_rules; i++) {
     FilterRule* r = &rules[i];
-    if (!r->enabled) continue;
-    if (!ruleMatchesPacket(r, pkt, type, region, rssi_source)) continue;
-    if (!ruleMatchesContent(r, channel, msg.sender, msg.text)) continue;
-    if (decideMatch(r, pkt_hash, now, est_air_ms, verdict)) {
+    if (!matches(r)) continue;
+    if (decideMatch(r, pkt_hash, now, est_air_ms, verdict)) {   // first match wins
       rule_decided = true;
       break;
     }
   }
-  if (!rule_decided && rule_source) {
-    if (source_count < 0) source_count = rule_source->count(now);
-    for (int i = 0; i < source_count; i++) {
-      FilterRule* r = rule_source->at(i);
-      if (!r || !r->enabled || !rule_source->mayMatch(i, &msg)) continue;
-      if (!ruleMatchesPacket(r, pkt, type, region, rssi_source)) continue;
-      if (!ruleMatchesContent(r, channel, msg.sender, msg.text)) continue;
-      if (decideSourceMatch(i, r, pkt_hash, &msg, now, est_air_ms, verdict)) {
+  // Source rules: asked only when no manual rule decided, behind the same switch.
+  if (enabled && source && !rule_decided) {
+    const FilterMessage msg = { has_sender ? sender : nullptr, has_text ? text : nullptr, &channel };
+    const int n = source->count(now);
+    for (int i = 0; i < n; i++) {
+      FilterRule* r = source->at(i);
+      if (!source->mayMatch(i, &msg) || !matches(r) || !source->alsoMatches(i, pkt_hash, &msg, now)) continue;
+      if (decideMatch(r, pkt_hash, now, est_air_ms, verdict)) {
         rule_decided = true;
+        source->applied(i, pkt, verdict, now);
         overlay_only_drop = verdict == FILTER_ACT_DROP && !storesChannel(channel);
         break;
       }
@@ -1658,7 +1670,8 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
   if (strcmp(key, "hops") == 0 || strcmp(key, "len") == 0 || strcmp(key, "snr") == 0 ||
       strcmp(key, "rssi") == 0) {
     const IvUnit unit = strcmp(key, "snr") == 0 ? IV_SNR_DB
-                        : strcmp(key, "rssi") == 0 ? IV_DBM : IV_UNSIGNED;
+                        : strcmp(key, "rssi") == 0 ? IV_DBM
+                                                   : IV_UNSIGNED;
     Interval* iv = strcmp(key, "hops") == 0 ? &r->hops
                    : strcmp(key, "len") == 0 ? &r->len
                    : strcmp(key, "snr") == 0 ? &r->snr
@@ -1749,6 +1762,8 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
   strcpy(reply, cliErrNotFound);   // key is a raw command token
   return false;
 }
+
+// ---------------------------------------------------------------- spam CLI
 
 static void cliForwardingPause(FilterRules& filter, CliCursor& args, char* reply) {
   static const char usage[] = "Err - usage: pause [on|off|add <public-key>|del <public-key>|get <index>]";
@@ -2369,12 +2384,26 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
     }
   } else if (strcmp(cmd, "enable") == 0 || strcmp(cmd, "disable") == 0) {
     const bool enable = (strcmp(cmd, "enable") == 0);
-    int idx;
-    if (cliRuleIdx(filter, args.next(), idx, reply)) {
+    char* tok = args.next();
+    if (tok != NULL && strcmp(tok, "all") == 0) {
+      // Enable every rule and the rules switch. Disabling all rules is just
+      // `filter off`, which keeps each rule's own flag for the next `on`.
+      if (!enable) { strcpy(reply, cliErrUsage); return; }
       if (!args.noExtra(reply, cliErrUsage)) return;
-      filter.getRule(idx)->enabled = enable;
+      for (int i = 0; i < filter.getNumRules(); i++) {
+        filter.getRule(i)->enabled = true;
+      }
+      filter.setEnabled(true);
       filter.markDirty();
-      snprintf(reply, CLI_REPLY_MAX, "OK - rule %d %s", idx, enable ? "enabled" : "disabled");
+      strcpy(reply, "OK - all rules enabled");
+    } else {
+      int idx;
+      if (cliRuleIdx(filter, tok, idx, reply)) {
+        if (!args.noExtra(reply, cliErrUsage)) return;
+        filter.getRule(idx)->enabled = enable;
+        filter.markDirty();
+        snprintf(reply, CLI_REPLY_MAX, "OK - rule %d %s", idx, enable ? "enabled" : "disabled");
+      }
     }
   } else if (strcmp(cmd, "move") == 0) {
     int from, to;
