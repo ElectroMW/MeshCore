@@ -874,6 +874,28 @@ TEST(NocTargeting, NoNameIsLearnedWhileTheFilterIsOff) {
   EXPECT_FALSE(speaks(r, "Ann"));        // never learned
 }
 
+// Jason's #71 (72694598): `filter off` turns off the owner's rules and the feed's together, and
+// `filter on` brings both back; the spam scorer keeps to its own setting and still reads.
+TEST(NocTargeting, FilterOffStopsTheOwnersAndTheFeedsRulesButNotTheScorer) {
+  Node r;
+  r.add("#far");
+  ASSERT_EQ(r.feed(record(0xE0, 1, field(7, str("#far")) + field(3, str("feedword")))), "applied");
+  ASSERT_EQ(r.run("filter add text=ownerword").substr(0, 2), "OK");
+  ASSERT_EQ(r.run("filter spam shadow").substr(0, 2), "OK");
+  EXPECT_FALSE(r.relays(Node::text("#far", "Ann", "a feedword here")));
+  EXPECT_FALSE(r.relays(Node::text("#far", "Ann", "an ownerword here")));
+  const long feedDrops = r.count();
+  ASSERT_EQ(r.run("filter off").substr(0, 2), "OK");
+  const uint32_t scored = r.filter.getSpamScored();
+  EXPECT_TRUE(r.relays(Node::text("#far", "Ann", "a feedword again")));
+  EXPECT_TRUE(r.relays(Node::text("#far", "Ann", "an ownerword again")));
+  EXPECT_EQ(r.count(), feedDrops);                      // the feed's rule didn't act
+  EXPECT_EQ(r.filter.getSpamScored(), scored + 2);      // the scorer read both
+  ASSERT_EQ(r.run("filter on").substr(0, 2), "OK");
+  EXPECT_FALSE(r.relays(Node::text("#far", "Ann", "a feedword once more")));
+  EXPECT_FALSE(r.relays(Node::text("#far", "Ann", "an ownerword once more")));
+}
+
 // Time comes from the filter's 64-bit uptime, so the 49.7-day wrap of millis() changes nothing.
 TEST(NocTargeting, NamesKeepTheirAgeAcrossTheMillisWrap) {
   Node r;
