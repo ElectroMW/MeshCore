@@ -104,7 +104,7 @@ TEST_F(NocAdminCli, OtherAclRolesAndCallsWithoutLoginCannotReadOrWrite) {
 
 #if NOC_HAS_FILTER
 TEST_F(NocAdminCli, CapabilitiesReportRegisteredSchemasAndLiveOptIns) {
-  const std::string tail = std::string(" fw=") + NOC_FIRMWARE_VERSION + " last=none clock=unset";
+  const std::string tail = std::string(" fw=") + NOC_FIRMWARE_VERSION + " clock=unset";
   EXPECT_EQ(run("noc caps"), "NOC schemas=none chanhash=on spamfeed=unsupported" + tail);
   FilterRules filter;
   NocFilterSchema schema(filter);
@@ -134,7 +134,7 @@ TEST_F(NocAdminCli, CapabilitiesReportHighestRuleFieldWhenAFilterIsAttached) {
   // The host and its kinds follow the field. Only a build with a host (Schema 1's jh1) reports them.
   char host[40] = "";
   if (schema.hostName()) snprintf(host, sizeof(host), " host=%s kinds=%08lX", schema.hostName(), (unsigned long)schema.hostKinds());
-  EXPECT_EQ(std::string(reply), head + " fields=1E" + host + " fw=" + NOC_FIRMWARE_VERSION + " last=none clock=unset");
+  EXPECT_EQ(std::string(reply), head + " fields=1E" + host + " fw=" + NOC_FIRMWARE_VERSION + " clock=unset");
   EXPECT_EQ(NocFilterSchema::lastRuleField(), 0x1E);
 }
 #endif
@@ -172,24 +172,30 @@ TEST_F(NocAdminCli, CapabilitiesShowTheLastFeedPartResultAndItsAge) {
     EXPECT_TRUE(repeater.handleCommand("noc caps", reply, &admin, nullptr, false, &schema));
     return std::string(reply);
   };
-  const std::string head = std::string(" fw=") + NOC_FIRMWARE_VERSION;
+  auto last = [&]() {
+    char reply[CLI_REPLY_BUFFER_MAX];
+    EXPECT_TRUE(repeater.handleCommand("noc caps last", reply, &admin, nullptr, false, &schema));
+    return std::string(reply);
+  };
+  EXPECT_EQ(last(), "last=none");
   g_mock_millis = 1000;
   const auto good = part(7, key, secret);
   EXPECT_EQ(repeater.onGroupData(channel, good.data(), good.size()), 7u);
   g_mock_millis = 6000;
-  EXPECT_NE(caps().find(head + " last=applied rev=7 ago=5s"), std::string::npos) << caps();
+  EXPECT_EQ(last(), "last=applied rev=7 ago=5s");
+  EXPECT_EQ(caps().find("last="), std::string::npos) << caps();   // not in `noc caps` any more
   // The same revision and part again is a replay: signed, but not fresh, so no rev.
   g_mock_millis = 7000;
   repeater.onGroupData(channel, good.data(), good.size());
-  EXPECT_NE(caps().find(" last=replay ago=0s"), std::string::npos) << caps();
+  EXPECT_EQ(last(), "last=replay ago=0s");
   // Signed by a key that is not trusted: untrusted, and no verified revision.
   const auto stranger = part(8, otherKey, otherSecret);
   repeater.onGroupData(channel, stranger.data(), stranger.size());
-  EXPECT_NE(caps().find(" last=untrusted ago=0s"), std::string::npos) << caps();
+  EXPECT_EQ(last(), "last=untrusted ago=0s");
   // Not a NOC frame at all.
   const std::vector<uint8_t> junk(16, 0x5A);
   repeater.onGroupData(channel, junk.data(), junk.size());
-  EXPECT_NE(caps().find(" last=invalid ago=0s"), std::string::npos) << caps();
+  EXPECT_EQ(last(), "last=invalid ago=0s");
   EXPECT_LT(caps().size(), size_t(CLI_REPLY_MAX));
 }
 #endif
