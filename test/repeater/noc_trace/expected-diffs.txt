@@ -19,8 +19,11 @@
 #     rise = <regex, 1 group>  (optional, with pair) the new side's number must be higher than the old's
 #   Optional: filter = on|off, scorer = <mode>: the filter and scorer state at that line of the trace.
 #   Optional: in-units = yes: the entry also counts its lines inside the units a cause entry takes (those
-#   lines stay in the unit's own line count too), and a cause unit's old and new lines are then taken as
-#   the same only on the entry's own side: old lines by the old entry, new lines by the new one.
+#   lines stay in the unit's own line count too). Inside a cause unit the reader takes heard off both sides
+#   alike and compares the two sides line by line (card 10a-5e): where relayed differs on a line, a heard
+#   change comes with the cause and is not counted here; where relayed is the same, heard may only go 1 to 0,
+#   and that line is counted by the in-units entries (old line by the old entry, new line by the new one);
+#   heard 0 to 1 with relayed the same, or a 1 to 0 no in-units entry covers, is beyond the cause.
 #
 # A cause entry (card 10a-5c): whole units, for a build that changes behaviour on purpose.
 #   [short name]
@@ -44,7 +47,9 @@
 # COUNTS: pinned from node5's discovery run of this driver (job 10a-5c-gate, DRV at the commit before this
 # one; its s01 WRONG COUNT lines). Each cause entry pins the units and lines of that run. The heard
 # tokens are no longer a value a cause entry may change: the OVERLAY entries below name them, 15 pairs
-# (14 inside cause units, 1 in fuzz-083071), so a heard change anywhere else is refused.
+# (14 inside cause units, 1 in fuzz-083071), so a heard-only change anywhere else is refused. Card 10a-5e: the
+# counts are the same as in 10a-5c's phase 1; the reader, not the pins, was wrong in 10a-5c's phase 2 (it took heard
+# off one side only, so a line where relayed moved and heard stayed put, or moved with it, counted wrongly).
 
 [driver]
 injected = s02 bbn
@@ -135,8 +140,8 @@ why = PAUSE (design 5.2): the owner's forwarding pause moved to BBN only, so `fi
 # OVERLAY (design 1.4, 3.1: the other half of the planned change; b7f73dab, patch/filter-overlay-channels, moved to Plus on
 # jhubert_custom). Old s01 (2a549e2a FilterFeature.cpp:29-33, its overlay-only drop flag): a feed-only drop on a channel the
 # owner hasn't stored still reached the later features, so the trace listener heard the packet (heard=1). New Minimal
-# stops it at the filter (heard=0). Everything else on the pkt line is the same: the pair names only the heard token, so the
-# relayed value has to match too. 15 pairs: 14 inside units with a cause (pause 1 unit, 8 pairs; unadded and
+# stops it at the filter (heard=0). Everything else on the pkt line is the same: only lines where relayed is the same on both
+# sides count here (a line where relayed moved too is part of its cause, card 10a-5e). 15 pairs: 14 inside units with a cause (pause 1 unit, 8 pairs; unadded and
 # unadded-let-through 3 units, 6 pairs) and 1 in fuzz-083071, which has no cause of its own.
 
 [overlay-old]
