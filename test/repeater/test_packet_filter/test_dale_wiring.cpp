@@ -55,7 +55,7 @@ struct Node {
   RepeaterFeature& filter_f = filterFeature();
   RepeaterFeature& traffic_f = trafficFeature();
   FilterRules& filter = filterRules();
-  Node() { g_mock_millis = 1000; start(); }   // card 10a-6b: no forwarding pause in this build (BBN only)
+  Node() { g_mock_millis = 1000; filter.setForwardingPaused(false, 1000); start(); }   // BBN Brew: the pause is here
   ~Node() { wipe(); }
   void wipe() {   // the features are single instances, so put back what a test changed
     for (const char* c : { "qos off", "req off", "req threshold 90", "req budget 30", "filter clear", "filter spam default",
@@ -473,7 +473,7 @@ TEST(SettingsFiles, OneFromTodaysSchema02LoadsWithoutLoss) {
   EXPECT_EQ(n.cmd("filter").substr(0, 42), "on; rules 6/32; chans 2/32; ratelimit adve");
   EXPECT_EQ(f.getAdvertRatelimit(), 36);
   EXPECT_NE(f.findChannel("#ops"), nullptr);
-  // card 10a-6b: the file's forwarding key is the pause's (BBN only); this build skips it
+  EXPECT_EQ(f.forwardingKeyCount(), 1);   // BBN Brew keeps the pause's forwarding key
   EXPECT_EQ(f.getSpamMode(), SPAM_MODE_SHADOW);
   EXPECT_EQ(f.getSpamThreshold(), 70);
   EXPECT_TRUE(f.spamFeedEnabled());
@@ -503,9 +503,7 @@ TEST(SettingsFiles, OneFromTodaysSchema02LoadsWithoutLoss) {
     EXPECT_EQ(it->second, g.second) << "group " << g.first;
   }
   auto fa = fields(before.find(1)->second), fb = fields(after.find(1)->second);
-  // card 10a-6b: 0x8000 (the pause's forwarding key) is BBN's; this build doesn't keep it
-  EXPECT_EQ(fb.count(0x8000), 0u);
-  for (uint16_t id : { 1, 3, 5, 6, 7, 0x8001 }) {
+  for (uint16_t id : { 1, 3, 5, 6, 7, 0x8000, 0x8001 }) {   // BBN Brew: 0x8000, the pause's key, is kept
     ASSERT_EQ(fa.count(id), fb.count(id)) << id;
     for (auto a = fa.lower_bound(id), b = fb.lower_bound(id); a != fa.upper_bound(id); ++a, ++b) EXPECT_EQ(a->second, b->second) << id;
   }
