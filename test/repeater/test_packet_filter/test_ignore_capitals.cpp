@@ -155,3 +155,71 @@ TEST(IgnoreCapitals, ASourceRuleWithCaseAnyIgnoresCapitals) {
   EXPECT_EQ(verdict("FREE BTC"), FILTER_ACT_ALLOW);   // the unfolded text, as sent
   EXPECT_EQ(verdict("free btc"), FILTER_ACT_DROP);
 }
+
+// ---------------------------- a channel only the source can read (overlay channels)
+
+namespace {
+// One rule on #far, whose key only the source has (extraKey), read in the packet pass.
+struct FarRule : OneRule {
+  mesh::GroupChannel far{};
+  FarRule() {
+    deriveChannelKey("#far", far.secret, far.hash);
+    rule.type_mask = FILTER_TYPE_GRP_TXT;
+  }
+  bool extraKey(int, uint8_t tag, mesh::GroupChannel& channel) const override {
+    if (tag != far.hash[0]) return false;
+    channel = far;
+    return true;
+  }
+};
+
+mesh::Packet farPacket(const mesh::GroupChannel& channel, const char* sender, const char* text) {
+  auto packet = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, 0, 1, 2);
+  const auto body = makeGroupText(sender, text);
+  packet.payload[0] = channel.hash[0];
+  packet.payload_len = 1 + mesh::Utils::encryptThenMAC(channel.secret, &packet.payload[1], body.data, body.len);
+  return packet;
+}
+}  // namespace
+
+// A case=any source rule on a channel the owner hasn't added ignores capitals there too, in
+// sender= and text=, as it does on a stored channel (design 10a §3.3: 1E through this flag).
+TEST(IgnoreCapitals, ACaseAnySourceRuleOnAnUnaddedChannelIgnoresCapitals) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& filter = n.filter;
+  FarRule source;
+  strcpy(source.rule.sender, "^spam\\W*bot$");
+  strcpy(source.rule.text, "free\\W+btc");
+  source.rule.match_flags = FILTER_MATCH_NOCASE;
+  filter.setRuleSource(&source);
+  auto verdict = [&](const char* sender, const char* text) {
+    auto packet = farPacket(source.far, sender, text);
+    return filter.checkPacket(&packet, 1000, nullptr);
+  };
+  EXPECT_EQ(verdict("SpamBot", "FREE  BTC!"), FILTER_ACT_DROP);
+  EXPECT_EQ(verdict("SPAM BOT", "Free.Btc"), FILTER_ACT_DROP);
+  EXPECT_EQ(verdict("spambot", "free btc"), FILTER_ACT_DROP);
+  EXPECT_EQ(verdict("SpamBot2", "FREE BTC"), FILTER_ACT_ALLOW);   // the sender doesn't fit
+  EXPECT_EQ(verdict("SpamBot", "FREEBTC"), FILTER_ACT_ALLOW);     // nor the text
+  EXPECT_EQ(verdict("Sp\xc3\x81mBot", "FREE BTC"), FILTER_ACT_ALLOW);   // only ASCII folds
+}
+
+// Without the flag, the same rule there stays case-sensitive.
+TEST(IgnoreCapitals, ACaseSensitiveSourceRuleOnAnUnaddedChannelStaysCaseSensitive) {
+  NativeFS fs;
+  Node n(fs);
+  FilterRules& filter = n.filter;
+  FarRule source;
+  strcpy(source.rule.sender, "^spam\\W*bot$");
+  strcpy(source.rule.text, "free\\W+btc");
+  filter.setRuleSource(&source);
+  auto verdict = [&](const char* sender, const char* text) {
+    auto packet = farPacket(source.far, sender, text);
+    return filter.checkPacket(&packet, 1000, nullptr);
+  };
+  EXPECT_EQ(verdict("spambot", "free btc"), FILTER_ACT_DROP);
+  EXPECT_EQ(verdict("SpamBot", "free btc"), FILTER_ACT_ALLOW);
+  EXPECT_EQ(verdict("spambot", "FREE BTC"), FILTER_ACT_ALLOW);
+  EXPECT_EQ(verdict("SPAM BOT", "Free.Btc"), FILTER_ACT_ALLOW);
+}
