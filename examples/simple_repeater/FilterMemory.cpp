@@ -217,14 +217,15 @@ void FilterRules::loadLearned(FILESYSTEM* fs) {
   loadFlowState(fs);
 }
 
-void FilterRules::loopLearned(FILESYSTEM* fs) {
+void FilterRules::loopLearned(FILESYSTEM* fs, uint64_t now_ms) {
   CPUPROF_PROBE(P_FL_LEARNED);
-  if (enabled) flow.tick(uptimeSeconds());
-  if (enabled && flow.stateDue(uptimeSeconds())) flow.stateSaved(uptimeSeconds(), saveFlowState(fs));
+  const uint32_t now_s = uptimeSecondsAt(now_ms);   // once a pass: no 64-bit divide per check
+  if (enabled) flow.tick(now_s);
+  if (enabled && flow.stateDue(now_s)) flow.stateSaved(now_s, saveFlowState(fs));
   loadSpamState(fs);   // the scorer was just switched on: its memory is allocated only then
-  if (spam.hasState() && uptimeSeconds() - spam_names_saved_s >= spam_names_wait_s &&
-      uptimeSeconds() - spam_on_s >= SPAM_NAMES_AGAIN_S) {
-    spam_names_saved_s = uptimeSeconds();
+  if (spam.hasState() && now_s - spam_names_saved_s >= spam_names_wait_s &&
+      now_s - spam_on_s >= SPAM_NAMES_AGAIN_S) {
+    spam_names_saved_s = now_s;
     if (spam.getScored() == spam_names_mark && !spam_names_failed) {
       spam_names_wait_s = SPAM_NAMES_SAVE_S;   // nothing was scored since the last save: nothing to write
     } else {
