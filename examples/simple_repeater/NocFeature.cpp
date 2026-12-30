@@ -8,6 +8,7 @@
 #include "NocFilterLink.h"
 #include "RepeaterFeatures.h"
 #include "NocRepeater.h"
+#include "CpuProfile.h"
 
 #if WITH_NOC_RECEIVER
 // Directly above the filter in the list (see nocNamesFeature() in NocFilterLink.h): every group
@@ -80,7 +81,9 @@ public:
         _rules->partChecked(packet, {data, size_t(3 + data[2] - mesh::noc::SignatureSize), fresh, current});
       }
     }
+    CPUPROF_T0(prof_read0);
     if (_rules) _rules->packetRead(packet);
+    CPUPROF_END(prof_read0, P_NOC_READ);
     return true;
   }
   // The mesh has checked the advert's signature: rules on its origin (09, 0A) may use it.

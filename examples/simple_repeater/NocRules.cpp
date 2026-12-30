@@ -1,6 +1,7 @@
 #include "NocRules.h"
 #include "CliUtil.h"
 #include "KeyedChannel.h"
+#include "CpuProfile.h"
 #include <string.h>
 #include <SHA256.h>
 #include <helpers/UTF8Helpers.h>
@@ -741,6 +742,7 @@ void NocRules::publisherRemoved(const uint8_t* publisher) {
 // A fresh part is let through every feed rule for the rest of this receive, by its hash, so a
 // later packet in the same buffer isn't. The host is told of every checked part.
 void NocRules::partChecked(const mesh::Packet* packet, const NocCheckedPart& part) {
+  CPUPROF_PROBE(P_NOC_PARTCHK);
   if (part.fresh) {
     packet->calculatePacketHash(_verifiedHash);
     _verified = true;
@@ -751,6 +753,7 @@ void NocRules::partChecked(const mesh::Packet* packet, const NocCheckedPart& par
 // The advert's key is its first bytes. Kept for this receive only: receiving() forgets it, so
 // a later packet in the same buffer can't inherit it.
 void NocRules::advertVerified(const mesh::Packet* packet) {
+  CPUPROF_PROBE(P_NOC_ADVERT);
   if (packet->getPayloadType() == PAYLOAD_TYPE_ADVERT && packet->payload_len >= PUB_KEY_SIZE) _advert = packet;
 }
 
@@ -758,6 +761,7 @@ void NocRules::advertVerified(const mesh::Packet* packet) {
 // not a rule is active. The message is the one the host is about to read.
 void NocRules::groupText(const mesh::Packet& packet, const mesh::GroupChannel& channel, const uint8_t* data,
                          size_t len) {
+  CPUPROF_PROBE(P_NOC_GTEXT);
   if (!_host || !_host->hostEnabled() || !_host->storesChannel(channel)) return;
   char sender[MAX_PACKET_PAYLOAD + 1];
   char text[1];   // not needed
@@ -770,6 +774,7 @@ void NocRules::groupText(const mesh::Packet& packet, const mesh::GroupChannel& c
 
 NocVerdict NocRules::check(uint8_t number, NocPacketHash& hash, const char* sender, const char* text,
                            const mesh::GroupChannel* channel, uint64_t now) {
+  CPUPROF_PROBE(P_NOC_CHECK);
   if (!_host || !_host->hostEnabled() || number >= MaxRules) return NocVerdict::Pass;
   // The feed itself always gets through: a current part (repeats included) and a fresh
   // verified one, known by its hash so that a later packet in the same buffer isn't.
@@ -808,6 +813,7 @@ NocVerdict NocRules::check(uint8_t number, NocPacketHash& hash, const char* send
 }
 
 bool NocRules::mayMatch(uint8_t number, const mesh::GroupChannel* channel) const {
+  CPUPROF_PROBE(P_NOC_MAY);
   if (!_host || number >= MaxRules) return false;
   if (_exempt & _publisherBits[number]) return false;   // its publisher let this packet through
   if (!channel) return true;

@@ -1,5 +1,6 @@
 #include "RepeaterFeatures.h"
 #include "CliUtil.h"
+#include "CpuProfile.h"
 
 bool RepeaterFeatures::add(RepeaterFeature& feature) {
   if (_num >= MAX_FEATURES) {
@@ -20,18 +21,19 @@ void RepeaterFeatures::begin(MyMesh& mesh, FILESYSTEM* fs) {
 }
 
 void RepeaterFeatures::beforeLoop(FILESYSTEM* fs) {
-  for (int i = 0; i < _num; i++) _items[i]->beforeLoop(fs);
+  for (int i = 0; i < _num; i++) ITEM(i, K_LOOP)->beforeLoop(fs);
 }
 
 void RepeaterFeatures::loop(FILESYSTEM* fs) {
-  for (int i = 0; i < _num; i++) _items[i]->loop(fs);
+  for (int i = 0; i < _num; i++) ITEM(i, K_LOOP)->loop(fs);
   _store.loop(fs);
+  CPUPROF_ROLL();
 }
 
 bool RepeaterFeatures::handleCommand(uint32_t sender_timestamp, char* command, char* reply,
                                      const ClientInfo* client, Stream* usb) {
   for (int i = 0; i < _num; i++) {
-    if (_items[i]->handleCommand(sender_timestamp, command, reply, client, usb)) return true;
+    if (ITEM(i, K_CMD)->handleCommand(sender_timestamp, command, reply, client, usb)) return true;
   }
   if (_num == 0) return false;   // no features: stock commands only
   if (strcmp(command, "settings") == 0) {
@@ -88,75 +90,75 @@ void RepeaterFeatures::showSettings(char* reply) const {
 
 int RepeaterFeatures::addChannels(const uint8_t* hash, mesh::GroupChannel channels[], int max) {
   int count = 0;
-  for (int i = 0; i < _num && count < max; i++) count = _items[i]->addChannels(hash, channels, max, count);
+  for (int i = 0; i < _num && count < max; i++) count = ITEM(i, K_PKT)->addChannels(hash, channels, max, count);
   return count;
 }
 
 int RepeaterFeatures::savedKeys(uint8_t tag, mesh::GroupChannel channels[], int max) const {
   int count = 0;
-  for (int i = 0; i < _num && count < max; i++) count = _items[i]->savedKeys(tag, channels, max, count);
+  for (int i = 0; i < _num && count < max; i++) count = ITEM(i, K_PKT)->savedKeys(tag, channels, max, count);
   return count;
 }
 
 void RepeaterFeatures::onGroupData(mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel,
                                    uint8_t* data, size_t len) {
   for (int i = 0; i < _num; i++) {
-    if (!_items[i]->onGroupData(packet, type, channel, data, len)) return;
+    if (!ITEM(i, K_PKT)->onGroupData(packet, type, channel, data, len)) return;
   }
 }
 
 void RepeaterFeatures::onAdvert(mesh::Packet* packet, const mesh::Identity& id, uint32_t timestamp) {
-  for (int i = 0; i < _num; i++) _items[i]->onAdvert(packet, id, timestamp);
+  for (int i = 0; i < _num; i++) ITEM(i, K_PKT)->onAdvert(packet, id, timestamp);
 }
 
 void RepeaterFeatures::onHeardRaw(float snr, float rssi, const uint8_t* raw, int len) {
-  for (int i = 0; i < _num; i++) _items[i]->onHeardRaw(snr, rssi, raw, len);
+  for (int i = 0; i < _num; i++) ITEM(i, K_PKT)->onHeardRaw(snr, rssi, raw, len);
 }
 
 void RepeaterFeatures::onTxPower(int8_t dbm) {
-  for (int i = 0; i < _num; i++) _items[i]->onTxPower(dbm);
+  for (int i = 0; i < _num; i++) ITEM(i, K_PKT)->onTxPower(dbm);
 }
 
 void RepeaterFeatures::onSelfAdvert() {
-  for (int i = 0; i < _num; i++) _items[i]->onSelfAdvert();
+  for (int i = 0; i < _num; i++) ITEM(i, K_PKT)->onSelfAdvert();
 }
 
 void RepeaterFeatures::beforeReceive(mesh::Packet* packet) {
-  for (int i = 0; i < _num; i++) _items[i]->beforeReceive(packet);
+  for (int i = 0; i < _num; i++) ITEM(i, K_PKT)->beforeReceive(packet);
 }
 
 void RepeaterFeatures::afterReceive(mesh::Packet* packet) {
-  for (int i = 0; i < _num; i++) _items[i]->afterReceive(packet);
+  for (int i = 0; i < _num; i++) ITEM(i, K_PKT)->afterReceive(packet);
 }
 
 bool RepeaterFeatures::allowForward(const mesh::Packet* packet) {
   for (int i = 0; i < _num; i++) {
-    if (!_items[i]->allowForward(packet)) return false;
+    if (!ITEM(i, K_PKT)->allowForward(packet)) return false;
   }
   return true;
 }
 
 bool RepeaterFeatures::confirmForward(const mesh::Packet* packet) {
   for (int i = 0; i < _num; i++) {
-    if (!_items[i]->confirmForward(packet)) return false;
+    if (!ITEM(i, K_PKT)->confirmForward(packet)) return false;
   }
   return true;
 }
 
 void RepeaterFeatures::onRadioParams(uint8_t sf, float bw) {
-  for (int i = 0; i < _num; i++) _items[i]->onRadioParams(sf, bw);
+  for (int i = 0; i < _num; i++) ITEM(i, K_PKT)->onRadioParams(sf, bw);
 }
 
 bool RepeaterFeatures::needsAwake() const {
   for (int i = 0; i < _num; i++) {
-    if (_items[i]->needsAwake()) return true;
+    if (ITEM(i, K_LOOP)->needsAwake()) return true;
   }
   return false;
 }
 
 bool RepeaterFeatures::relayProtected(const mesh::Packet* packet) {
   for (int i = 0; i < _num; i++) {
-    if (_items[i]->protectsRelay(packet)) return true;
+    if (ITEM(i, K_PKT)->protectsRelay(packet)) return true;
   }
   return false;
 }
@@ -164,7 +166,7 @@ bool RepeaterFeatures::relayProtected(const mesh::Packet* packet) {
 uint8_t RepeaterFeatures::relayDelayFactor(const mesh::Packet* packet) {
   uint8_t factor = 1;
   for (int i = 0; i < _num; i++) {
-    const uint8_t wanted = _items[i]->relayDelayFactor(packet);
+    const uint8_t wanted = ITEM(i, K_PKT)->relayDelayFactor(packet);
     if (wanted > factor) factor = wanted;
   }
   return factor;
@@ -172,15 +174,15 @@ uint8_t RepeaterFeatures::relayDelayFactor(const mesh::Packet* packet) {
 
 bool RepeaterFeatures::beforeTransmit(mesh::Packet* packet) {
   for (int i = 0; i < _num; i++) {
-    if (!_items[i]->beforeTransmit(packet)) return false;
+    if (!ITEM(i, K_PKT)->beforeTransmit(packet)) return false;
   }
   return true;
 }
 
 void RepeaterFeatures::onHeard(const mesh::Packet* packet, int len) {
-  for (int i = 0; i < _num; i++) _items[i]->onHeard(packet, len);
+  for (int i = 0; i < _num; i++) ITEM(i, K_PKT)->onHeard(packet, len);
 }
 
 void RepeaterFeatures::onSent(const mesh::Packet* packet, int len) {
-  for (int i = 0; i < _num; i++) _items[i]->onSent(packet, len);
+  for (int i = 0; i < _num; i++) ITEM(i, K_PKT)->onSent(packet, len);
 }

@@ -4,6 +4,7 @@
 
 #include "PacketFilter.h"
 #include "LearnedFiles.h"
+#include "CpuProfile.h"
 
 // ---------------------------------------------------------------- spam name memory
 // Header (SPAM_NAMES_HDR), the two Bloom generations, CRC-16 over header and
@@ -217,6 +218,7 @@ void FilterRules::loadLearned(FILESYSTEM* fs) {
 }
 
 void FilterRules::loopLearned(FILESYSTEM* fs) {
+  CPUPROF_PROBE(P_FL_LEARNED);
   if (enabled) flow.tick(uptimeSeconds());
   if (enabled && flow.stateDue(uptimeSeconds())) flow.stateSaved(uptimeSeconds(), saveFlowState(fs));
   loadSpamState(fs);   // the scorer was just switched on: its memory is allocated only then

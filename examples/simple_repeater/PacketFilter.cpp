@@ -6,6 +6,7 @@
 #include "ForkConfig.h"
 #include "AdvertRateLimiter.h"
 #include "KeyedChannel.h"
+#include "CpuProfile.h"
 #include <helpers/TxtDataHelpers.h>
 
 #define FILTER_CFG_FILE        "/filter_cfg"
@@ -88,6 +89,7 @@ void FilterRules::begin(FILESYSTEM* fs) {
 }
 
 void FilterRules::loop(FILESYSTEM* fs) {
+  CPUPROF_PROBE(P_FL_LOOP);
   // Keep the monotonic clock moving even when nothing else does: an idle
   // repeater still has to notice the 32-bit wrap, and it gets at least one loop
   // per 49.7 days without trying.
@@ -634,6 +636,7 @@ static bool ruleMatchesPacket(const FilterRule* r, const mesh::Packet* pkt, uint
 
 uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, const RegionEntry* region,
                                  uint32_t est_air_ms, int32_t rssi_dbm) {
+  CPUPROF_PROBE(P_FL_CHECKPKT);
   // Fully idle (rules off, limiter 0h, spam off): allow without hashing,
   // scanning or billing, so a node with everything off does no filter work.
   // Dead-pair needs no work here; it runs in allowPacketForward().
@@ -678,15 +681,20 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
   };
   uint8_t action = FILTER_ACT_ALLOW;
   bool decided = false;
+  CPUPROF_T0(prof_manual0);
   for (int i = 0; enabled && i < num_rules; i++) {
     FilterRule* r = &rules[i];
     if (!matches(r)) continue;
     if (decideMatch(r, pkt_hash, now, est_air_ms, action)) { decided = true; break; }   // first match wins
   }
+  CPUPROF_END(prof_manual0, P_FL_MANUAL);
   // Source rules: asked only when no manual rule decided, behind the same switch.
+  CPUPROF_T0(prof_source0);
   if (enabled && source && !decided) {
     const int n = source->count(now);
+    CPUPROF_T0(prof_unstored0);
     const bool read = decideUnstoredChannel(pkt, pkt_hash, now, region, est_air_ms, rssi, rssi_known, n, action);
+    CPUPROF_END(prof_unstored0, P_FL_UNSTORED);
     for (int i = 0; !read && i < n; i++) {
       FilterRule* r = source->at(i);
       if (!source->mayMatch(i, nullptr) || !matches(r) || !source->alsoMatches(i, pkt_hash, nullptr, now)) continue;
@@ -696,6 +704,7 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
       }
     }
   }
+  CPUPROF_END(prof_source0, P_FL_SOURCE);
   if (flowHolds(pkt, now, est_air_ms, action == FILTER_ACT_ALLOW)) return FILTER_ACT_DROP;   // its own switch, not the filter's
   if (action == FILTER_ACT_DROP) return FILTER_ACT_DROP;
 
@@ -902,6 +911,7 @@ bool FilterRules::senderMatches(const FilterRule* r, const char* sender, const c
 uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::GroupChannel& channel,
                                   const uint8_t* data, size_t len, const RegionEntry* region,
                                   uint32_t est_air_ms, int32_t rssi_dbm) {
+  CPUPROF_PROBE(P_FL_CONTENT);
   // Rules and spam both off, or non-group traffic, reaches no content scan.
   // That must not carry a verdict over from an earlier sequence in this same
   // receive, so drop any stash before returning rather than leaving it to
