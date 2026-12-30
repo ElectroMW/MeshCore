@@ -38,6 +38,7 @@
 #include <helpers/RoutingPolicy.h>
 #include "RateLimiter.h"
 #include "RepeaterFeatures.h"
+#include "ReplyScope.h"
 
 #ifdef WITH_BRIDGE
 extern AbstractBridge* bridge;
@@ -271,6 +272,9 @@ public:
   // For added features (see RepeaterFeature.h)
   RegionMap& getRegionMap() { return region_map; }
   RegionEntry* getRecvRegion() const { return recv_pkt_region; }   // region of the packet being handled, or NULL
+  CliReplyScope replyScopeForRecv();   // how to answer the packet being handled, for a reply sent later
+  void sendFloodReplyOn(const CliReplyScope& reply_scope, mesh::Packet* packet,
+                        unsigned long delay_millis, uint8_t path_hash_size);
   bool relayProtected(const mesh::Packet* packet) { return features.relayProtected(packet); }
   uint32_t getEstAirtimeFor(const mesh::Packet* packet) { return _radio->getEstAirtimeFor(packet->getRawLength()); }
 
