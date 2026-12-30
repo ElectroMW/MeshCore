@@ -28,6 +28,7 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
 
 
   // --- Relay protection: before any filtering that could delay or stop a relay ---
+  RepeaterFeature& relayProtection(); features.add(relayProtection());
 
 
   // --- Packet filter ---
