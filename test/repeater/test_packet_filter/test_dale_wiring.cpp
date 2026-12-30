@@ -284,6 +284,31 @@ TEST(Traffic, ABudgetIsEnforcedOnlyInDropModeAndNeverOnProtectedOrDirectPackets)
   EXPECT_EQ(refused(req), 0);
 }
 
+// #71 "ii" (card 10a-6b): request limits and airtime control keep their own switches when
+// the owner turns the filter off, and each switch still turns its own off.
+TEST(Traffic, FilterOffLeavesRequestLimitsAndAirtimeControlOnTheirOwnSwitches) {
+  Node n;
+  EXPECT_EQ(n.cmd("filter off"), "OK - filter off");
+  auto req = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ);
+  req.payload[0] = 0x42; req.payload[1] = 0x77;
+  auto refused = [&]() { int k = 0; for (int i = 0; i < 12; i++) k += !n.forwards(req); return k; };
+  n.cmd("req budget 2"); n.cmd("req threshold 100"); n.cmd("req drop");
+  EXPECT_GE(refused(), 8);
+  n.cmd("req reset"); n.cmd("req off");
+  EXPECT_EQ(refused(), 0);
+
+  n.cmd("qos active");
+  n.busy(60, 900);
+  ASSERT_NE(n.cmd("qos").find("L2 busy"), std::string::npos) << n.cmd("qos");
+  auto relay = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT, 32, 1, 21);
+  relay.path[20] = n.mesh.self_id.pub_key[0];
+  EXPECT_EQ(n.traffic_f.relayDelayFactor(&relay), QOS_DELAY_MULT);
+  n.cmd("qos off");
+  EXPECT_EQ(n.traffic_f.relayDelayFactor(&relay), 1);
+  EXPECT_TRUE(n.traffic_f.beforeTransmit(&relay));
+  n.cmd("filter on");
+}
+
 // How many of 30 requests from one sender pass, on a channel busy enough for level 2.
 static int passedWhenBusy(const char* qos, int budget, int sender) {
   Node n;

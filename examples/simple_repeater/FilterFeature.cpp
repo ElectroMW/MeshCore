@@ -18,7 +18,8 @@ private:
   ForkConfig* _store = NULL;
   int _failed_saves = 0;
 #endif
-  uint32_t airtime(const mesh::Packet* p) { return _filter.isEnabled() ? _mesh->getEstAirtimeFor(p) : 0; }
+  // Whatever can bill airtime: with the rules off the scorer and the flow guard may still act.
+  uint32_t airtime(const mesh::Packet* p) { return _filter.needsAirtime() ? _mesh->getEstAirtimeFor(p) : 0; }
 public:
   void setup(MyMesh& mesh, ForkConfig& store) override {
     _mesh = &mesh;

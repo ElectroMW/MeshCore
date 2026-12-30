@@ -1559,6 +1559,7 @@ TEST_F(FilterTest, SearchChannelsByHash) {
 TEST_F(FilterTest, SearchChannelsByHashDisabledWhenFilterOff) {
   expectOk(filter, "chan add #zpx");
   ASSERT_EQ(cli(filter, "off"), "OK - filter off");
+  ASSERT_EQ(cli(filter, "flow off"), "OK - flow off");   // Plus/BBN (card 10a-6b): Dale's flow guard, flag by default, keeps its own switch (#71 "ii")
   auto ch = filter.findChannel("#zpx");
   ASSERT_NE(ch, nullptr);
   mesh::GroupChannel dest[4];
@@ -4000,6 +4001,7 @@ TEST_F(FilterTest, AirSavedRamOnly) {
 }
 
 TEST_F(FilterTest, AirSavedPercentageWeightsAirtimeAndRounds) {
+  ASSERT_EQ(cli(filter, "flow off"), "OK - flow off");   // Plus/BBN (card 10a-6b): Dale's flow guard, flag by default, keeps its own switch (#71 "ii")
   EXPECT_EQ(filter.getAirSavedPercent(), 0u);
   EXPECT_NE(cli(filter, "stats").find("air:0s:0%;"), std::string::npos);
   mesh::Packet adv = makeAdvert(AIR_KEY);
@@ -4165,6 +4167,8 @@ TEST_F(FilterTest, RulesOffPreservesMixAndEnableAllEnablesEverything) {
 
 TEST_F(FilterTest, NeedsAirtimeFollowsEachSubfeature) {
   filter.setEnabled(false);   // spam off, deadpair off and the limiter at 0h
+  EXPECT_TRUE(filter.needsAirtime());   // Plus/BBN (card 10a-6b): Dale's flow guard, flag by default, keeps its own switch (#71 "ii")
+  ASSERT_EQ(cli(filter, "flow off"), "OK - flow off");
   EXPECT_FALSE(filter.needsAirtime());
   ASSERT_EQ(cli(filter, "spam shadow"), "OK - spam shadow");
   EXPECT_TRUE(filter.needsAirtime());
@@ -4955,6 +4959,7 @@ TEST_F(FilterTest, SearchChannelsRespectsCapacityAndFilterOff) {
   EXPECT_EQ(filter.searchChannelsByHash(h, dest, 0), 0);        // no capacity
   EXPECT_EQ(filter.searchChannelsByHash(h, dest, 1), 1);        // one slot: the alias group fits
   filter.setEnabled(false);
+  ASSERT_EQ(cli(filter, "flow off"), "OK - flow off");   // Plus/BBN (card 10a-6b): Dale's flow guard, flag by default, keeps its own switch (#71 "ii")
   EXPECT_EQ(filter.searchChannelsByHash(h, dest, 4), 0);        // rules off, spam off: stock behaviour
 }
 
@@ -4964,6 +4969,7 @@ TEST_F(FilterTest, SearchChannelsWithSpamOnWhileRulesOff) {
   uint8_t h[1] = { filter.findChannel("c0")->hash };
   mesh::GroupChannel dest[4];
   filter.setEnabled(false);
+  ASSERT_EQ(cli(filter, "flow off"), "OK - flow off");   // Plus/BBN (card 10a-6b): Dale's flow guard, flag by default, keeps its own switch (#71 "ii")
   EXPECT_EQ(filter.searchChannelsByHash(h, dest, 4), 0);        // spam off: stock behaviour
   ASSERT_EQ(cli(filter, "spam shadow"), "OK - spam shadow");
   EXPECT_GT(filter.searchChannelsByHash(h, dest, 4), 0);        // spam still needs keys to decrypt

@@ -384,8 +384,8 @@ class FilterRules {
     uint8_t hash[MAX_HASH_SIZE];  // pointer + content hash guard against pool reuse
     uint8_t verdict;          // FILTER_ACT_* (allow included), with FILTER_STASH_NO_FLOOD
   } content_verdict;
-  bool enabled;               // manual-rules switch only: spam, dead-pair and
-                              // the advert limiter follow their own settings
+  bool enabled;               // manual-rules switch only: spam, the flow guard,
+                              // dead-pair and the advert limiter follow their own settings
   LazySave save_flag;         // needs save, written back by loop()
   bool (*fits_fn)(void* ctx, const char* file, uint32_t bytes) = nullptr;
   void* fits_ctx = nullptr;
@@ -446,7 +446,7 @@ public:
   // their own. MyMesh uses it to skip the airtime estimate when all are off.
   bool needsAirtime() const {
     return enabled || limiter.getHours() != 0 ||
-           spam.getMode() != SPAM_MODE_OFF || dead_pair_carried != 0;
+           spam.getMode() != SPAM_MODE_OFF || flow.getMode() != FLOW_MODE_OFF || dead_pair_carried != 0;
   }
 
   // True when an enabled rule carries rssi=. MyMesh gates its receive-time
@@ -526,8 +526,8 @@ public:
   // to see it: a feed mustn't silence the owner's bot.
   bool droppedForOverlayOnly() const { return overlay_only_drop; }
 
-  // Spam scorer. Scores every decrypted group text while its mode isn't off (and
-  // the filter is on), so its history is complete; it decides a packet only when
+  // Spam scorer. Scores every decrypted group text while its mode isn't off,
+  // whatever the filter's own switch, so its history is complete; it decides a packet only when
   // no rule did, so an explicit forward or drop rule always wins. Shadow mode
   // scores and counts but never drops.
   //
@@ -561,8 +561,9 @@ public:
   bool spamNamesLoaded() const { return spam.namesLoaded(); }
   uint32_t spamWarmRemaining() { return spam.warmRemaining(uptimeSeconds()); }
 
-  // Flow guard: sees every packet the filter sees; in hold mode it decides a
-  // packet only when no rule did. The CLI changes RAM only.
+  // Flow guard: sees every packet the filter sees, on its own switch like the
+  // scorer; in hold mode it decides a packet only when no rule did. The CLI
+  // changes RAM only.
   FlowGuard& flowGuard() { return flow; }
 
   // Learned state (FilterMemory.cpp).

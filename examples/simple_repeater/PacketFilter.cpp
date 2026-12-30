@@ -306,8 +306,9 @@ void FilterRules::delChannel(int idx) {
 
 int FilterRules::searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel dest[], int max_matches) {
   // Rules off with spam off: behave like stock (no channel DB). With spam on
-  // the store still supplies keys so group traffic decrypts and can be scored.
-  if (!enabled && spam.getMode() == SPAM_MODE_OFF) return 0;
+  // the store still supplies keys so group traffic decrypts and can be scored,
+  // and with the flow guard on so it is read, not judged as unreadable.
+  if (!enabled && spam.getMode() == SPAM_MODE_OFF && flow.getMode() == FLOW_MODE_OFF) return 0;
   int n = 0, i = 0;
   for (; i < num_channels && n < max_matches; i++) {
     if (channels[i].name[0] == 0) continue;   // null-key guard (same as BaseChatMesh)
@@ -565,7 +566,7 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
   // Fully idle (rules off, limiter 0h, spam off): allow without hashing,
   // scanning or billing, so a node with everything off does no filter work.
   // Dead-pair needs no work here; it runs in allowPacketForward().
-  if (!enabled && limiter.getHours() == 0 && spam.getMode() == SPAM_MODE_OFF) {
+  if (!enabled && limiter.getHours() == 0 && spam.getMode() == SPAM_MODE_OFF && flow.getMode() == FLOW_MODE_OFF) {
     clearContentVerdict();
     return FILTER_ACT_ALLOW;
   }
@@ -591,7 +592,7 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
   clearContentVerdict();
   if (stash_matched && memcmp(pkt_hash.get(), stash_hash, MAX_HASH_SIZE) == 0) {
     if (stash_verdict != FILTER_ACT_DROP) billEvaluated(est_air_ms);
-    if (stash_verdict != FILTER_ACT_DROP && enabled && flowHolds(pkt, now, est_air_ms, stash_verdict == FILTER_ACT_ALLOW && !no_flood)) return FILTER_ACT_DROP;
+    if (stash_verdict != FILTER_ACT_DROP && flowHolds(pkt, now, est_air_ms, stash_verdict == FILTER_ACT_ALLOW && !no_flood)) return FILTER_ACT_DROP;
     return stash_verdict;
   }
 
@@ -624,7 +625,7 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
       }
     }
   }
-  if (enabled && flowHolds(pkt, now, est_air_ms, action == FILTER_ACT_ALLOW)) return FILTER_ACT_DROP;
+  if (flowHolds(pkt, now, est_air_ms, action == FILTER_ACT_ALLOW)) return FILTER_ACT_DROP;   // its own switch, not the filter's
   if (action == FILTER_ACT_DROP) return FILTER_ACT_DROP;
 
   // limiter runs unless the rule list already dropped; forward adverts too
@@ -831,7 +832,8 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   clearContentVerdict();
   overlay_only_drop = false;
   if (type != PAYLOAD_TYPE_GRP_TXT && type != PAYLOAD_TYPE_GRP_DATA) return FILTER_ACT_ALLOW;
-  if (!enabled) return FILTER_ACT_ALLOW;   // Dale's scorer and flow guard stop with the filter
+  // The filter's switch is the owner's rules (and a source's) only: Dale's scorer and flow
+  // guard follow their own switches, as Jason's scorer and limiter do (#71; Sam, "ii").
   flow_read_pkt = pkt;   // decrypted here: the flow guard may hold it at the ordinary thresholds
   // With the rules off there is no rule scan, and an empty store can match
   // nothing, so a fresh node does no content work at all unless the spam
