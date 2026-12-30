@@ -135,30 +135,23 @@ the clock says.
 
 ## Channels by name
 
-A rule can name a channel (field `07`) that you haven't added with `filter chan add`.
+A rule can name a channel (field `07`). Schema-01 firmware matches it by name, against the channels you
+have added with `filter chan add`.
 
-- **A public `#` channel works anyway.** The repeater works out its key from the name, as
-  `filter chan add #name` does, and holds it in RAM for as long as the rule runs. It isn't added to
-  `filter chan list`, takes none of your 32 places and is never saved.
-- **Only the feed's rules see those messages.** Your own rules, the spam scorer, the flow guard, the bot and
-  the counters go on as if the repeater couldn't read the channel.
-- **The feed can't silence your bot.** If the bot, or another feature, listens on a channel you haven't added
-  to the filter, a feed rule can stop its messages being relayed, but the bot still sees and answers them. On a
-  channel you have added, a message that a rule drops is hidden from the bot, as before.
-- **New names are counted only on channels you've added.** A rule that counts unfamiliar names (`15`), or slows
-  only those (`1B`), matches nothing elsewhere, because names are learned only there and everyone would be new.
-  `noc rules` ends such a rule with `channel=not-added` until you add the channel.
-- **Long names work too.** The name can have up to 31 bytes, and the key comes from its exact bytes, so capitals
-  count. `filter chan add` takes names of up to 15.
-- **A readable channel is readable for every feed rule.** A rule on a tag and words (`06` with `02`, `03`, `12`,
-  `16` or `17`) does nothing while no key fits the message. Once any feed rule, from any publisher, names that
-  channel, the first rule starts acting on it too.
-- **Your own entry comes first.** If you add the channel, before or during the rule, your entry is used and your
-  own filters see its messages.
-- **Any other name needs you to add it.** A private channel's key can't be worked out from its name. Until
-  you add it the rule does nothing, and `noc rules` ends with `channel=not-added`. The same goes for the
-  built-in channel numbers (field `01`), `#test` and the rest included: a feed that wants those to work
-  everywhere names them with field `07`.
+- **A channel you haven't added matches nothing.** A block or slow-down rule on it is kept, and starts
+  acting once you add the channel. Until then `noc rules` ends the rule with `channel=not-added`. That goes
+  for `#` channels as well: schema-01 firmware doesn't work out their keys from the name.
+- **A let-through on a `#` channel you haven't added is refused, with its whole part.** It would match
+  nothing, and the blocks signed beside it would then stop what it was meant to let through. `noc caps`
+  shows `last=rejected`, and the rules from before stay until they run out. Add the channel and the next
+  update applies.
+- **Removing a channel under a live let-through ends its part.** If you `filter chan del` a channel that a
+  feed let-through names, every rule that came in the same part, from that publisher, ends at once, and
+  `noc rules` no longer lists them. They come back with the publisher's next update, if you add the
+  channel again.
+- **The exact bytes are the name**, so capitals count. `filter chan add` takes names of up to 15 bytes, so a
+  longer name in a rule never matches here.
+- The built-in channel numbers (field `01`) are the same: each needs its channel added.
 
 ## Channel-tag rules
 
@@ -236,13 +229,6 @@ rules never edit the saved local rule table.
 See the [schema reference](https://github.com/ElectroMW/meshcore-noc-protocol/blob/main/docs/filter-schemas-v1.md)
 for the exact records.
 
-During a forwarding pause, a fresh NOC part with a valid signature from a publisher
-trusted by that repeater permits the packet to pass the pause, even if it targets another
-node. Fresh means it passes the replay check: a revision and part this repeater already
-holds, or an older revision, is a replay and gets no exemption, even though its signature
-is good. A part refused as `tooold` or `toonew` gets none either. While the clock is unset
-the repeater can't judge age, so it still relays signed parts and applies none. Local filters, hop limits, and routing checks still apply. The proof is
-confined to that received packet. Public channel access alone grants no exception.
 Feed filters skip fresh verified NOC packets in both forwarding modes. They skip a repeat of the revision
 the repeater holds as well, because a publisher sends its parts more than once.
 An older revision, or a part that is too old or too new, can therefore be dropped by a feed rule.
@@ -253,7 +239,8 @@ Disable the firmware receiver with `-DWITH_NOC_RECEIVER=0`.
 
 ### Additive filter rules
 
-Schema version `02` adds shadow-only unfamiliar sender names (`15`),
+Schema version `02` adds shadow-only unfamiliar sender names (`15`; schema-01 firmware leaves such a
+rule out, because Jason's filter doesn't keep the names it needs),
 literal text (`16`), exact display name lists (`17`), and bounded
 self-renewal after a drop (`18`). Normal signed asserts and clears still
 apply, and local filter rules still run first. Use `noc rules [n]` over
@@ -302,7 +289,11 @@ Fields `19` to `1D` aim rules at spam that the repeater can't read, and limit wh
   `free btc` and `Free Btc` are one rule. Only the ASCII letters fold: `A` to `Z` equal `a` to `z`, and every other
   byte, UTF-8 included, must still match exactly (an accented capital doesn't equal its small letter). It always
   covers literal text (`16`) and exact names (`17`). It covers sender and text patterns (`02`, `03`) only where the
-  build's filter can fold them (see `noc caps`); elsewhere such a rule is left out. Literal text (`16`) takes mode `01`
+  build's filter can fold them (see `noc caps`); elsewhere such a rule is left out. Schema-01 firmware folds them in
+  part: it rewrites each small letter `x` as `[xX]` for its filter, and leaves the rule out if the pattern has a
+  class (`[`), a capital, an escaped letter other than `\s \S \w \W \d \D`, or is too long once rewritten:
+  about 13 letters in a row in a text pattern and 7 in a sender pattern. `\\` is a backslash, so in `\\w` the `w`
+  is a letter. Literal text (`16`) takes mode `01`
   contains, `02` starts with, or `03` the whole text exactly. A rule is left out if `1E` has a value, appears without
   `02`, `03`, `16` or `17`, appears beside exact sender (`12`), or is in a packet rule. A build that has no `1E`
   (`noc caps` shows `fields=1D` or lower) or no mode `03` leaves the whole rule out, so it never matches more than was
