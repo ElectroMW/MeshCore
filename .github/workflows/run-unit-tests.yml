@@ -61,7 +61,7 @@ jobs:
           if [ ! -f examples/simple_repeater/FilterFeature.h ]; then
             echo "No packet filter in this branch: nothing to require."; exit 0
           fi
-          for suite in "native_noc_filter 87" "native_noc_filter_san 87" \
+          for suite in "native_noc_filter 88" "native_noc_filter_san 88" \
                        "native_packet_filter 389" "native_packet_filter_san 389"; do
             set -- $suite
             pio test -e $1 -vv 2>&1 | tee $1.log
