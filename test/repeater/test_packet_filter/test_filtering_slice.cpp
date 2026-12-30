@@ -127,6 +127,8 @@ TEST(FilteringSlice, FreshNodeRepliesMatchInventory2bR) {
   EXPECT_EQ(run(f, ""), "on; rules 0/32; chans 1/32; ratelimit advert 0h; cache 0; limiter 0; aborted 0");
   EXPECT_EQ(run(f, "chan list").substr(0, 9), "0:Public:");
   EXPECT_EQ(run(f, "list"), "no rules");
+  EXPECT_EQ(run(f, "pause"), "pause off; 0s left; keys 0/5");
+  EXPECT_EQ(run(f, "pause get 0"), "Err - not found");
   EXPECT_EQ(run(f, "spam"), "spam off; threshold 80; scored 0; flagged 0; dropped 0");
   EXPECT_EQ(run(f, "ratelimit"), "ratelimit advert 0h; cache 0");
   EXPECT_EQ(run(f, "get 0"), "Err - not found");
@@ -144,8 +146,13 @@ TEST(FilteringSlice, DefaultsAndRangesMatchInventory2b) {
   EXPECT_EQ(run(f, "ratelimit advert 720"), "OK - advert ratelimit 720h");
   EXPECT_EQ(run(f, "ratelimit advert 721"), "Err - range");
   EXPECT_EQ(run(f, "ratelimit advert 0"), "OK - advert ratelimit 0h");
-  // P3 pause: BBN Brew only, so not a command here
-  EXPECT_EQ(run(f, "pause"), "Err - usage");
+  // P3 pause: refused while the filter is off, an hour long, never saved
+  EXPECT_EQ(run(f, "pause on"), "OK - forwarding pause on");
+  EXPECT_EQ(run(f, "pause"), "pause on; 3600s left; keys 0/5");
+  EXPECT_EQ(run(f, "pause off"), "OK - forwarding pause off");
+  run(f, "off");
+  EXPECT_EQ(run(f, "pause on"), "Err - enable filter first");
+  run(f, "on");
   // P6 channels: names up to 15 characters
   EXPECT_EQ(run(f, "chan add #a1234567890123").substr(0, 2), "OK");
   EXPECT_EQ(run(f, "chan add #a12345678901234"), "Err - name");
@@ -436,6 +443,26 @@ TEST(FilteringSlice, FilterGroupSavedByV1LoadsAndIsWrittenBackIntact) {
   EXPECT_EQ(differing, 1);   // the one rule, now disabled
 }
 
+// -------------------------------------------------- pause exceptions persist
+
+TEST(FilteringSlice, PauseKeysAreSavedAndPauseItselfIsNot) {
+  NativeFS fs;
+  {
+    Node n(fs);
+    EXPECT_EQ(run(n.filter, ("pause add " + std::string(64, '1')).c_str()), "OK");
+    EXPECT_EQ(run(n.filter, ("pause add " + std::string(64, '2')).c_str()), "OK");
+    EXPECT_EQ(run(n.filter, "pause on"), "OK - forwarding pause on");
+    n.save();
+  }
+  auto fields = fieldsOf(groupsOf(fs.files[CFG])[FORK_FIELD_FILTER]);
+  int keys = 0;
+  for (auto& f : fields) if (f.id == 0x8000) { keys++; EXPECT_EQ(f.value.size(), 32u); }
+  EXPECT_EQ(keys, 2);
+  Node again(fs);
+  EXPECT_EQ(run(again.filter, "pause"), "pause off; 0s left; keys 2/5");
+  EXPECT_EQ(run(again.filter, "pause get 1"), std::string(64, '2'));
+}
+
 // ------------------------------------------- the unsupported mark and count
 
 TEST(FilteringSlice, UnsupportedMarkSurvivesALongRuleBeingCutShort) {
@@ -513,6 +540,9 @@ TEST(FilteringSlice, HooksTheNocAttachesToAreAvailable) {
   NativeFS fs;
   Node n(fs);
   FilterRules& f = n.filter;
+  auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_DATA);
+  f.allowAuthenticatedManagementForward(&pkt);
+  f.clearAuthenticatedForwardingSource();
   (void)f.isUnfamiliarName("Nobody", 0);   // callable
   TestSource source;
   f.setRuleSource(&source);

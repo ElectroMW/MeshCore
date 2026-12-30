@@ -31,10 +31,12 @@ public:
     p->markDoNotRetransmit();
     return _filter.droppedForOverlayOnly();   // true: the features after this one still see it
   }
-  void beforeReceive(mesh::Packet*) override { _filter.clearContentVerdict(); _filter.clearUntriedChannel(); }
-  void afterReceive(mesh::Packet*) override { _filter.clearContentVerdict(); _filter.clearUntriedChannel(); }
+  void onAdvert(mesh::Packet* p, const mesh::Identity& id, uint32_t) override { _filter.recordAuthenticatedForwardingSource(p, id.pub_key); }
+  void beforeReceive(mesh::Packet*) override { _filter.clearContentVerdict(); _filter.clearAuthenticatedForwardingSource(); }
+  void afterReceive(mesh::Packet*) override { _filter.clearContentVerdict(); _filter.clearAuthenticatedForwardingSource(); }
   bool allowForward(const mesh::Packet* p) override {
-    return _filter.checkPacket(p, millis(), _mesh->getRecvRegion(), airtime(p)) != FILTER_ACT_DROP;
+    return _filter.allowsForwardingDuringPause(p, millis()) &&
+           _filter.checkPacket(p, millis(), _mesh->getRecvRegion(), airtime(p)) != FILTER_ACT_DROP;
   }
   bool confirmForward(const mesh::Packet* p) override { _filter.onForwardAllowed(p, millis()); return true; }
 };
