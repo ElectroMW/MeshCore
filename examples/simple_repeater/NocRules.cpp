@@ -56,6 +56,20 @@ constexpr const char* ChannelAliases[] = {
 };
 constexpr size_t AliasCount = sizeof(ChannelAliases) / sizeof(ChannelAliases[0]);
 
+// The key and on-air tag of each alias, in the same order, kept in flash and not in a Slot. Public's
+// is MESHCORE_PUBLIC_PSK_HEX; the six # names' are what deriveChannelKey() gives (a unit test
+// checks every row against known answers: the native build's SHA-256 is a stand-in). The seven tags differ, so a tag names one alias.
+struct AliasKey { uint8_t key[16]; uint8_t tag; };
+constexpr AliasKey AliasKeys[AliasCount] = {
+  {{0x8b,0x33,0x87,0xe9,0xc5,0xcd,0xea,0x6a,0xc9,0xe5,0xed,0xba,0xa1,0x15,0xcd,0x72}, 0x11},
+  {{0x9c,0xd8,0xfc,0xf2,0x2a,0x47,0x33,0x3b,0x59,0x1d,0x96,0xa2,0xb8,0x48,0xb7,0x3f}, 0xd9},
+  {{0xe3,0xc2,0x64,0x91,0xe9,0xcd,0x32,0x1e,0x3a,0x6b,0xe5,0x0d,0x57,0xd5,0x4a,0xcf}, 0x81},
+  {{0x3c,0xae,0x16,0xfd,0x06,0x7b,0xa9,0xc3,0x2a,0x98,0xbe,0x22,0xe9,0xb9,0x85,0x25}, 0x28},
+  {{0xeb,0x50,0xa1,0xbc,0xb3,0xe4,0xe5,0xd7,0xbf,0x69,0xa5,0x7c,0x9d,0xad,0xa2,0x11}, 0xca},
+  {{0xcd,0xe5,0xe8,0x2c,0xf5,0x15,0x64,0x7d,0xcb,0x54,0x7a,0x79,0xa4,0xf0,0x65,0xd1}, 0x59},
+  {{0x88,0xf5,0x02,0x55,0x4f,0xee,0x92,0xa1,0x62,0x5c,0xfb,0x31,0x15,0x46,0xe7,0xcb}, 0x03},
+};
+
 bool fixedRule(uint8_t id) { return id == FloodRequests || id == FloodAdverts; }
 bool extendedId(uint8_t id) { return id && id < ExtendedDrop && !fixedRule(id); }
 
@@ -1020,7 +1034,24 @@ bool NocRules::derivedChannel(const Slot& slot, mesh::GroupChannel& channel) con
 
 bool NocRules::unstoredChannel(int index, uint8_t tag, mesh::GroupChannel& channel) const {
   const Slot& slot = _slots[_ordered[index]];
-  return slot.hasKey && slot.keyTag == tag && derivedChannel(slot, channel);
+  if (slot.hasKey) return slot.keyTag == tag && derivedChannel(slot, channel);
+  // An alias rule: the key of the alias with this tag, if the owner hasn't stored that alias.
+  // Tags differ between aliases, so one answer is all there is to give.
+  for (size_t i = 0; i < AliasCount; ++i) {
+    if ((slot.content.aliases & (1u << i)) && AliasKeys[i].tag == tag) return aliasUnstored(i, channel);
+  }
+  return false;
+}
+
+// The key of alias `i` as a channel, while the owner hasn't stored a channel of that name and
+// the host reads unstored channels (Plus and BBN). Once the owner does, theirs is used.
+bool NocRules::aliasUnstored(size_t i, mesh::GroupChannel& channel) const {
+  mesh::GroupChannel stored;
+  if (!readsUnstored() || _host->storedChannelByName(ChannelAliases[i], stored)) return false;
+  memset(channel.secret, 0, sizeof(channel.secret));
+  memcpy(channel.secret, AliasKeys[i].key, sizeof(AliasKeys[i].key));
+  channel.hash[0] = AliasKeys[i].tag;
+  return true;
 }
 
 // The rule can't match anything until the owner adds a channel it names.
@@ -1036,7 +1067,8 @@ bool NocRules::lacksChannel(const Slot& slot) const {
     return !_host->storesChannel(channel);
   }
   for (size_t i = 0; i < AliasCount; ++i) {
-    if ((slot.content.aliases & (1u << i)) && _host->storedChannelByName(ChannelAliases[i], stored)) return false;
+    if (!(slot.content.aliases & (1u << i))) continue;
+    if (readsUnstored() || _host->storedChannelByName(ChannelAliases[i], stored)) return false;   // read, or stored
   }
   return true;
 }
@@ -1053,8 +1085,11 @@ bool NocRules::matchesChannel(const Slot& slot, const mesh::GroupChannel& channe
   }
   for (size_t i = 0; i < AliasCount; ++i) {
     if (!(slot.content.aliases & (1u << i))) continue;
-    if (_host->storedChannelByName(ChannelAliases[i], stored) &&
-        memcmp(stored.secret, channel.secret, sizeof(channel.secret)) == 0) return true;
+    if (_host->storedChannelByName(ChannelAliases[i], stored)) {
+      if (memcmp(stored.secret, channel.secret, sizeof(channel.secret)) == 0) return true;
+    } else if (aliasUnstored(i, stored) && memcmp(stored.secret, channel.secret, sizeof(channel.secret)) == 0) {
+      return true;
+    }
   }
   return false;
 }

@@ -817,5 +817,125 @@ TEST_F(NocFilterTest, ContentRulesNeverMatchBeforeTheMessageIsRead) {
   EXPECT_EQ(filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, channel, text.data, text.len, nullptr), FILTER_ACT_DROP);
 }
 
+// ------------------------------------------------ alias channels the owner has not stored (card 10a-A1)
+
+namespace {
+struct AliasKey { const char* name; const char* hex; uint8_t tag; };
+// Known answers from a real SHA-256 (the native build's is a stand-in), as the core's table has them.
+const AliasKey PublicKey = {"Public", MESHCORE_PUBLIC_PSK_HEX, 0x11};
+const AliasKey PingKey = {"#ping", "3cae16fd067ba9c32a98be22e9b98525", 0x28};
+
+mesh::GroupChannel keyed(const AliasKey& key) {
+  mesh::GroupChannel channel{};
+  for (int i = 0; i < 16; ++i) {
+    unsigned v;
+    sscanf(key.hex + 2 * i, "%02x", &v);
+    channel.secret[i] = uint8_t(v);
+  }
+  channel.hash[0] = key.tag;
+  return channel;
+}
+
+// A flooded group text on the air, as the key and its tag give it.
+mesh::Packet aliasOnAir(const AliasKey& key, const char* sender, const char* text) {
+  const auto channel = keyed(key);
+  auto packet = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, 0, 1, 2);
+  const auto body = makeGroupText(sender, text);
+  packet.payload[0] = channel.hash[0];
+  packet.payload_len = 1 + mesh::Utils::encryptThenMAC(channel.secret, &packet.payload[1], body.data, body.len);
+  return packet;
+}
+}  // namespace
+
+class NocAliasFilterTest : public NocFilterTest {
+protected:
+  uint32_t revision = Epoch;
+  // Rule 31: a let-through for sender Bob on alias `alias`, ahead of rule 32, a block on all of it.
+  Result feed(uint8_t alias) {
+    return send(all({0xE0, 16, 0x31, 1, 1, alias, 2, 4, '^', 'B', 'o', 'b', 0x0C, 1, 1, 0x0D, 1, 0x10,
+                     0xE0, 7, 0x32, 1, 1, alias, 0x0D, 1, 0x20}), ++revision);
+  }
+  std::string status(int n) {
+    char reply[CLI_REPLY_BUFFER_MAX];
+    handler.formatRuleStatus(std::to_string(n).c_str(), reply);
+    return reply;
+  }
+  uint8_t verdictOf(mesh::Packet packet) { return filter.checkPacket(&packet, millis(), nullptr, 10); }
+};
+
+#if NOC_HOST_JH2
+// Plus and BBN: a rule on an alias reads it with the built-in key while the owner hasn't stored it.
+TEST_F(NocAliasFilterTest, AnAliasRuleReadsAChannelTheOwnerDeletedAndOnlyForTheFeed) {
+  for (const auto& key : {PublicKey, PingKey}) {
+    ASSERT_EQ(feed(key.tag == 0x11 ? 1 : 4), Result::Applied) << key.name;
+    ASSERT_EQ(handler.ruleCount(millis()), 2) << key.name;
+    EXPECT_EQ(verdictOf(aliasOnAir(key, "Alice", "hello")), FILTER_ACT_DROP) << key.name;    // blocked
+    EXPECT_EQ(verdictOf(aliasOnAir(key, "Bob", "hello")), FILTER_ACT_ALLOW) << key.name;     // let through
+    EXPECT_EQ(status(1).find("not-added"), std::string::npos) << status(1);
+    EXPECT_EQ(status(2).find("not-added"), std::string::npos) << status(2);
+    // The key is the feed's alone: core is never offered it.
+    mesh::GroupChannel found[4];
+    EXPECT_EQ(filter.searchChannelsByHash(keyed(key).hash, found, 4), 0) << key.name;
+  }
+}
+
+// Check 2: the owner's rules, the scorer and the counters see a message on such a channel as unread.
+TEST_F(NocAliasFilterTest, TheOwnerStillSeesTheChannelAsUnread) {
+  filter.setSpamMode(2);
+  FilterRule* own = filter.addRule();
+  ASSERT_NE(own, nullptr);
+  own->type_mask = FILTER_TYPE_GRP_TXT;
+  own->action = FILTER_ACT_DROP;
+  strcpy(own->text, "hello");
+  const uint32_t scored = filter.getSpamScored();
+  ASSERT_EQ(feed(1), Result::Applied);
+  EXPECT_EQ(verdictOf(aliasOnAir(PublicKey, "Alice", "hello")), FILTER_ACT_DROP);   // the feed's block
+  EXPECT_EQ(own->hits, 0u);                       // the owner's text rule never saw the message
+  EXPECT_EQ(filter.getSpamScored(), scored);      // nor did the scorer
+  EXPECT_EQ(verdictOf(aliasOnAir(PublicKey, "Bob", "hello")), FILTER_ACT_ALLOW);   // the owner's rule can't drop it
+  EXPECT_EQ(own->hits, 0u);
+}
+
+// Check 6, first half: the owner's let-through on Public (stored) still spares what a feed block on
+// alias 01 would drop, and the feed's block never counts it.
+TEST_F(NocAliasFilterTest, AnOwnersLetThroughOnPublicStillSparesTrafficTheFeedBlocks) {
+  ASSERT_NE(filter.addChannel("Public", MESHCORE_PUBLIC_PSK_HEX), nullptr);
+  expectOk(filter, "add chan=Public sender=^Carol action=forward");
+  ASSERT_EQ(send(all({0xE0, 7, 0x32, 1, 1, 1, 0x0D, 1, 0x20}), ++revision), Result::Applied);
+  const auto channel = channelFromStore(filter, filter.indexOfChannel("Public"));
+  auto packet = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  const auto carol = makeGroupText("Carol", "hi");
+  const auto alice = makeGroupText("Alice", "hi");
+  EXPECT_EQ(filter.checkContent(&packet, PAYLOAD_TYPE_GRP_TXT, channel, carol.data, carol.len, nullptr), FILTER_ACT_FORWARD);
+  EXPECT_EQ(handler.hitsAt(0), 0u);   // the feed's block saw nothing of Carol
+  EXPECT_EQ(filter.checkContent(&packet, PAYLOAD_TYPE_GRP_TXT, channel, alice.data, alice.len, nullptr), FILTER_ACT_DROP);
+  EXPECT_EQ(handler.hitsAt(0), 1u);
+}
+
+// Check 6, second half: on an alias channel the owner hasn't stored, a rule of the owner's that
+// decides at the packet level (no content to read) comes before any feed rule.
+TEST_F(NocAliasFilterTest, AnOwnersPacketRuleDecidesBeforeTheFeedOnAnUnstoredAliasChannel) {
+  ASSERT_EQ(feed(1), Result::Applied);
+  expectOk(filter, "add type=txt action=forward");
+  EXPECT_EQ(verdictOf(aliasOnAir(PublicKey, "Alice", "hello")), FILTER_ACT_FORWARD);   // the feed's block never ran
+  EXPECT_EQ(handler.hitsAt(0), 0u);
+  EXPECT_EQ(handler.hitsAt(1), 0u);
+  filter.clearRules();
+  expectOk(filter, "add type=txt action=drop");
+  EXPECT_EQ(verdictOf(aliasOnAir(PublicKey, "Bob", "hello")), FILTER_ACT_DROP);        // the let-through never ran
+  EXPECT_EQ(handler.hitsAt(0), 0u);
+  EXPECT_EQ(handler.hitsAt(1), 0u);
+}
+#else
+// Minimal (check 3): the same feed is accepted, and matches nothing until the owner adds the channel.
+TEST_F(NocAliasFilterTest, OnMinimalAnAliasRuleOnADeletedChannelIsAcceptedAndMatchesNothing) {
+  ASSERT_EQ(feed(1), Result::Applied);
+  ASSERT_EQ(handler.ruleCount(millis()), 2);
+  EXPECT_EQ(verdictOf(aliasOnAir(PublicKey, "Alice", "hello")), FILTER_ACT_ALLOW);
+  EXPECT_EQ(verdictOf(aliasOnAir(PublicKey, "Bob", "hello")), FILTER_ACT_ALLOW);
+  EXPECT_NE(status(2).find("channel=not-added"), std::string::npos) << status(2);
+}
+#endif
+
 }  // namespace
 #endif  // NOC_HAS_FILTER
