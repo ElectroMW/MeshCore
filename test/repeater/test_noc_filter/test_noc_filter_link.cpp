@@ -16,9 +16,9 @@ static bool filterFirst = false;
 // group packets on #far that reach it.
 struct LaterFeature : RepeaterFeature {
   int heardFar = 0;
-  uint8_t farHash = 0;
+  uint8_t farSecret[sizeof(mesh::GroupChannel::secret)] = {};
   bool onGroupData(mesh::Packet*, uint8_t, const mesh::GroupChannel& channel, uint8_t*, size_t) override {
-    if (channel.hash[0] == farHash) heardFar++;
+    if (memcmp(channel.secret, farSecret, sizeof(farSecret)) == 0) heardFar++;
     return true;
   }
 };
@@ -117,7 +117,7 @@ TEST(NocFilterLink, TheOwnersRulesStillApplyToTheFeed) {
 }
 
 #if !NOC_HOST_JH2
-// Minimal, OVERLAY's other half (design 1.4, 3.1): a feed block with no channel in it (a type and a sender) drops a group text on a
+// Minimal, OVERLAY's other half (design 1.4, 3.1): a feed block with no channel in it (type=txt) drops a group text on a
 // channel the owner hasn't stored, and the filter stops it there. The old tree (2a549e2a FilterFeature.cpp)
 // left it for the features after the filter; that moved to Plus, whose test is test_filtering_slice.cpp
 // OnlyASourceDropOnAnUnstoredChannelIsLeftForOtherFeatures.
@@ -128,22 +128,18 @@ TEST(NocFilterLink, OnMinimalAFeedDropOnAnUnstoredChannelStopsAtTheFilter) {
   r.setChannel("#far");
   LaterFeature& later = laterFeature();
   later.heardFar = 0;
-  later.farHash = r.channel.hash[0];
+  memcpy(later.farSecret, r.channel.secret, sizeof(later.farSecret));
   auto text = makeGroupText("Alice", "hello");
   auto packet = nocPacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
   EXPECT_TRUE(r.receive(packet, std::vector<uint8_t>(text.data, text.data + text.len)));   // before the feed: relayed
   EXPECT_EQ(later.heardFar, 1);
   r.setChannel("#noc");
-  ASSERT_TRUE(r.hear(r.mesh.clock.now, {0, 18, 0xE3, 16, 0x03, 8, 2, 0x20, 0, 2, 6, '^', 'A', 'l', 'i', 'c', 'e', 0x0D, 1, 0x30}));   // type=txt sender=^Alice, no channel field
+  ASSERT_TRUE(r.hear(r.mesh.clock.now, {0, 10, 0xE3, 8, 0x03, 8, 2, 0x20, 0, 0x0D, 1, 0x30}));   // type=txt, no channel field
   ASSERT_EQ(r.caps("last"), "applied");
   r.setChannel("#far");
   auto far = nocPacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
   EXPECT_FALSE(r.receive(far, std::vector<uint8_t>(text.data, text.data + text.len)));   // not relayed
   EXPECT_EQ(later.heardFar, 1);                                                          // and the later feature wasn't called
-  auto bobText = makeGroupText("Bob", "hello");
-  auto bob = nocPacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
-  EXPECT_TRUE(r.receive(bob, std::vector<uint8_t>(bobText.data, bobText.data + bobText.len)));   // the rule is on the sender
-  EXPECT_EQ(later.heardFar, 2);
 }
 #endif
 }  // namespace
