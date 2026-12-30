@@ -1875,6 +1875,33 @@ TEST(NocSchema1, CapsNamesTheHostAndEachKindBitAgreesWithOneRuleOfThatKind) {
 
 // ---------------------------------------------------------------- Schema 2 (design 10a §3.1 to §3.3)
 #if NOC_HOST_JH2
+// Restored on noc_schema2 (card 10a-7c, design 10a section 6.1): Minimal reads no channel only another
+// feature holds (the overlay channels left it with 409dae37), Schema 2 does.
+TEST(NocTargeting, AFeedRuleStopsTheRelayButNotTheBotOnAChannelTheOwnerDoesNotStore) {
+  const auto packet = Node::text("#bots", "Ann", "the same words again and again");
+  const uint8_t t = tagOf("#bots");
+  const Bytes block(packet.payload + 19, packet.payload + 23);
+  struct { Bytes rule; bool relayed; } cases[] = {
+    {record(0xE0, 1, tag(t) + field(0x19, Bytes{4} + block)), false},
+    {record(0xE3, 1, GroupKinds + tag(t) + field(0x19, Bytes{4} + block)), false},
+    {record(0xE0, 1, field(7, str("#bots")) + field(2, str("Ann"))), false},
+    {record(0xE0, 1, tag(t) + Slow + allow(0, 1, 1)), false},
+    {record(0xE0, 1, tag(t) + CountOnly), true},
+    {record(0xE0, 1, tag(t) + spare({})), true},                       // the bot's key reads it
+    {record(0xE3, 1, GroupKinds + field(0x0B, {0x10}) + spare({})), true},
+  };
+  for (const auto& c : cases) {
+    Node r;
+    listener.name = "#bots";
+    ASSERT_EQ(r.feed(c.rule), "applied");
+    if (c.rule[6] == 4) r.relays(packet);                              // the one the allowance lets through
+    listener.heard = 0;
+    EXPECT_EQ(r.relays(packet), c.relayed) << (&c - cases);
+    EXPECT_EQ(listener.heard, 1) << (&c - cases);
+    listener.name = "";
+  }
+}
+
 // §3.1: a Schema 1 part applies here as on Schema 1, and the one Schema 1 refuses, a let-through on
 // #vec-one which the owner hasn't added, is applied: the channel is read with its name's key.
 TEST(NocSchema2, TheLetThroughPartSchema1RefusesIsAppliedHere) {
