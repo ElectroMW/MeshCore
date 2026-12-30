@@ -84,6 +84,9 @@ struct NocRig {
     admin.permissions = PERM_ACL_ADMIN;
     setChannel("#noc");
     if (!settings.empty()) fs.files["/noc_cfg"] = settings;
+#if NOC_HAS_FILTER
+    mesh.features = &features;
+#endif
     features.begin(mesh, &fs);
   }
   ~NocRig() {
