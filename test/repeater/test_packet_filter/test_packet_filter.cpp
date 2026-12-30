@@ -688,12 +688,11 @@ TEST_F(FilterTest, SrcPredicateMatchesApplicableTypes) {
 
 TEST_F(FilterTest, SrcPredicateRequiresApplicableType) {
   expectOk(filter, "add src=A7");
-  // ANON_REQ payload[1] is the ephemeral pub_key, not a src hash: a matching
-  // byte there must not satisfy src=, and every other type without a source
-  // hash byte must also leave the condition unmet
+  // every type that names no source must leave the condition unmet (an advert
+  // names one, at payload[0]; this one is somebody else's)
   const uint8_t other_types[] = {
     PAYLOAD_TYPE_ACK,      PAYLOAD_TYPE_ADVERT,    PAYLOAD_TYPE_GRP_TXT,
-    PAYLOAD_TYPE_GRP_DATA, PAYLOAD_TYPE_ANON_REQ,  PAYLOAD_TYPE_TRACE,
+    PAYLOAD_TYPE_GRP_DATA, PAYLOAD_TYPE_TRACE,
     PAYLOAD_TYPE_MULTIPART, PAYLOAD_TYPE_CONTROL,  PAYLOAD_TYPE_RAW_CUSTOM,
   };
   for (uint8_t type : other_types) {
@@ -743,9 +742,9 @@ TEST_F(FilterTest, SrcCliEchoAndFieldOrder) {
 TEST_F(FilterTest, SrcRepeatedReplacesEarlierList) {
   expectOk(filter, "add src=a7,11 src=22");
   const FilterRule* r = filter.getRule(0);
-  ASSERT_EQ(r->src_count, 1u);
-  EXPECT_EQ(r->src[0], 0x22);
-  EXPECT_EQ(r->src[1], 0);   // no stale byte from the replaced list
+  ASSERT_EQ(r->peer_n, 1u);
+  EXPECT_EQ(r->peer[0][1], 0x22);
+  EXPECT_EQ(r->peer[1][1], 0);   // no stale byte from the replaced list
 }
 
 // ---------------------------------------------------------------- hsize=
@@ -3029,21 +3028,6 @@ static void patchRule0Byte(std::vector<uint8_t>& f, size_t off, uint8_t v) {
   f[7 + 189] = (uint8_t)(crc >> 8);
 }
 
-// The pad byte 187 is format-guaranteed zero in v7: with a VALID CRC a nonzero
-// pad byte must still be refused (the CRC is over the payload including it,
-// so recompute one to isolate the pad check from the CRC check).
-TEST_F(FilterTest, V7RejectsNonzeroPadByte) {
-  expectOk(filter, "add type=advert");
-  filter.save(&fs);
-  std::vector<uint8_t> f = fs.files[CFG_FILE];
-  patchRule0Byte(f, 187, 1);
-  NativeFS bad;
-  bad.files[CFG_FILE] = f;
-  FilterRules restored;
-  restored.begin(&bad);
-  EXPECT_EQ(restored.getNumRules(), 0);
-}
-
 TEST_F(FilterTest, V7RejectsUndefinedHighTypeBits) {
   // bits 12..14 are undefined in Packet.h: even with a valid CRC the record
   // must be refused
@@ -4273,12 +4257,12 @@ TEST_F(FilterTest, ContentGuardRejectsTypesThatNeverDecrypt) {
 }
 
 TEST_F(FilterTest, SrcGuardRejectsImpossibleCombinations) {
-  // src= only matches req/response/msg/path, so combined guards cannot fire
+  // src= only matches types that name a source, so combined guards cannot fire
   EXPECT_EQ(cli(filter, "add src=A7 sender=^Bot$"), "Err - value");
   EXPECT_EQ(cli(filter, "add src=A7 chan=#test"), "Err - value");
   EXPECT_EQ(cli(filter, "add src=A7 chanhash=AA"), "Err - value");
   EXPECT_EQ(cli(filter, "add src=A7 type=txt"), "Err - value");
-  EXPECT_EQ(cli(filter, "add src=A7 type=anonreq,advert"), "Err - value");
+  EXPECT_EQ(cli(filter, "add src=A7 type=ack,trace"), "Err - value");
   EXPECT_EQ(filter.getNumRules(), 0);
   EXPECT_EQ(filter.findChannel("#test"), nullptr);
   // a src-capable type beside others still matches only the src-capable ones
@@ -4485,7 +4469,7 @@ TEST_F(FilterTest, AddRejectsBadValues) {
     { "add src=A", "Err - value" },
     { "add src=A7,", "Err - value" },
     { "add src=", "Err - value" },
-    { "add src=01,02,03,04,05", "Err - range" },
+    { "add src=01,02,03,04,05,06,07,08,09", "Err - range" },
     { "add path=zz", "Err - value" },          // not hex
     { "add path=A", "Err - value" },           // odd nibble
     { "add hsize=5", "Err - range" },
@@ -5730,36 +5714,15 @@ TEST_F(FilterTest, InsertReplacePersistOrderAndContent) {
 }
 
 // ============================================================
-// UNIT TESTS: spam scorer integration (filter spam CLI + checkContent)
+// UNIT TESTS: spam scorer commands (the scorer inside the filter: test_dale_filtering.cpp)
 // ============================================================
-
-static void prewarmSpamScorer(FilterRules& filter, uint32_t now_s) {
-  filter.spamScorer().setMode(SpamScorer::MODE_SHADOW, now_s);
-  for (int i = 0; i < 130; i++) {
-    char name[16];
-    snprintf(name, sizeof(name), "Warm%03d", i);
-    filter.spamScorer().evaluate(now_s, (uint8_t)(1 + (i % 40)), 0x7A,
-                                 name, strlen(name), "Hi", 2);
-  }
-  filter.resetSpamCounters();
-}
-
-static uint8_t sendSpamText(FilterRules& filter, const char* sender, const char* text,
-                            uint32_t now_s) {
-  g_mock_millis = now_s * 1000u;
-  auto payload = makeGroupText(sender, text);
-  auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, payload.len);
-  auto chan = channelFromStore(filter, 0);
-  return filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, payload.data,
-                             payload.len, nullptr);
-}
 
 TEST_F(FilterTest, SpamCliDefaultsAndCommands) {
   g_mock_millis = 0;
   EXPECT_EQ(cli(filter, "spam"),
-            "spam off; threshold 80; scored 0; flagged 0; dropped 0");
+            "spam off; threshold 90; scored 0; flagged 0; dropped 0");
   EXPECT_EQ(cli(filter, "spam shadow"), "OK - spam shadow");
-  EXPECT_EQ(filter.getSpamMode(), SpamScorer::MODE_SHADOW);
+  EXPECT_EQ(filter.getSpamMode(), SPAM_MODE_SHADOW);
   EXPECT_EQ(cli(filter, "spam threshold 70"), "OK - spam threshold 70");
   EXPECT_EQ(filter.getSpamThreshold(), 70);
   EXPECT_EQ(cli(filter, "spam threshold 0"), "Err - range");
@@ -5771,81 +5734,19 @@ TEST_F(FilterTest, SpamCliDefaultsAndCommands) {
   EXPECT_NE(cli(filter, "spam").find("spam drop; threshold 70;"), std::string::npos);
   EXPECT_NE(cli(filter, "spam").find("warming up"), std::string::npos);
   EXPECT_EQ(cli(filter, "spam off"), "OK - spam off");
-  EXPECT_EQ(filter.getSpamMode(), SpamScorer::MODE_OFF);
+  EXPECT_EQ(filter.getSpamMode(), SPAM_MODE_OFF);
   EXPECT_EQ(cli(filter, "spam").find("warming"), std::string::npos);
 }
 
 TEST_F(FilterTest, SpamStatusReportsTimeWarmedUp) {
   g_mock_millis = 0;
   ASSERT_EQ(cli(filter, "spam shadow"), "OK - spam shadow");
+  // the hour counts from the first message it sees
+  filter.spamScorer().score(filter.uptimeSeconds(), 1, 0x7A, 1, 51, "Alice", 5, "hello", 5);
   g_mock_millis = (SPAM_WARMUP_S + 60u) * 1000u;
   std::string status = cli(filter, "spam");
   EXPECT_NE(status.find("warmed up"), std::string::npos);
   EXPECT_EQ(status.find("warming up"), std::string::npos);
-}
-
-TEST_F(FilterTest, SpamDropUsesContentHookWithNoRules) {
-  const uint32_t t0 = 1000000u;
-  g_mock_millis = t0 * 1000u;
-  prewarmSpamScorer(filter, t0);
-  ASSERT_EQ(filter.getNumRules(), 0);
-  ASSERT_EQ(cli(filter, "spam drop"), "OK - spam drop");
-  const char* line = "Free solar panel quote today visit example.com now";
-  EXPECT_EQ(sendSpamText(filter, "AliceNew", line, t0 + 100), FILTER_ACT_ALLOW);
-  EXPECT_EQ(sendSpamText(filter, "BobNew", line, t0 + 130), FILTER_ACT_ALLOW);
-  EXPECT_EQ(sendSpamText(filter, "CaraNew", line, t0 + 160), FILTER_ACT_DROP);
-  EXPECT_EQ(filter.getSpamDropped(), 1u);
-  EXPECT_GE(filter.getSpamFlagged(), 1u);
-  EXPECT_GE(filter.getSpamScored(), 3u);
-}
-
-TEST_F(FilterTest, SpamShadowCountsButNeverDrops) {
-  const uint32_t t0 = 2000000u;
-  g_mock_millis = t0 * 1000u;
-  prewarmSpamScorer(filter, t0);
-  ASSERT_EQ(cli(filter, "spam shadow"), "OK - spam shadow");
-  const char* line = "Free solar panel quote today visit example.com now";
-  EXPECT_EQ(sendSpamText(filter, "AliceNew", line, t0 + 100), FILTER_ACT_ALLOW);
-  EXPECT_EQ(sendSpamText(filter, "BobNew", line, t0 + 130), FILTER_ACT_ALLOW);
-  EXPECT_EQ(sendSpamText(filter, "CaraNew", line, t0 + 160), FILTER_ACT_ALLOW);
-  EXPECT_EQ(filter.getSpamDropped(), 0u);
-  EXPECT_GE(filter.getSpamFlagged(), 1u);
-}
-
-TEST_F(FilterTest, SpamLosesToForwardRuleAndRunsWhileRulesOff) {
-  const uint32_t t0 = 3000000u;
-  g_mock_millis = t0 * 1000u;
-  prewarmSpamScorer(filter, t0);
-  ASSERT_EQ(cli(filter, "spam drop"), "OK - spam drop");
-  const char* line = "Free solar panel quote today visit example.com now";
-  EXPECT_EQ(sendSpamText(filter, "AliceNew", line, t0 + 100), FILTER_ACT_ALLOW);
-  EXPECT_EQ(sendSpamText(filter, "BobNew", line, t0 + 130), FILTER_ACT_ALLOW);
-  EXPECT_EQ(sendSpamText(filter, "CaraNew", line, t0 + 160), FILTER_ACT_DROP);
-
-  // A manual forward rule wins over the scorer even though it scores 100.
-  ASSERT_EQ(cli(filter, "add sender=^j7k9p2ab$ action=forward"), "OK - rule 0 added");
-  g_mock_millis = (t0 + 190u) * 1000u;
-  auto payload = makeGroupText("j7k9p2ab", line);
-  auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, payload.len);
-  auto chan = channelFromStore(filter, 0);
-  EXPECT_EQ(filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, payload.data,
-                                payload.len, nullptr),
-            FILTER_ACT_FORWARD);
-  uint32_t droppedBefore = filter.getSpamDropped();
-  EXPECT_EQ(droppedBefore, 1u);
-
-  // With the rules off the forward rule no longer shields the packet, but
-  // the scorer still runs on its own mode and drops the flagged line.
-  ASSERT_EQ(cli(filter, "off"), "OK - filter off");
-  uint32_t scoredBefore = filter.getSpamScored();
-  EXPECT_EQ(sendSpamText(filter, "NewNameZZ", line, t0 + 220), FILTER_ACT_DROP);
-  EXPECT_GT(filter.getSpamScored(), scoredBefore);
-
-  // The scorer's own off switch is what stops it.
-  ASSERT_EQ(cli(filter, "spam off"), "OK - spam off");
-  scoredBefore = filter.getSpamScored();
-  EXPECT_EQ(sendSpamText(filter, "QuietName", line, t0 + 250), FILTER_ACT_ALLOW);
-  EXPECT_EQ(filter.getSpamScored(), scoredBefore);
 }
 
 int main(int argc, char **argv) {

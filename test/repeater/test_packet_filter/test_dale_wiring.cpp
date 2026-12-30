@@ -55,7 +55,7 @@ struct Node {
   RepeaterFeature& filter_f = filterFeature();
   RepeaterFeature& traffic_f = trafficFeature();
   FilterRules& filter = filterRules();
-  Node() { g_mock_millis = 1000; filter.setForwardingPaused(false, 1000); start(); }
+  Node() { g_mock_millis = 1000; start(); }   // card 10a-6b: no forwarding pause in this build (BBN only)
   ~Node() { wipe(); }
   void wipe() {   // the features are single instances, so put back what a test changed
     for (const char* c : { "qos off", "req off", "req threshold 90", "req budget 30", "filter clear", "filter spam default",
@@ -75,7 +75,9 @@ struct Node {
   void restart() { settle(); start(); }
   void settle() {
     for (int i = 0; i < 20; i++) { g_mock_millis += 1000; loop(); }
+#if FORK_HAS_SAVE_REPORT   // card 10a-6b: savePending() comes with fix/settings-damage (BBN)
     EXPECT_FALSE(store->savePending());
+#endif
   }
   void loop() { store->loop(&fs); filter_f.loop(&fs); traffic_f.loop(&fs); }
   std::string cmd(const char* c) {
@@ -426,7 +428,7 @@ TEST(SettingsFiles, OneFromTodaysSchema02LoadsWithoutLoss) {
   EXPECT_EQ(n.cmd("filter").substr(0, 42), "on; rules 6/32; chans 2/32; ratelimit adve");
   EXPECT_EQ(f.getAdvertRatelimit(), 36);
   EXPECT_NE(f.findChannel("#ops"), nullptr);
-  EXPECT_EQ(f.forwardingKeyCount(), 1);
+  // card 10a-6b: the file's forwarding key is the pause's (BBN only); this build skips it
   EXPECT_EQ(f.getSpamMode(), SPAM_MODE_SHADOW);
   EXPECT_EQ(f.getSpamThreshold(), 70);
   EXPECT_TRUE(f.spamFeedEnabled());
@@ -456,7 +458,9 @@ TEST(SettingsFiles, OneFromTodaysSchema02LoadsWithoutLoss) {
     EXPECT_EQ(it->second, g.second) << "group " << g.first;
   }
   auto fa = fields(before.find(1)->second), fb = fields(after.find(1)->second);
-  for (uint16_t id : { 1, 3, 5, 6, 7, 0x8000, 0x8001 }) {
+  // card 10a-6b: 0x8000 (the pause's forwarding key) is BBN's; this build doesn't keep it
+  EXPECT_EQ(fb.count(0x8000), 0u);
+  for (uint16_t id : { 1, 3, 5, 6, 7, 0x8001 }) {
     ASSERT_EQ(fa.count(id), fb.count(id)) << id;
     for (auto a = fa.lower_bound(id), b = fb.lower_bound(id); a != fa.upper_bound(id); ++a, ++b) EXPECT_EQ(a->second, b->second) << id;
   }
@@ -522,6 +526,9 @@ TEST(LearnedFiles, RoomIsKeptForTheSettings) {
   EXPECT_TRUE(learnedFits(need - 28, 0, 8208, 28, 1584));        // the settings' own blocks are reused by a save
 }
 
+// card 10a-6b: only a build whose settings store reports failed saves (fix/settings-damage,
+// BBN) makes room this way (design 10a §5.4).
+#if FORK_HAS_SAVE_REPORT
 TEST(LearnedFiles, NamesAreRemovedWhenTheSettingsCannotBeSaved) {
   Node n;
   n.cmd("filter spam shadow");
@@ -537,6 +544,7 @@ TEST(LearnedFiles, NamesAreRemovedWhenTheSettingsCannotBeSaved) {
   EXPECT_FALSE(n.store->savePending());
   EXPECT_GE(n.filter.spamNamesNextSaveS(), 3600u);   // and it stays away for a good while
 }
+#endif
 
 // Counts the times the name memory's file is written, by watching what is in it.
 struct NameWrites {

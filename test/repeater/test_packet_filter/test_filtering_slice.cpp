@@ -127,7 +127,7 @@ TEST(FilteringSlice, FreshNodeRepliesMatchInventory2bR) {
   EXPECT_EQ(run(f, ""), "on; rules 0/32; chans 1/32; ratelimit advert 0h; cache 0; limiter 0; aborted 0");
   EXPECT_EQ(run(f, "chan list").substr(0, 9), "0:Public:");
   EXPECT_EQ(run(f, "list"), "no rules");
-  EXPECT_EQ(run(f, "spam"), "spam off; threshold 80; scored 0; flagged 0; dropped 0");
+  EXPECT_EQ(run(f, "spam"), "spam off; threshold 90; scored 0; flagged 0; dropped 0");
   EXPECT_EQ(run(f, "ratelimit"), "ratelimit advert 0h; cache 0");
   EXPECT_EQ(run(f, "get 0"), "Err - not found");
 }
@@ -161,8 +161,8 @@ TEST(FilteringSlice, DefaultsAndRangesMatchInventory2b) {
   EXPECT_EQ(run(f, "add snr=8192"), "Err - value");
   EXPECT_EQ(run(f, "add hsize=4").substr(0, 2), "OK");
   EXPECT_EQ(run(f, "add hsize=5"), "Err - range");
-  EXPECT_EQ(run(f, "add src=01,02,03,04").substr(0, 2), "OK");
-  EXPECT_EQ(run(f, "add src=01,02,03,04,05"), "Err - range");
+  EXPECT_EQ(run(f, "add src=01,02,03,04,05,06,07,08").substr(0, 2), "OK");
+  EXPECT_EQ(run(f, "add src=01,02,03,04,05,06,07,08,09"), "Err - range");
   // (the inventory says 31 and 63 characters; both builds, before and after, take 29 of plain
   // characters, because the pattern is compiled into a small buffer)
   EXPECT_EQ(run(f, "add sender=11111111111111111111111111111").substr(0, 2), "OK");
@@ -173,7 +173,7 @@ TEST(FilteringSlice, DefaultsAndRangesMatchInventory2b) {
   EXPECT_EQ(run(f, "add prob=101"), "Err - range");
   EXPECT_EQ(run(f, "add throttle=65535").substr(0, 2), "OK");
   EXPECT_EQ(run(f, "add throttle=65536"), "Err - range");
-  // S1 / S2 spam scorer: off, threshold 80, 1..100
+  // S1 / S2 spam scorer: off, threshold 90, 1..100
   EXPECT_EQ(run(f, "spam threshold 1"), "OK - spam threshold 1");
   EXPECT_EQ(run(f, "spam threshold 100"), "OK - spam threshold 100");
   EXPECT_EQ(run(f, "spam threshold 0"), "Err - range");
@@ -446,7 +446,9 @@ TEST(FilteringSlice, UnsupportedMarkSurvivesALongRuleBeingCutShort) {
                    "snr=[-10,5.5] sender=aaaaaaaaaaaaaaaaaaaaaaa text=bbbbbbbbbbbbbbbbbbbbbbbbbbbbb prob=50 throttle=3")
                 .substr(0, 2), "OK");
   strcpy(f.getRule(0)->regions, "TestNorth,TestSouth");   // too long to type in one command
-  f.getRule(0)->src_count = 4;
+  f.getRule(0)->ext = FILTER_EXT_SRC;
+  f.getRule(0)->peer_n = 4;
+  for (int i = 0; i < 4; i++) f.getRule(0)->peer[i][0] = 1;
   setRssiWeakerThan70(f.getRule(0));
   std::string get = run(f, "get 0"), list = run(f, "list");
   EXPECT_NE(get.find(".."), std::string::npos) << "the rule was meant to be too long: " << get;

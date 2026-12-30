@@ -57,7 +57,13 @@ void FilterRules::resetToDefaults() {
   last_millis = millis();   // the accumulator starts from the boot clock
   limiter.reset();
   dead_pair_carried = 0;
-  spam.resetAll();
+  spam_feed = false;
+  own_spam_mode = SPAM_DEFAULT_MODE;
+  own_spam_threshold = SPAM_DEFAULT_THRESHOLD;
+  spam_mode_chosen = spam_threshold_chosen = false;
+  spam.setMode(own_spam_mode);
+  spam.setThreshold(own_spam_threshold);
+  resetSpamCounters();
   budget_aborts = 0;
   air_saved_ms = 0;
   air_evaluated_ms = 0;
@@ -66,10 +72,6 @@ void FilterRules::resetToDefaults() {
 
 FilterRules::FilterRules() {
   resetToDefaults();
-}
-
-uint32_t FilterRules::uptimeSeconds() {
-  return (uint32_t)(uptimeMillis(millis()) / 1000UL);
 }
 
 void FilterRules::begin(FILESYSTEM* fs) {
@@ -86,9 +88,10 @@ void FilterRules::loop(FILESYSTEM* fs) {
   // Keep the monotonic clock moving even when nothing else does: an idle
   // repeater still has to notice the 32-bit wrap, and it gets at least one loop
   // per 49.7 days without trying.
-  uint64_t now_ms = uptimeMillis(millis());
-  (void)now_ms;
+  const uint64_t now_ms = uptimeMillis(millis());
+  if (spam_feed) refreshSpamPolicy(now_ms);   // a lease may have ended
   if (!fork_managed && save_flag.due()) save(fs);
+  loopLearned(fs);
 }
 
 // ---------------------------------------------------------------- enable / stats
@@ -99,6 +102,61 @@ void FilterRules::setEnabled(bool on) {
     enabled = on;
     markDirty();
   }
+}
+
+// ---------------------------------------------------------------- spam policy
+//
+// The owner's own choice always wins. Once the owner has set the mode, "off"
+// included, an overlay changes nothing at all: not the mode, and not the
+// threshold the owner's mode runs with. An owner who set only a threshold
+// keeps it. This is decided here and not by the overlay, so nothing an overlay
+// answers can get round it.
+void FilterRules::effectiveSpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const {
+  mode = own_spam_mode;
+  threshold = own_spam_threshold;
+  if (!spam_feed || !policy_source || spam_mode_chosen) return;
+  uint8_t asked_mode = mode, asked_threshold = threshold;
+  policy_source->applySpamPolicy(now, asked_mode, asked_threshold);
+  if (asked_mode > mode && asked_mode <= SPAM_MODE_DROP) mode = asked_mode;
+  if (!spam_threshold_chosen && asked_threshold >= 1 && asked_threshold <= 100) threshold = asked_threshold;
+}
+
+void FilterRules::refreshSpamPolicy(uint64_t now) {
+  uint8_t mode, threshold;
+  effectiveSpamPolicy(now, mode, threshold);
+  if (spam.getMode() == mode && spam.getThreshold() == threshold) return;
+  spam.setMode(mode);   // off frees what it learned; the saved copy stays
+  spam.setThreshold(threshold);
+  clearContentVerdict();
+}
+
+void FilterRules::setSpamMode(uint8_t m) {
+  own_spam_mode = m <= SPAM_MODE_DROP ? m : SPAM_MODE_OFF;
+  spam_mode_chosen = true;
+  refreshSpamPolicy(uptimeMillis(millis()));
+  markDirty();
+}
+
+void FilterRules::setSpamThreshold(uint8_t t) {
+  own_spam_threshold = t < 1 ? 1 : (t > 100 ? 100 : t);
+  spam_threshold_chosen = true;
+  refreshSpamPolicy(uptimeMillis(millis()));
+  markDirty();
+}
+
+void FilterRules::setSpamDefault() {
+  own_spam_mode = SPAM_DEFAULT_MODE;
+  own_spam_threshold = SPAM_DEFAULT_THRESHOLD;
+  spam_mode_chosen = spam_threshold_chosen = false;
+  refreshSpamPolicy(uptimeMillis(millis()));
+  markDirty();
+}
+
+void FilterRules::setSpamFeed(bool on) {
+  spam_feed = on;
+  if (!on && policy_source) policy_source->clearSpamPolicy();
+  refreshSpamPolicy(uptimeMillis(millis()));
+  markDirty();
 }
 
 bool FilterRules::needsRssi() const {
@@ -249,7 +307,7 @@ void FilterRules::delChannel(int idx) {
 int FilterRules::searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel dest[], int max_matches) {
   // Rules off with spam off: behave like stock (no channel DB). With spam on
   // the store still supplies keys so group traffic decrypts and can be scored.
-  if (!enabled && spam.getMode() == SpamScorer::MODE_OFF) return 0;
+  if (!enabled && spam.getMode() == SPAM_MODE_OFF) return 0;
   int n = 0, i = 0;
   for (; i < num_channels && n < max_matches; i++) {
     if (channels[i].name[0] == 0) continue;   // null-key guard (same as BaseChatMesh)
@@ -440,6 +498,25 @@ static uint16_t ruleTypeMask(const FilterRule* r) {
   return (uint16_t)r->type_mask | ((uint16_t)r->type_mask_hi << 8);
 }
 
+// src=/dst=/peer=: is one of the rule's node IDs the packet's source or
+// destination? Only the types of FILTER_TYPE_SRC_MASK name a node in the clear.
+// A datagram carries ONE byte of each hash, so there a longer ID is compared
+// by its first byte; an advert or an anonymous request carries the sender's
+// whole public key, and up to four bytes are compared. An advert has no
+// destination. The shortest of these packets is far longer than 5 bytes.
+static bool peerMatches(const FilterRule* r, const mesh::Packet* pkt, uint8_t payload_type) {
+  if (!(FILTER_TYPE_SRC_MASK & (1 << payload_type)) || pkt->payload_len < 5) return false;
+  const bool advert = payload_type == PAYLOAD_TYPE_ADVERT;
+  const uint8_t* src = &pkt->payload[advert ? 0 : 1];
+  const uint8_t src_n = (advert || payload_type == PAYLOAD_TYPE_ANON_REQ) ? 4 : 1;
+  for (uint8_t i = 0; i < r->peer_n; i++) {
+    const uint8_t* id = r->peer[i];   // byte count, then the bytes
+    if ((r->ext & FILTER_EXT_SRC) && memcmp(src, &id[1], id[0] < src_n ? id[0] : src_n) == 0) return true;
+    if ((r->ext & FILTER_EXT_DST) && !advert && id[1] == pkt->payload[0]) return true;
+  }
+  return false;
+}
+
 // Evaluate the packet-level predicates of one rule (shared by both phases).
 static bool ruleMatchesPacket(const FilterRule* r, const mesh::Packet* pkt, uint8_t payload_type,
                               const RegionEntry* region, int32_t rssi_dbm, bool rssi_known) {
@@ -468,17 +545,6 @@ static bool ruleMatchesPacket(const FilterRule* r, const mesh::Packet* pkt, uint
 
   if (r->rssi.flags != 0 && (!rssi_known || !intervalMatches(r->rssi, rssi_dbm))) return false;
 
-  if (r->src_count > 0) {               // src= predicate: match the src-hash byte
-    // payload[1] is the src hash only on these types; everywhere else (and on
-    // ANON_REQ, whose payload[1] is the ephemeral pub_key) there is no source
-    // hash to test, so the condition does not match
-    if ((FILTER_TYPE_SRC_MASK & (1u << payload_type)) == 0 || pkt->payload_len < 2) return false;
-    bool hit = false;
-    for (int i = 0; i < r->src_count; i++)
-      if (r->src[i] == pkt->payload[1]) { hit = true; break; }
-    if (!hit) return false;
-  }
-
   if (r->hash_size_mask != 0 &&
       !(r->hash_size_mask & (1 << (pkt->getPathHashSize() - 1)))) return false;
 
@@ -489,6 +555,8 @@ static bool ruleMatchesPacket(const FilterRule* r, const mesh::Packet* pkt, uint
 
   if (r->path.count > 0 && !pathMatches(r, pkt)) return false;
 
+  if ((r->ext & FILTER_EXT_PEER) && !peerMatches(r, pkt, payload_type)) return false;
+
   return true;
 }
 
@@ -497,7 +565,7 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
   // Fully idle (rules off, limiter 0h, spam off): allow without hashing,
   // scanning or billing, so a node with everything off does no filter work.
   // Dead-pair needs no work here; it runs in allowPacketForward().
-  if (!enabled && limiter.getHours() == 0 && spam.getMode() == SpamScorer::MODE_OFF) {
+  if (!enabled && limiter.getHours() == 0 && spam.getMode() == SPAM_MODE_OFF) {
     clearContentVerdict();
     return FILTER_ACT_ALLOW;
   }
@@ -518,10 +586,12 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
   const bool stash_matched = (content_verdict.pkt == pkt);
   uint8_t stash_hash[MAX_HASH_SIZE];
   memcpy(stash_hash, content_verdict.hash, MAX_HASH_SIZE);
-  const uint8_t stash_verdict = content_verdict.verdict;
+  const uint8_t stash_verdict = content_verdict.verdict & ~FILTER_STASH_NO_FLOOD;
+  const bool no_flood = (content_verdict.verdict & FILTER_STASH_NO_FLOOD) != 0;
   clearContentVerdict();
   if (stash_matched && memcmp(pkt_hash.get(), stash_hash, MAX_HASH_SIZE) == 0) {
     if (stash_verdict != FILTER_ACT_DROP) billEvaluated(est_air_ms);
+    if (stash_verdict != FILTER_ACT_DROP && enabled && flowHolds(pkt, now, est_air_ms, stash_verdict == FILTER_ACT_ALLOW && !no_flood)) return FILTER_ACT_DROP;
     return stash_verdict;
   }
 
@@ -554,6 +624,7 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
       }
     }
   }
+  if (enabled && flowHolds(pkt, now, est_air_ms, action == FILTER_ACT_ALLOW)) return FILTER_ACT_DROP;
   if (action == FILTER_ACT_DROP) return FILTER_ACT_DROP;
 
   // limiter runs unless the rule list already dropped; forward adverts too
@@ -565,7 +636,96 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
   return action;
 }
 
+bool FilterRules::flowHolds(const mesh::Packet* pkt, uint64_t now_millis, uint32_t est_air_ms, bool may_hold) {
+  if (flow.getMode() == FLOW_MODE_OFF) return false;
+  const uint8_t type = pkt->getPayloadType();
+  const bool group = type == PAYLOAD_TYPE_GRP_TXT || type == PAYLOAD_TYPE_GRP_DATA;
+  const uint8_t hops = pkt->getPathHashCount();
+  // A group packet nobody decrypted for this node is opaque: held only when
+  // its flow is extreme. The mark is used once, so it cannot outlive its packet
+  // by more than one call.
+  uint8_t flags = may_hold && !admin_pkt ? FLOW_MAY_HOLD : 0;
+  if (group && flow_read_pkt != pkt) flags |= FLOW_OPAQUE;
+  if (type == PAYLOAD_TYPE_GRP_DATA) flags |= FLOW_DATA;
+  flow_read_pkt = NULL;
+  if (flow.observe((uint32_t)(now_millis / 1000), pkt->isRouteFlood(), group, group ? pkt->payload[0] : type, hops,
+                   hops > 0 ? pkt->path[0] : 0, (uint16_t)pkt->getRawLength(), flags) != FLOW_TIER_HOLD) return false;
+  billSaved(est_air_ms);
+  return true;
+}
+
 // ---------------------------------------------------------------- content rules
+
+FilterRules::SpamFlag* FilterRules::recordSpamFlag(uint32_t now_s, uint8_t score, uint8_t hops, uint8_t chash,
+                                 const mesh::GroupChannel& channel, const char* sender) {
+  if (!spam_last) spam_last.reset(new (std::nothrow) SpamFlag[SPAM_LAST_N]);
+  if (!spam_last) return NULL;   // no memory: only this log goes without
+  SpamFlag& f = spam_last[spam_last_head];
+  f.t = now_s;
+  f.score = score;
+  f.hops = hops;
+  snprintf(f.chan, sizeof(f.chan), "?%02x", chash);
+  for (int i = 0; i < num_channels; i++) {
+    if (memcmp(channels[i].secret, channel.secret, sizeof(channel.secret)) == 0) {
+      snprintf(f.chan, sizeof(f.chan), "%s", channels[i].name);
+      break;
+    }
+  }
+  // trim on a UTF-8 boundary: never keep a lead byte without its continuations
+  size_t n = strlen(sender);
+  if (n >= sizeof(f.sender)) {
+    n = sizeof(f.sender) - 1;
+    while (n > 0 && ((uint8_t)sender[n] & 0xC0) == 0x80) n--;
+  }
+  memcpy(f.sender, sender, n);
+  f.sender[n] = 0;
+  // The name is shown on the operator's terminal: no control bytes (ESC, CR, ...).
+  for (size_t i = 0; i < n; i++) if ((uint8_t)f.sender[i] < 0x20 || f.sender[i] == 0x7F) f.sender[i] = '?';
+  spam_last_head = (spam_last_head + 1) % SPAM_LAST_N;
+  if (spam_last_used < SPAM_LAST_N) spam_last_used++;
+  return &f;
+}
+
+void FilterRules::formatSpamLast(char* out, size_t out_len, uint32_t now_s, int skip, bool model_only) const {
+  const SpamFlag* shown[SPAM_LAST_N];   // newest first, after the model_only filter
+  int n = 0;
+  for (int k = 0; k < spam_last_used; k++) {
+    const SpamFlag& f = spam_last[(spam_last_head + SPAM_LAST_N - 1 - k) % SPAM_LAST_N];
+    if (!model_only || (!f.floored && (f.what == 'd' || f.what == 'f'))) shown[n++] = &f;
+  }
+  const char* label = model_only ? "spam last model" : "spam last";
+  if (n == 0) {
+    snprintf(out, out_len, "%s: none flagged", label);
+    return;
+  }
+  if (skip >= n) {
+    snprintf(out, out_len, "%s: only %d", label, n);
+    return;
+  }
+  static const char MORE[] = "; more: last model 99";   // longest paging hint, kept free
+  static const char* const WHAT[] = {"drop", "flag", "held", "reply"};
+  size_t w = 0;
+  int k = skip;
+  for (; k < n; k++) {
+    const SpamFlag& f = *shown[k];
+    uint32_t age = now_s - f.t;
+    char a[8], fh[5] = "";
+    if (age < 3600) snprintf(a, sizeof(a), "%lum", (unsigned long)(age / 60));
+    else snprintf(a, sizeof(a), "%luh", (unsigned long)(age / 3600));
+    if (f.hops > 0) snprintf(fh, sizeof(fh), " @%02x", f.first_hop);
+    const int snr = (f.snr >= 0 ? f.snr + 2 : f.snr - 2) / 4;   // whole dB
+    const char* what = WHAT[f.what == 'd' ? 0 : f.what == 'f' ? 1 : f.what == 'h' ? 2 : 3];
+    const size_t room = out_len - w - (k + 1 < n ? sizeof(MORE) - 1 : 0);
+    int r = snprintf(out + w, room, "%s%s %s %s h%u s%u%s %ddB%s %s", k > skip ? "; " : "", a, f.chan, f.sender,
+                     f.hops, f.score, f.floored ? "*" : "", snr, fh, what);
+    if (r < 0 || (size_t)r >= room) {   // entry would not fit: end on the last whole one
+      out[w] = 0;
+      break;
+    }
+    w += r;
+  }
+  if (k < n && k > skip) snprintf(out + w, out_len - w, "; more: last %s%d", model_only ? "model " : "", k);
+}
 
 // A rule's keyed-channel predicate matches if the delivered (MAC-proven) channel
 // is one of the store entries named by the rule's bitmask.
@@ -621,7 +781,7 @@ __attribute__((noinline)) bool FilterRules::decideUnstoredChannel(
     const bool nocase = (r->match_flags & FILTER_MATCH_NOCASE) != 0;
     if (nocase && folded_sender == NULL) foldContent(sender, text, folded_sender, folded_text);
     if ((cp & FILTER_CONTENT_SENDER) &&
-        (!has_sender || !regexMatches(r->sender, nocase ? folded_sender : sender))) continue;
+        (!has_sender || !senderMatches(r, sender, nocase ? folded_sender : sender))) continue;
     if ((cp & FILTER_CONTENT_TEXT) &&
         (!has_text || !regexMatches(r->text, nocase ? folded_text : text))) continue;
     if (!source->alsoMatches(i, pkt_hash, &msg, now)) continue;
@@ -649,6 +809,18 @@ void FilterRules::foldContent(const char* sender, const char* text, const char*&
   folded_text = folded + at;
 }
 
+// srcname= compares the sender name as the spam scorer's look-alike folding
+// leaves it (the stored name was folded when the rule was written), so a name
+// respelt with Cyrillic or fullwidth letters or zero-width characters is the
+// same name. Exact and case-sensitive after that, so case=any leaves it alone.
+// `subject` is what a sender= pattern runs on: the sender, or its case=any fold.
+bool FilterRules::senderMatches(const FilterRule* r, const char* sender, const char* subject) {
+  if (!(r->ext & FILTER_EXT_SRCNAME)) return regexMatches(r->sender, subject);
+  char name[MAX_PACKET_PAYLOAD + 1];   // fold() never writes more than it reads
+  name[SpamScorer::fold(sender, strlen(sender), name)] = 0;
+  return strcmp(name, r->sender) == 0;
+}
+
 uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::GroupChannel& channel,
                                   const uint8_t* data, size_t len, const RegionEntry* region,
                                   uint32_t est_air_ms, int32_t rssi_dbm) {
@@ -659,11 +831,17 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   clearContentVerdict();
   overlay_only_drop = false;
   if (type != PAYLOAD_TYPE_GRP_TXT && type != PAYLOAD_TYPE_GRP_DATA) return FILTER_ACT_ALLOW;
+  if (!enabled) return FILTER_ACT_ALLOW;   // Dale's scorer and flow guard stop with the filter
+  flow_read_pkt = pkt;   // decrypted here: the flow guard may hold it at the ordinary thresholds
   // With the rules off there is no rule scan, and an empty store can match
   // nothing, so a fresh node does no content work at all unless the spam
   // scorer is active: no parse, no stack buffers, no packet hash for the stash.
-  const bool spam_on = spam.getMode() != SpamScorer::MODE_OFF;
+  const bool spam_on = spam.getMode() != SPAM_MODE_OFF;
   if (!spam_on && (!enabled || (num_rules == 0 && !source))) return FILTER_ACT_ALLOW;
+  const uint64_t now = uptimeMillis(millis());
+  if (spam_feed) refreshSpamPolicy(now);
+  const bool score_it = spam.getMode() != SPAM_MODE_OFF && !admin_pkt;   // a protected message is never scored, nor learned from
+  if (!score_it && (!enabled || (num_rules == 0 && !source))) return FILTER_ACT_ALLOW;
 
   // single pass over the WHOLE rule list in listed order: packet-level
   // predicates and content predicates alike — every predicate is computable
@@ -675,13 +853,13 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   if (parsed) parseGroupText(data, len, sender, sizeof(sender), text, sizeof(text), &has_text, &has_sender);
 
   uint8_t verdict = FILTER_ACT_ALLOW;
+  uint8_t no_flood = 0;
   bool rule_decided = false;
   PacketHashCache pkt_hash(pkt);
-  // one clock reading for the whole scan, folded into the same 64-bit
-  // accumulator checkPacket() reads: a raw millis() reading would compare as a
-  // 32-bit wrap and hand out a fresh throttle pass milliseconds after the last
-  // one, and both phases stamp the same rule's rate state
-  const uint64_t now = uptimeMillis(millis());
+  // `now` above is one clock reading for the whole scan, folded into the same
+  // 64-bit accumulator checkPacket() reads: a raw millis() reading would compare
+  // as a 32-bit wrap and hand out a fresh throttle pass milliseconds after the
+  // last one, and both phases stamp the same rule's rate state
   int32_t rssi = rssi_dbm;
   const bool rssi_known = resolveRssi(pkt, rssi);
   const char* folded_sender = NULL;   // set by the first case=any rule that gets here
@@ -695,7 +873,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
     const bool nocase = parsed && (r->match_flags & FILTER_MATCH_NOCASE);
     if (nocase && folded_sender == NULL) foldContent(sender, text, folded_sender, folded_text);
     if ((cp & FILTER_CONTENT_SENDER) &&
-        (!parsed || !has_sender || !regexMatches(r->sender, nocase ? folded_sender : sender))) return false;
+        (!parsed || !has_sender || !senderMatches(r, sender, nocase ? folded_sender : sender))) return false;
     if ((cp & FILTER_CONTENT_TEXT) &&
         (!parsed || !has_text || !regexMatches(r->text, nocase ? folded_text : text))) return false;
     return true;
@@ -725,30 +903,60 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   }
 
   // Spam scorer: every decrypted group text feeds its history, but it decides
-  // only when no filter rule did. An explicit forward rule wins over it.
-  if (parsed && spam.getMode() != SpamScorer::MODE_OFF) {
+  // only when no rule did. Inputs match ml/spamref.py: the first repeater on a
+  // flood path, the on-air channel hash and payload length, the hop count.
+  if (parsed && score_it) {
     const uint8_t hops = pkt->getPathHashCount();
     const uint8_t first_hop = (pkt->isRouteFlood() && hops > 0) ? pkt->path[0] : 0;
-    const uint8_t chash = pkt->payload_len > 0 ? pkt->payload[0] : 0;
-    const uint8_t spam_score = spam.evaluate((uint32_t)(now / 1000UL), first_hop, chash,
-                                             has_sender ? sender : "", has_sender ? strlen(sender) : 0,
-                                             has_text ? text : "", has_text ? strlen(text) : 0);
-    if (spam.shouldDrop(spam_score)) overlay_only_drop = false;   // the owner's scorer wanted it too
-    if (!rule_decided && spam.shouldDrop(spam_score)) {
+    const char* name = has_sender ? sender : "";
+    const char* body = has_text ? text : "";
+    const uint8_t score = spam.score((uint32_t)(now / 1000), first_hop, pkt->payload[0], hops,
+                                     (uint16_t)pkt->payload_len, name, strlen(name), body, strlen(body));
+    char what = spam.flags(score) ? 'f' : 0;   // drop log tag (SpamFlag::what)
+    // The scorer read this text and did not flag it: the flow guard counts it
+    // but does not hold it. A busy new hub of people talking (an event) looks
+    // like a flood by volume alone; text the scorer flags, and everything it
+    // cannot read or did not score, is still the flow guard's to hold.
+    if (!what && spam.hasState()) no_flood = FILTER_STASH_NO_FLOOD;
+    if (spam.shouldDrop(score)) overlay_only_drop = false;   // the owner's scorer wanted it too
+    if (!rule_decided && spam.shouldDrop(score)) {
       verdict = FILTER_ACT_DROP;
-      spam.noteDropped();
+      spam_drops++;
       billSaved(est_air_ms);
+      what = 'd';
+    } else if (!spam.flags(score) && spam.mentionsFlagged((uint32_t)(now / 1000), body, strlen(body))) {
+      // A reply to a sender just flagged (a bot answering the flood): the
+      // flood's echo. Shadow mode counts it; drop mode holds it.
+      spam_reply_held++;
+      what = 'r';
+      if (spam.shouldDropReply()) overlay_only_drop = false;
+      if (!rule_decided && spam.shouldDropReply()) {
+        verdict = FILTER_ACT_DROP;
+        billSaved(est_air_ms);
+        what = 'h';
+      }
+    }
+    if (what) {
+      if (SpamFlag* f = recordSpamFlag((uint32_t)(now / 1000), score, hops, pkt->payload[0], channel, name)) {
+        f->first_hop = first_hop;
+        f->snr = pkt->_snr;
+        f->what = what;
+        f->floored = spam.lastFloored();
+      }
     }
   }
 
   // Content drops never reach the forwarding hook; passes are counted in checkPacket().
-  if (verdict == FILTER_ACT_DROP) billEvaluated(est_air_ms);
+  if (verdict == FILTER_ACT_DROP) {
+    billEvaluated(est_air_ms);
+    flowHolds(pkt, now, 0, false);   // heard all the same: it counts towards its flow
+  }
 
   // Stash the verdict for checkPacket() within this receive. Content drops skip
   // that hook, so MyMesh::onRecvPacket() clears any unconsumed verdict on return.
   content_verdict.pkt = pkt;
   memcpy(content_verdict.hash, pkt_hash.get(), MAX_HASH_SIZE);   // same hash the roll uses
-  content_verdict.verdict = verdict;
+  content_verdict.verdict = verdict | no_flood;
   return verdict;
 }
 
@@ -760,6 +968,22 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
 // pointers) and structs are memset(0) before use, so a raw write/read is
 // deterministic on a given platform; the version byte guards against layout
 // drift.
+//
+// Appended fields follow the channel records, for what the frozen rule record
+// has no room for: {id, length, bytes, CRC-16 over all three, high byte first}
+// each, written only when there is something to say, so a config that uses
+// none of them is byte for byte what it always was. Ids are append only: never
+// reused or renumbered. A reader skips an id it does not know, and stops at a
+// field that is cut short, fails its CRC or is longer than any it knows.
+#define FILTER_FLD_PEERS  1   // a rule's src=/dst=/peer= list: rule index, then FilterRule::peer entries
+#define FILTER_FLD_MAX    (1 + FILTER_PEER_MAX * 5)
+
+// One copy of the CRC loop for this file's four users (the compiler unrolls
+// it to over 200 bytes, and would clone it again for the fixed record length).
+__attribute__((noinline)) static uint16_t filterCrc(const uint8_t* data, size_t len) {
+  return crc16_ccitt(data, len);
+}
+
 
 // Stepwise record migration: one named function per version pair, applied in
 // order until the record is v7-shaped. No direct vN->v7 shortcuts. Each step
@@ -859,8 +1083,6 @@ static bool validRule(const FilterRule* r) {
         (int32_t)(int16_t)ivs[i]->lo > (int32_t)(int16_t)ivs[i]->hi) return false;
   }
 
-  if (r->src_count > FILTER_SRC_MAX) return false;
-
   // path: a chain shorter than its slot count, entries no wider than a hash,
   // and an anchor this firmware knows
   if (r->path.count > FILTER_PATH_HASH_SLOTS) return false;
@@ -884,6 +1106,10 @@ static bool validRule(const FilterRule* r) {
 
   if (r->prob > 100) return false;                       // 0 = unset = 100 %
   if (r->match_flags & ~FILTER_MATCH_NOCASE) return false;
+  if (r->ext & ~FILTER_EXT_ALL) return false;
+  // an exact name that is empty would read back as "any sender"
+  if ((r->ext & FILTER_EXT_SRCNAME) && r->sender[0] == 0) return false;
+  if (r->peer_n > FILTER_PEER_MAX) return false;
   return true;
 }
 
@@ -958,12 +1184,10 @@ static bool parseConfigFile(File& file, FilterRule* rules_out, FilterChannel* ch
       // one named step per version pair, all the way to v7 shape
       for (uint8_t v = ver; v < 7; v++) RULE_MIGRATIONS[v - 3](raw);
     } else {
-      // v7 integrity: the pad byte is format-guaranteed zero, and the CRC-16
-      // closes the record. A mismatch is a torn/corrupted record: reject it
-      // (bad_rule), never salvage it.
-      if (raw[187] != 0) { bad_rule = true; continue; }
+      // v7 integrity: the CRC-16 closes the record. A mismatch is a
+      // torn/corrupted record: reject it (bad_rule), never salvage it.
       uint16_t stored_crc = (uint16_t)(raw[188] | ((uint16_t)raw[189] << 8));
-      if (crc16_ccitt(raw, FILTER_RULE_V7_PAYLOAD) != stored_crc) { bad_rule = true; continue; }
+      if (filterCrc(raw, FILTER_RULE_V7_PAYLOAD) != stored_crc) { bad_rule = true; continue; }
     }
     FilterRule probe;
     memset(&probe, 0, sizeof(probe));   // RAM-only stats/state stay zero
@@ -983,6 +1207,22 @@ static bool parseConfigFile(File& file, FilterRule* rules_out, FilterChannel* ch
     if (!validChannel(&probe)) break;
     if (chans_out) chans_out[i] = probe;
     out_nc++;
+  }
+
+  // Appended fields, when the channel records ended where the header said. A
+  // src=/dst=/peer= rule whose list does not come back here keeps an empty
+  // one: it matches nothing, it never turns into a rule for every sender.
+  uint8_t fld[2 + FILTER_FLD_MAX + 2];
+  while (out_nc == nc && file.read(fld, 2) == 2) {
+    const size_t n = fld[1];
+    if (n > FILTER_FLD_MAX || file.read(&fld[2], n + 2) != n + 2 || filterCrc(fld, n + 4) != 0) break;
+    const uint8_t idx = fld[2];
+    bool ok = fld[0] == FILTER_FLD_PEERS && rules_out != NULL && n > 1 && (n - 1) % 5 == 0 &&
+              idx < out_nr && (rules_out[idx].ext & FILTER_EXT_PEER);
+    for (size_t k = 3; ok && k < n + 2; k += 5) ok = fld[k] >= 1 && fld[k] <= 4;
+    if (!ok) continue;   // another firmware's field, or not a list this one could have written
+    rules_out[idx].peer_n = (uint8_t)((n - 1) / 5);
+    memcpy(rules_out[idx].peer, &fld[3], n - 1);
   }
   return true;
 }
@@ -1010,18 +1250,30 @@ static bool filterWriteFile(File& f, void* ctx) {
   uint16_t rl_hours = filter.getAdvertRatelimit();
   if (f.write((uint8_t*)&rl_hours, 2) != 2) return false;
   for (int i = 0; i < filter.getNumRules(); i++) {
-    // one v7 record: payload bytes 0..187 (pad byte forced to its
-    // format-guaranteed zero) followed by the CRC-16 over the payload
+    // one v7 record: payload bytes 0..187 followed by the CRC-16 over the payload
     uint8_t rec[FILTER_RULE_V7_BYTES];
     memcpy(rec, filter.getRule(i), FILTER_RULE_V7_PAYLOAD);
-    rec[187] = 0;
-    uint16_t crc = crc16_ccitt(rec, FILTER_RULE_V7_PAYLOAD);
+    uint16_t crc = filterCrc(rec, FILTER_RULE_V7_PAYLOAD);
     rec[188] = (uint8_t)(crc & 0xFF);
     rec[189] = (uint8_t)(crc >> 8);
     if (f.write(rec, FILTER_RULE_V7_BYTES) != FILTER_RULE_V7_BYTES) return false;
   }
   for (int i = 0; i < filter.getNumChannels(); i++) {
     if (f.write((const uint8_t*)filter.getChannel(i), FILTER_CHAN_PERSIST_BYTES) != FILTER_CHAN_PERSIST_BYTES) return false;
+  }
+  for (int i = 0; i < filter.getNumRules(); i++) {
+    const FilterRule* r = filter.getRule(i);
+    if (r->peer_n == 0) continue;
+    uint8_t fld[2 + FILTER_FLD_MAX + 2];
+    const size_t n = 3 + (size_t)r->peer_n * 5;   // id, length, rule index, entries
+    fld[0] = FILTER_FLD_PEERS;
+    fld[1] = (uint8_t)(n - 2);
+    fld[2] = (uint8_t)i;
+    memcpy(&fld[3], r->peer, n - 3);
+    const uint16_t crc = filterCrc(fld, n);
+    fld[n] = (uint8_t)(crc >> 8);
+    fld[n + 1] = (uint8_t)crc;
+    if (f.write(fld, n + 2) != n + 2) return false;
   }
   return true;
 }
@@ -1105,20 +1357,59 @@ void FilterRules::save(FILESYSTEM* fs) {
 
 // --- unified fork-store codec (see ForkConfig.h) ---
 // Field ids: message 1 enabled, 2 advert hours, 3 channel (repeated),
-// 4 rule (repeated), 5 dead-pair switch (carried, no effect here), 6 spam mode, 7 spam threshold.
+// 4 rule (repeated), 5 dead-pair switch (carried, no effect here), 6 spam mode, 7 spam threshold,
+// 0x8001 spam feed, 0x8002 which of 6 and 7 the owner chose (0x8000 is the forwarding pause's).
 // Channel: 1 name, 2 secret.
 // Rule fields are the FilterRule members flattened in declaration order;
 // the RAM-only tail is written except for its stats (hits, airtime, throttle
 // stamps), so the predicates src and rssi and the match flags persist here and
 // never in the v7 record. A build without id 33 skips it and keeps the rule
 // case-sensitive: its patterns are lowercase, so it matches less, never more.
+//
+// src=/dst=/peer=/srcname= have fields of their own, 0x8000 and 0x8001, that
+// builds without them skip. Such a build must not then run the rule without its
+// condition, so the rule also carries an rssi condition nothing can meet: one
+// that knows rssi= never matches, and one that doesn't keeps the rule and says
+// "unsupported". A node list those builds do have (up to four 1-byte src= on the
+// types they check) is written their way instead, and works in both.
 
 static bool forkWriteChannel(ForkWriter& out, const FilterChannel& c) {
   return out.strf(1, c.name, sizeof(c.name)) &&
          out.bytesf(2, c.secret, c.secret_len);
 }
 
+static constexpr uint16_t ForkRuleExtField = 0x8000;
+static constexpr uint16_t ForkRulePeersField = 0x8001;
+static constexpr Interval NEVER_RSSI = { 0x8000, 0x8000, FILTER_IV_LO_INC | FILTER_IV_HI_INC };   // exactly -32768 dBm
+
+static bool isOldSrcList(const FilterRule& r) {
+  const uint16_t types = ruleTypeMask(&r);
+  if (r.ext != FILTER_EXT_SRC || r.peer_n == 0 || r.peer_n > FILTER_OLD_SRC_MAX ||
+      types == 0 || (types & ~FILTER_TYPE_OLD_SRC_MASK)) return false;
+  for (uint8_t i = 0; i < r.peer_n; i++) if (r.peer[i][0] != 1) return false;
+  return true;
+}
+
+// The other way: a src= list saved by an older build becomes a node list on the
+// types that build checked, so the rule matches exactly what it did there.
+static void adoptOldSrcList(FilterRule& r, const uint8_t* src, uint8_t count) {
+  const uint16_t types = ruleTypeMask(&r);
+  const uint16_t kept = types ? types & FILTER_TYPE_OLD_SRC_MASK : FILTER_TYPE_OLD_SRC_MASK;
+  r.ext |= FILTER_EXT_SRC;
+  if (!kept) return;   // it matched nothing there; with no list it matches nothing here
+  r.type_mask = (uint8_t)kept;
+  r.type_mask_hi = (uint8_t)(kept >> 8);
+  r.peer_n = count;
+  for (uint8_t i = 0; i < count; i++) { r.peer[i][0] = 1; r.peer[i][1] = src[i]; }
+}
+
 static bool forkWriteRule(ForkWriter& out, const FilterRule& r) {
+  const bool old_src = isOldSrcList(r);
+  uint8_t src[FILTER_OLD_SRC_MAX] = {};
+  if (old_src) for (uint8_t i = 0; i < r.peer_n; i++) src[i] = r.peer[i][1];
+  const uint8_t src_n = old_src ? r.peer_n : 0;
+  const bool newer = r.ext != 0 && !old_src;
+  const Interval& rssi = newer && !r.rssi.flags ? NEVER_RSSI : r.rssi;
   return out.boolf(1, r.enabled) &&
          out.u8f(2, r.action) &&
          out.u8f(3, r.type_mask) &&
@@ -1138,11 +1429,17 @@ static bool forkWriteRule(ForkWriter& out, const FilterRule& r) {
          out.strf(25, r.regions, sizeof(r.regions)) &&
          out.u8f(26, r.prob) &&
          out.u16f(27, r.throttle) &&
-         out.u8f(28, r.src_count) &&
-         out.bytesf(29, r.src, r.src_count) &&
-         out.u16f(30, r.rssi.lo) && out.u16f(31, r.rssi.hi) && out.u8f(32, r.rssi.flags) &&
-         out.u8f(33, r.match_flags);
+         out.u8f(28, src_n) &&
+         out.bytesf(29, src, src_n) &&
+         out.u16f(30, rssi.lo) && out.u16f(31, rssi.hi) && out.u8f(32, rssi.flags) &&
+         out.u8f(33, r.match_flags) &&
+         (!newer || (out.u8f(ForkRuleExtField, r.ext) &&
+                     out.bytesf(ForkRulePeersField, &r.peer[0][0], (size_t)r.peer_n * 5)));
 }
+
+// Downstream fields in the filter message (see ForkConfig.h).
+static constexpr uint16_t ForkSpamFeedField = 0x8001;
+static constexpr uint16_t ForkSpamChosenField = 0x8002;   // bit 0 the mode, bit 1 the threshold
 
 bool FilterRules::forkWrite(ForkWriter& out) {
   if (!out.boolf(1, enabled)) return false;
@@ -1154,8 +1451,11 @@ bool FilterRules::forkWrite(ForkWriter& out) {
   for (int i = 0; i < num_rules; i++) {
     if (!out.composite(4, forkWriteRule, rules[i])) return false;
   }
-  if (!out.u8f(6, spam.getMode())) return false;
-  if (!out.u8f(7, spam.getThreshold())) return false;
+  if (!out.u8f(6, own_spam_mode)) return false;
+  if (!out.u8f(7, own_spam_threshold)) return false;
+  if (spam_feed && !out.boolf(ForkSpamFeedField, true)) return false;
+  if (!(spam_mode_chosen && spam_threshold_chosen) &&   // both is what a file without the field means
+      !out.u8f(ForkSpamChosenField, (spam_mode_chosen ? 1 : 0) | (spam_threshold_chosen ? 2 : 0))) return false;
   return true;
 }
 
@@ -1179,6 +1479,8 @@ static bool forkReadChannel(ForkReader& in, uint32_t end, FilterChannel& c, bool
 }
 
 static bool forkReadRule(ForkReader& in, uint32_t end, FilterRule& r, bool& invalid) {
+  uint8_t src[FILTER_OLD_SRC_MAX] = {}, src_n = 0;
+  bool newer = false;
   uint16_t id;
   uint16_t len;
   while (in.nextField(end, id, len)) {
@@ -1214,18 +1516,37 @@ static bool forkReadRule(ForkReader& in, uint32_t end, FilterRule& r, bool& inva
       case 25: if (!in.stringValue(len, r.regions, sizeof(r.regions), invalid)) return false; break;
       case 26: if (!in.u8Value(len, r.prob)) return false; break;
       case 27: if (!in.u16Value(len, r.throttle)) return false; break;
-      case 28: if (!in.u8Value(len, r.src_count)) return false; break;
+      case 28: if (!in.u8Value(len, src_n)) return false; break;
       case 29:
-        if (!in.bytesValue(len, r.src, sizeof(r.src), invalid)) return false;
+        if (!in.bytesValue(len, src, sizeof(src), invalid)) return false;
         break;
       case 30: if (!in.u16Value(len, r.rssi.lo)) return false; break;
       case 31: if (!in.u16Value(len, r.rssi.hi)) return false; break;
       case 32: if (!in.u8Value(len, r.rssi.flags)) return false; break;
       case 33: if (!in.u8Value(len, r.match_flags)) return false; break;
+      case ForkRuleExtField:
+        newer = true;
+        if (!in.u8Value(len, r.ext)) return false;
+        break;
+      case ForkRulePeersField:
+        if (len % 5) invalid = true;
+        if (!in.bytesValue(len, &r.peer[0][0], sizeof(r.peer), invalid)) return false;
+        r.peer_n = invalid ? 0 : (uint8_t)(len / 5);
+        break;
       default: if (!in.skip(len)) return false; break;
     }
   }
-  return !in.failed();
+  if (in.failed()) return false;
+  if (src_n > FILTER_OLD_SRC_MAX) invalid = true;
+  for (uint8_t i = 0; i < r.peer_n; i++) if (r.peer[i][0] < 1 || r.peer[i][0] > 4) invalid = true;
+  if (invalid) return true;
+  if (newer) {
+    // Only for the builds that skip the two fields above.
+    if (r.rssi.flags == NEVER_RSSI.flags && r.rssi.lo == NEVER_RSSI.lo && r.rssi.hi == NEVER_RSSI.hi) r.rssi = Interval{};
+  } else if (src_n) {
+    adoptOldSrcList(r, src, src_n);
+  }
+  return true;
 }
 
 bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
@@ -1233,8 +1554,12 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
   bool enabledLocal = true;
   uint16_t advertLocal = 0;
   bool deadPairLocal = false;
-  const uint8_t spamModeDefault = SpamScorer::defaultMode();
-  const uint8_t spamThresholdDefault = SpamScorer::defaultThreshold();
+  const uint8_t spamModeDefault = SPAM_DEFAULT_MODE;
+  const uint8_t spamThresholdDefault = SPAM_DEFAULT_THRESHOLD;
+  bool spamFeedLocal = false;
+  // A file from a build that didn't note this can't say whether "off" was a
+  // choice, so it counts as one.
+  uint8_t spamChosenLocal = 3;
   uint8_t spamModeLocal = spamModeDefault;
   uint8_t spamThresholdLocal = spamThresholdDefault;
   bool wholeInvalid = false;
@@ -1303,7 +1628,7 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
       case 6: {
         uint8_t v = 0;
         if (!in.u8Value(len, v)) wholeInvalid = true;
-        else spamModeLocal = v <= SpamScorer::MODE_DROP ? v : spamModeDefault;
+        else spamModeLocal = v <= SPAM_MODE_DROP ? v : spamModeDefault;
         break;
       }
       case 7: {
@@ -1312,6 +1637,12 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
         else spamThresholdLocal = (v >= 1 && v <= 100) ? v : spamThresholdDefault;
         break;
       }
+      case ForkSpamFeedField:
+        if (!in.boolValue(len, spamFeedLocal, wholeInvalid)) wholeInvalid = true;
+        break;
+      case ForkSpamChosenField:
+        if (!in.u8Value(len, spamChosenLocal)) wholeInvalid = true;
+        break;
       default:
         if (!in.skip(len)) wholeInvalid = true;
         break;
@@ -1329,8 +1660,12 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
     num_channels = nchans;
     num_rules = nrules;
     confineChanMasks(rules, num_rules, num_channels);
-    spam.setMode(spamModeLocal, uptimeSeconds());
-    spam.setThreshold(spamThresholdLocal);
+    own_spam_mode = spamModeLocal;
+    own_spam_threshold = spamThresholdLocal;
+    spam_mode_chosen = (spamChosenLocal & 1) != 0;
+    spam_threshold_chosen = (spamChosenLocal & 2) != 0;
+    spam_feed = spamFeedLocal;
+    refreshSpamPolicy(uptimeMillis(millis()));
   }
   return true;
 }
@@ -1431,8 +1766,8 @@ static void formatInterval(const Interval& iv, char* dest, size_t sz, IvUnit uni
 // hex hash: 2..8 hex chars -> up to `max_bytes` leading bytes of a repeater
 // pubkey hash (1 for chanhash, 4 for a path entry). `max_bytes` is the caller's
 // storage size: a longer value is refused rather than written past it.
-static bool parseHexHash(const char* s, uint8_t* out, size_t max_bytes, uint8_t* out_len) {
-  size_t n = strlen(s);
+// `n` is the value's length: it need not end at a NUL (one ID of a comma list).
+static bool parseHexHash(const char* s, size_t n, uint8_t* out, size_t max_bytes, uint8_t* out_len) {
   if (n < 2 || n > 8 || (n & 1) || n / 2 > max_bytes) return false;
   if (!cliDecodeHex(s, n, out, max_bytes)) return false;
   *out_len = (uint8_t)(n / 2);
@@ -1465,7 +1800,7 @@ static bool parsePath(const char* tok, FilterRule* r) {
   while ((seg = strsep(&sp, ">")) != NULL) {
     if (r->path.count >= FILTER_PATH_HASH_SLOTS) return false;
     uint8_t len;
-    if (!parseHexHash(seg, r->path.bytes[r->path.count],
+    if (!parseHexHash(seg, strlen(seg), r->path.bytes[r->path.count],
                       sizeof(r->path.bytes[r->path.count]), &len)) return false;
     r->path.len[r->path.count] = len;
     r->path.count++;
@@ -1539,39 +1874,11 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
   }
   if (strcmp(key, "chanhash") == 0) {
     uint8_t len;
-    if (!parseHexHash(val, &r->chan_hash, sizeof(r->chan_hash), &len)) {
+    if (!parseHexHash(val, strlen(val), &r->chan_hash, sizeof(r->chan_hash), &len)) {
       strcpy(reply, cliErrValue);
       return false;
     }
     r->chan_flags |= FILTER_CHANFLG_HASH_SET;
-    return true;
-  }
-  if (strcmp(key, "src") == 0) {
-    // comma list of 2-hex-char src-hash bytes, walked in place like chan=;
-    // decoded into a local list and committed at the end, so a rejected entry
-    // never leaves a half-built one on the rule
-    uint8_t list[FILTER_SRC_MAX];
-    uint8_t count = 0;
-    const char* np = val;
-    while (true) {
-      const char* comma = strchr(np, ',');
-      size_t n = comma ? (size_t)(comma - np) : strlen(np);
-      if (n != 2 || !cliDecodeHex(np, n, &list[count], 1)) {
-        strcpy(reply, cliErrValue);
-        return false;
-      }
-      count++;
-      if (comma == NULL) break;
-      np = comma + 1;
-      if (count >= FILTER_SRC_MAX) {
-        strcpy(reply, cliErrRange);
-        return false;
-      }
-    }
-    // a repeated src= replaces the earlier list rather than accumulating it
-    r->src_count = count;
-    memset(r->src, 0, sizeof(r->src));
-    memcpy(r->src, list, count);
     return true;
   }
   if (strcmp(key, "type") == 0) {
@@ -1670,9 +1977,58 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
     r->hash_size_mask = mask;   // a repeated hsize= replaces the earlier list
     return true;
   }
+  const uint8_t role = strcmp(key, "src") == 0 ? FILTER_EXT_SRC
+                       : strcmp(key, "dst") == 0 ? FILTER_EXT_DST
+                       : strcmp(key, "peer") == 0 ? FILTER_EXT_PEER : 0;
+  if (role) {
+    // the three share one list, so a rule takes one of them (repeating the
+    // same key replaces its list)
+    if ((r->ext & FILTER_EXT_PEER) && (r->ext & FILTER_EXT_PEER) != role) {
+      strcpy(reply, cliErrValue);
+      return false;
+    }
+    // decoded off to the side: a refused entry leaves the rule's list alone
+    uint8_t list[FILTER_PEER_MAX][5];
+    memset(list, 0, sizeof(list));
+    uint8_t n = 0;
+    for (const char* np = val;;) {
+      const char* comma = strchr(np, ',');
+      const size_t len = comma ? (size_t)(comma - np) : strlen(np);
+      if (n >= FILTER_PEER_MAX || !parseHexHash(np, len, &list[n][1], 4, &list[n][0])) {
+        strcpy(reply, n >= FILTER_PEER_MAX ? cliErrRange : cliErrValue);
+        return false;
+      }
+      n++;
+      if (comma == NULL) break;
+      np = comma + 1;
+    }
+    memcpy(r->peer, list, sizeof(list));
+    r->peer_n = n;
+    r->ext = (uint8_t)((r->ext & ~FILTER_EXT_PEER) | role);
+    return true;
+  }
+  if (strcmp(key, "srcname") == 0) {
+    // stored folded, the way senderMatches() folds the name it compares with
+    char name[3 * FILTER_SENDER_PATTERN_LEN];
+    const size_t len = strlen(val);
+    const size_t n = len < sizeof(name) ? SpamScorer::fold(val, len, name) : 0;
+    if (n == 0 || n >= FILTER_SENDER_PATTERN_LEN) {
+      strcpy(reply, cliErrValue);
+      return false;
+    }
+    if (r->sender[0] && !(r->ext & FILTER_EXT_SRCNAME)) {
+      strcpy(reply, cliErrValue);
+      return false;
+    }
+    memset(r->sender, 0, sizeof(r->sender));
+    memcpy(r->sender, name, n);
+    r->ext |= FILTER_EXT_SRCNAME;
+    return true;
+  }
   if (strcmp(key, "sender") == 0 || strcmp(key, "text") == 0) {
     if (val[0] == 0) { strcpy(reply, cliErrValue); return false; }   // matches everything
     const bool is_sender = (strcmp(key, "sender") == 0);
+    if (is_sender && (r->ext & FILTER_EXT_SRCNAME)) { strcpy(reply, cliErrValue); return false; }   // they share the rule's sender storage
     return setPattern(is_sender ? r->sender : r->text,
                       is_sender ? FILTER_SENDER_PATTERN_LEN : FILTER_TEXT_PATTERN_LEN,
                       val, reply);
@@ -1713,32 +2069,57 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
 
 // ---------------------------------------------------------------- spam CLI
 
+static const char* const SPAM_MODE_NAMES[] = { "off", "shadow", "drop" };
+
+// `filter spam`: the owner's own settings first. What the feed makes of them
+// is added only where it differs.
+static void cliSpamStatus(FilterRules& filter, char* reply) {
+  uint8_t mode, threshold;
+  filter.effectiveSpamPolicy(filter.uptimeMillis(millis()), mode, threshold);
+  CliBuf buf(reply, CLI_REPLY_MAX);
+  buf.add("spam %s; threshold %u; scored %lu; flagged %lu; dropped %lu",
+          SPAM_MODE_NAMES[filter.getSpamMode()], (unsigned)filter.getSpamThreshold(),
+          (unsigned long)filter.getSpamScored(), (unsigned long)filter.getSpamFlagged(),
+          (unsigned long)filter.getSpamDrops());
+  if (mode != filter.getSpamMode() || (mode && threshold != filter.getSpamThreshold())) {
+    buf.add("; feed: %s at %u", SPAM_MODE_NAMES[mode], (unsigned)threshold);
+  }
+  if (mode == SPAM_MODE_OFF) return;
+  const uint32_t rem = filter.spamWarmRemaining();
+  if (rem > 0) buf.add("; warming up %luh", (unsigned long)((rem + 3599UL) / 3600UL));
+  else buf.addStr("; warmed up");
+  buf.add("; replies held %lu; lines %u; names %s", (unsigned long)filter.getSpamRepliesHeld(),
+          (unsigned)filter.getSpamLines(), filter.spamNamesLoaded() ? "restored" : "learned");
+}
+
+static void cliSpamFeed(FilterRules& filter, CliCursor& args, char* reply) {
+  char* arg = args.next();
+  bool on = false;
+  if (!arg) {
+    uint8_t mode, threshold;
+    filter.effectiveSpamPolicy(filter.uptimeMillis(millis()), mode, threshold);
+    CliBuf buf(reply, CLI_REPLY_MAX);
+    buf.add("spam feed %s; effective %s; threshold %u", filter.spamFeedEnabled() ? "on" : "off",
+            SPAM_MODE_NAMES[mode], (unsigned)threshold);
+    // Your own setting always wins, so say when the feed has nothing it may change.
+    if (filter.spamModeChosen()) buf.addStr("; you set the mode, so the feed changes nothing");
+    else if (filter.spamThresholdChosen()) buf.addStr("; you set the threshold, so the feed can't");
+  } else if (cliOnOff(arg, on)) {
+    if (!args.noExtra(reply, cliErrUsage)) return;
+    filter.setSpamFeed(on);
+    snprintf(reply, CLI_REPLY_MAX, "OK - spam feed %s", on ? "on" : "off");
+  } else {
+    strcpy(reply, cliErrUsage);
+  }
+}
+
 static void cliSpam(FilterRules& filter, CliCursor& args, char* reply) {
   char* cmd = args.next();
   if (cmd == NULL) {
-    if (!args.noExtra(reply, cliErrUsage)) return;
-    CliBuf buf(reply, CLI_REPLY_MAX);
-    const char* mode = filter.getSpamMode() == SpamScorer::MODE_DROP ? "drop"
-        : filter.getSpamMode() == SpamScorer::MODE_SHADOW ? "shadow" : "off";
-    buf.add("spam %s; threshold %u; scored %lu; flagged %lu; dropped %lu",
-            mode, (unsigned)filter.getSpamThreshold(),
-            (unsigned long)filter.getSpamScored(), (unsigned long)filter.getSpamFlagged(),
-            (unsigned long)filter.getSpamDropped());
-    if (filter.getSpamMode() != SpamScorer::MODE_OFF) {
-      uint32_t rem = filter.spamWarmRemaining();
-      if (rem > 0) {
-        uint32_t hours = (rem + 3599UL) / 3600UL;
-        if (hours == 0) hours = 1;
-        buf.add("; warming up %luh", (unsigned long)hours);
-      } else {
-        buf.addStr("; warmed up");
-      }
-    }
+    cliSpamStatus(filter, reply);
   } else if (strcmp(cmd, "off") == 0 || strcmp(cmd, "shadow") == 0 || strcmp(cmd, "drop") == 0) {
     if (!args.noExtra(reply, cliErrUsage)) return;
-    uint8_t mode = strcmp(cmd, "drop") == 0 ? SpamScorer::MODE_DROP
-        : strcmp(cmd, "shadow") == 0 ? SpamScorer::MODE_SHADOW : SpamScorer::MODE_OFF;
-    filter.setSpamMode(mode);
+    filter.setSpamMode(cmd[0] == 'd' ? SPAM_MODE_DROP : cmd[0] == 's' ? SPAM_MODE_SHADOW : SPAM_MODE_OFF);
     snprintf(reply, CLI_REPLY_MAX, "OK - spam %s", cmd);
   } else if (strcmp(cmd, "threshold") == 0) {
     long v;
@@ -1749,6 +2130,24 @@ static void cliSpam(FilterRules& filter, CliCursor& args, char* reply) {
     if (!args.noExtra(reply, cliErrUsage)) return;
     filter.setSpamThreshold((uint8_t)v);
     snprintf(reply, CLI_REPLY_MAX, "OK - spam threshold %ld", v);
+  } else if (strcmp(cmd, "default") == 0) {
+    if (!args.noExtra(reply, cliErrUsage)) return;
+    filter.setSpamDefault();
+    snprintf(reply, CLI_REPLY_MAX, "OK - spam %s; threshold %u; not set by you",
+             SPAM_MODE_NAMES[filter.getSpamMode()], (unsigned)filter.getSpamThreshold());
+  } else if (strcmp(cmd, "feed") == 0) {
+    cliSpamFeed(filter, args, reply);
+  } else if (strcmp(cmd, "last") == 0) {
+    char* tok = args.next();
+    const bool model_only = tok != NULL && strcmp(tok, "model") == 0;
+    if (model_only) tok = args.next();
+    long skip = 0;
+    if (tok != NULL && !parseIntRange(tok, 0, SPAM_LAST_N - 1, &skip)) {
+      strcpy(reply, cliErrRange);
+      return;
+    }
+    if (!args.noExtra(reply, cliErrUsage)) return;
+    filter.formatSpamLast(reply, CLI_REPLY_MAX, filter.uptimeSeconds(), (int)skip, model_only);
   } else if (strcmp(cmd, "reset") == 0) {
     if (!args.noExtra(reply, cliErrUsage)) return;
     filter.resetSpamCounters();
@@ -1897,9 +2296,9 @@ static bool parseRule(FilterRules& filter, FilterRule* r, RegionMap* regions, Cl
     rollbackChannels(filter, chans_before);
     return false;
   }
-  // src= only matches req/response/msg/path, so it cannot combine with
-  // group-only predicates or a type list naming only other types.
-  if (r->src_count != 0 &&
+  // A node list reads the addresses of FILTER_TYPE_SRC_MASK packets, so it can
+  // never match beside a group-only condition or a type list naming none of them.
+  if ((r->ext & FILTER_EXT_PEER) &&
       (has_content || (r->chan_flags & FILTER_CHANFLG_HASH_SET) ||
        (type_all != 0 && !(type_all & FILTER_TYPE_SRC_MASK)))) {
     strcpy(reply, cliErrValue);
@@ -1910,8 +2309,10 @@ static bool parseRule(FilterRules& filter, FilterRule* r, RegionMap* regions, Cl
   // needs a pattern, and a capital in one could never match
   if (r->match_flags & FILTER_MATCH_NOCASE) {
     const char* why = NULL;
-    if (!r->sender[0] && !r->text[0]) why = "Err - value: case=any needs sender= or text=";
-    else if (!patternLowercase(r->sender) || !patternLowercase(r->text))
+    // srcname= is an exact name, not a pattern: case=any leaves it alone
+    const char* sender_pattern = (r->ext & FILTER_EXT_SRCNAME) ? "" : r->sender;
+    if (!sender_pattern[0] && !r->text[0]) why = "Err - value: case=any needs sender= or text=";
+    else if (!patternLowercase(sender_pattern) || !patternLowercase(r->text))
       why = "Err - value: case=any patterns must be lowercase";
     if (why) {
       strcpy(reply, why);
@@ -2089,15 +2490,13 @@ static bool formatRuleBody(FilterRules& filter, const FilterRule* r, CliBuf& buf
     snprintf(field, sizeof(field), " chanhash=%02X", r->chan_hash);
     if (!addField(buf, field)) return abbreviateRuleBody(buf);
   }
-  if (r->src_count) {
-    int n = 0;
-    if (!appendField(field, sizeof(field), &n, " src=")) return abbreviateRuleBody(buf);
-    const char* sep = "";
-    for (int i = 0; i < r->src_count; i++) {
-      if (!appendField(field, sizeof(field), &n, "%s%02X", sep, r->src[i])) {
-        return abbreviateRuleBody(buf);
-      }
-      sep = ",";
+  if (r->ext & FILTER_EXT_PEER) {
+    static const char* const PEER_KEY[] = { "src", "dst", "peer" };
+    int n = 0;   // at most 6 + FILTER_PEER_MAX * 9 chars: always fits `field`
+    appendField(field, sizeof(field), &n, " %s=", PEER_KEY[(r->ext & FILTER_EXT_PEER) - 1]);
+    for (uint8_t i = 0; i < r->peer_n; i++) {
+      if (i) appendField(field, sizeof(field), &n, ",");
+      for (uint8_t b = 0; b < r->peer[i][0]; b++) appendField(field, sizeof(field), &n, "%02X", r->peer[i][1 + b]);
     }
     if (!addField(buf, field)) return abbreviateRuleBody(buf);
   }
@@ -2111,8 +2510,8 @@ static bool formatRuleBody(FilterRules& filter, const FilterRule* r, CliBuf& buf
     if (!addField(buf, field)) return abbreviateRuleBody(buf);
   }
   if (r->sender[0]) {
-    if (strchr(r->sender, ' ')) snprintf(field, sizeof(field), " sender=\"%s\"", r->sender);
-    else snprintf(field, sizeof(field), " sender=%s", r->sender);
+    snprintf(field, sizeof(field), strchr(r->sender, ' ') ? " %s=\"%s\"" : " %s=%s",
+             (r->ext & FILTER_EXT_SRCNAME) ? "srcname" : "sender", r->sender);
     if (!addField(buf, field)) return abbreviateRuleBody(buf);
   }
   if (r->text[0]) {
@@ -2380,6 +2779,8 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
     }
   } else if (strcmp(cmd, "spam") == 0) {
     cliSpam(filter, args, reply);
+  } else if (strcmp(cmd, "flow") == 0) {
+    filter.flowGuard().command(args.rest(), reply, filter.uptimeSeconds());
   } else {
     strcpy(reply, cliErrUsage);
   }
