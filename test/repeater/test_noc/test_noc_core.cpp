@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 #include <vector>
 #include "NocRules.h"
+#include "KeyedChannel.h"
 
 namespace {
 typedef std::vector<uint8_t> Bytes;
@@ -224,6 +225,40 @@ TEST_F(NocIgnoreCaps, ARuleThatCannotUseItIsLeftOut) {
   host.kindBits = 1u << NK_PATTERN_NOCASE;
   EXPECT_TRUE(send({0x03, 3, 'b', 't', 'c', 0x1E, 0}));              // it can: the host gets the rule
   EXPECT_FALSE(send({0x12, 3, 'b', 'o', 'b', 0x1E, 0}));             // never beside 12
+}
+
+// A # channel the owner hasn't added: the core has its key, but only a host that reads such
+// channels (NK_CHAN_UNSTORED) lets the rule match there. Elsewhere it matches nothing until added.
+TEST_F(NocIgnoreCaps, AnUnaddedChannelMatchesOnlyWhereTheHostReadsIt) {
+  mesh::GroupChannel far{};
+  deriveChannelKey("#far", far.secret, far.hash);
+  auto matchesOn = [&](const mesh::GroupChannel& channel) {
+    mesh::Packet packet;
+    packet.header = ROUTE_TYPE_FLOOD | (PAYLOAD_TYPE_GRP_TXT << PH_TYPE_SHIFT);
+    packet.setPathHashSizeAndCount(1, 0);
+    packet.payload_len = 20;
+    memset(packet.payload, far.hash[0], sizeof(packet.payload));
+    Hash hash(packet);
+    core.passStart(host.uptimeMillis());
+    return core.check(core.slotAt(0), hash, "Bob", "spam", &channel, host.uptimeMillis()) == NocVerdict::Match;
+  };
+  // 07 "#far" and 16 "spam", built by hand: send() adds Public.
+  const Bytes rule{0x07, 4, '#', 'f', 'a', 'r', 0x16, 5, 1, 's', 'p', 'a', 'm'};
+  Bytes records{0xE0, uint8_t(rule.size() + 1), 0x32};
+  records.insert(records.end(), rule.begin(), rule.end());
+  Bytes part{uint8_t(revision++), 0, 0, 0, 0, 1, 1, 0, uint8_t(records.size())};
+  part.insert(part.end(), records.begin(), records.end());
+  part.resize(part.size() + mesh::noc::SignatureSize);
+  ASSERT_EQ(receiver.receive(publisher, part.data(), part.size(), nullptr), mesh::noc::Result::Applied);
+  ASSERT_EQ(core.ruleCount(host.uptimeMillis()), 1);
+  char reply[200];
+  core.formatRuleStatus("", reply);
+  EXPECT_NE(std::string(reply).find("channel=not-added"), std::string::npos) << reply;
+  EXPECT_FALSE(matchesOn(far));
+  host.kindBits = 1u << NK_CHAN_UNSTORED;
+  EXPECT_TRUE(matchesOn(far));
+  core.formatRuleStatus("", reply);
+  EXPECT_EQ(std::string(reply).find("channel=not-added"), std::string::npos) << reply;
 }
 
 // ---------------------------------------------------------------- current parts (8ef44bfc)

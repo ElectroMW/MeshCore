@@ -220,6 +220,12 @@ public:
   // name and its tag is `tag`.
   bool unstoredChannel(int index, uint8_t tag, mesh::GroupChannel& channel) const;
   void heardName(const mesh::Packet& packet, const char* sender, uint64_t now);
+  // The name of the channel the rule in `slot` names (07), "" if none.
+  const char* channelOf(uint8_t slot) const { return slot < MaxRules ? _slots[slot].match.channel() : ""; }
+  // Did the rules in `a` and `b` come from the same publisher and schema?
+  bool samePublisher(uint8_t a, uint8_t b) const;
+  // End the rule in `slot` now, as if its lease had run out.
+  void endNow(uint8_t slot, uint64_t now);
 
   // A wire string: no control characters, valid UTF-8, shorter than `cap`.
   static bool wireText(char* out, size_t cap, const uint8_t* bytes, size_t size);
@@ -251,5 +257,6 @@ private:
   void endRule(size_t index);
   bool derivedChannel(const Slot& slot, mesh::GroupChannel& channel) const;
   bool lacksChannel(const Slot& slot) const;
+  bool readsUnstored() const { return _host && (_host->kinds() >> NK_CHAN_UNSTORED & 1); }
   void updateExpiry(uint64_t now);
 };

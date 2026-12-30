@@ -138,6 +138,8 @@ public:
   // Otherwise the host keeps the rule it has, and its counts, if it's the same one. True if the
   // host's rule changed.
   virtual bool hostInstall(uint8_t slot, bool fresh) = 0;
+  // The part whose rules the next hostInstall() calls put in place: its revision and its index.
+  virtual void hostPart(uint32_t revision, uint8_t index) {}
   virtual void hostDrop(uint8_t slot) = 0;
   // The NOC receiver has checked a part in this packet (see NocCheckedPart). The core has already
   // let a fresh one through its own rules; this is for the host's own, such as a forwarding pause.

@@ -619,6 +619,7 @@ bool NocRules::apply(const mesh::noc::Part& part) {
     const Update& entry = updates[i];
     if (entry.encoding == ClearRule && entry.slot >= 0) endRule(entry.slot);
   }
+  _host->hostPart(part.revision, part.index);
   for (size_t i = 0; i < count; ++i) {
     const Update& entry = updates[i];
     if (entry.encoding == ClearRule) continue;
@@ -694,6 +695,18 @@ void NocRules::updateExpiry(uint64_t now) {
       _ordered[j] = i;
     }
   }
+}
+
+bool NocRules::samePublisher(uint8_t a, uint8_t b) const {
+  if (a >= MaxRules || b >= MaxRules) return false;
+  return _slots[a].schema == _slots[b].schema &&
+         memcmp(_slots[a].publisher, _slots[b].publisher, sizeof(_slots[a].publisher)) == 0;
+}
+
+void NocRules::endNow(uint8_t slot, uint64_t now) {
+  if (slot >= MaxRules || !_slots[slot].expires) return;
+  endRule(slot);
+  updateExpiry(now);
 }
 
 int NocRules::ruleCount(uint64_t now) {
@@ -998,7 +1011,7 @@ bool NocRules::admitsAdvert(uint8_t slot, const uint8_t* advertKey, uint64_t now
 // owner does, theirs is used.
 bool NocRules::derivedChannel(const Slot& slot, mesh::GroupChannel& channel) const {
   mesh::GroupChannel stored;
-  if (!slot.hasKey || _host->storedChannelByName(slot.match.channel(), stored)) return false;
+  if (!slot.hasKey || !readsUnstored() || _host->storedChannelByName(slot.match.channel(), stored)) return false;
   memset(channel.secret, 0, sizeof(channel.secret));
   memcpy(channel.secret, slot.key, sizeof(slot.key));
   channel.hash[0] = slot.keyTag;
@@ -1015,7 +1028,7 @@ bool NocRules::lacksChannel(const Slot& slot) const {
   if (!slot.match.hasName && !slot.content.aliases) return false;
   mesh::GroupChannel stored;
   if (slot.match.hasName) {
-    if (!slot.hasKey) return !_host->storedChannelByName(slot.match.channel(), stored);
+    if (!slot.hasKey || !readsUnstored()) return !_host->storedChannelByName(slot.match.channel(), stored);
     if (!slot.match.shadowFresh && !slot.match.onlyNewNames) return false;
     mesh::GroupChannel channel{};   // a rule that learns names learns them only where they're stored
     memcpy(channel.secret, slot.key, sizeof(slot.key));
@@ -1031,7 +1044,9 @@ bool NocRules::lacksChannel(const Slot& slot) const {
 bool NocRules::matchesChannel(const Slot& slot, const mesh::GroupChannel& channel) const {
   mesh::GroupChannel stored;
   if (slot.match.hasName) {
-    // Another feature, such as the bot, can hold the key of a channel the owner hasn't stored.
+    // Another feature, such as the bot, can hold the key of a channel the owner hasn't stored. Only
+    // a host that reads such channels (NK_CHAN_UNSTORED) matches there (derivedChannel()):
+    // elsewhere the rule matches nothing until the owner adds the channel.
     if (derivedChannel(slot, stored)) return memcmp(stored.secret, channel.secret, sizeof(channel.secret)) == 0;
     return _host->storedChannelByName(slot.match.channel(), stored) &&
            memcmp(stored.secret, channel.secret, sizeof(channel.secret)) == 0;
