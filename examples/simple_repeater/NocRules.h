@@ -216,8 +216,8 @@ public:
                    const mesh::GroupChannel* channel, uint64_t now);
   // The rule decided the packet. `action` is Dropped or not.
   void applied(uint8_t slot, uint8_t action, uint64_t now);
-  // The key of the # channel the rule at `index` names, if the owner hasn't stored one of that
-  // name and its tag is `tag`.
+  // The key of the channel the rule at `index` names (a # name, or an alias: Public and the six
+  // # ones), if the owner hasn't stored one of that name and its tag is `tag`.
   bool unstoredChannel(int index, uint8_t tag, mesh::GroupChannel& channel) const;
   void heardName(const mesh::Packet& packet, const char* sender, uint64_t now);
   // The name of the channel the rule in `slot` names (07), "" if none.
@@ -256,6 +256,7 @@ private:
   bool admitsAdvert(uint8_t slot, const uint8_t* advertKey, uint64_t now);
   void endRule(size_t index);
   bool derivedChannel(const Slot& slot, mesh::GroupChannel& channel) const;
+  bool aliasUnstored(size_t i, mesh::GroupChannel& channel) const;
   bool lacksChannel(const Slot& slot) const;
   bool readsUnstored() const { return _host && (_host->kinds() >> NK_CHAN_UNSTORED & 1); }
   void updateExpiry(uint64_t now);

@@ -156,9 +156,12 @@ A rule can name a channel (field `07`) that you haven't added with `filter chan 
 - **Your own entry comes first.** If you add the channel, before or during the rule, your entry is used and your
   own filters see its messages.
 - **Any other name needs you to add it.** A private channel's key can't be worked out from its name. Until
-  you add it the rule does nothing, and `noc rules` ends with `channel=not-added`. The same goes for the
-  built-in channel numbers (field `01`), `#test` and the rest included: a feed that wants those to work
-  everywhere names them with field `07`.
+  you add it the rule does nothing, and `noc rules` ends with `channel=not-added`. The built-in channel
+  numbers (field `01`: Public, `#test` and the rest) are the exception on builds that read channels you
+  haven't added (Plus and BBN Brew): their keys are known, so a rule on one works with or without your entry,
+  and `noc rules` doesn't say `not-added`. Your own entry still comes first, and your own filters, the spam
+  scorer and the flow guard still treat such a message as unread. On Minimal they do nothing until you
+  add the channel; a feed that wants them to work everywhere there names them with field `07`.
 
 ## Channel-tag rules
 
@@ -195,8 +198,8 @@ show the rule fields, aliases and target encodings.
 
 The channel alias bytes are `01` Public, `02` #test, `03` #wardriving,
 `04` #ping, `05` #bot, `06` #testing and `07` #weather. Public is the built-in
-channel, separate from the `#public` hashtag. Each alias requires a matching
-local filter channel key.
+channel, separate from the `#public` hashtag. On Minimal each alias requires a matching
+local filter channel key; on Plus and BBN Brew an alias you haven't stored is read with its known key.
 Extended group text rules can instead select one channel by its exact name (see "Channels by name") or,
 unless `noc chanhash` is off, one channel tag. An E3 rule selects flooded packet types
 and can also set hop limits or a throttle. E3 advert rules can use a verified
