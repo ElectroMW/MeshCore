@@ -270,6 +270,12 @@ class ForkReader;
 class ForkWriter;
 
 constexpr uint8_t FILTER_FORWARDING_KEYS = 5;
+// The NOC feed parts a pause has let through, kept in RAM so a replay doesn't pass it again
+// (card 10a-P). 32 hold two full revisions at the receiver's 16-part maximum, or six of the hub's
+// 5-part refreshes. 12 bytes each: 384 bytes, plus 1 for the next slot.
+constexpr uint8_t FILTER_FEED_PARTS_KEPT = 32;
+constexpr uint8_t FILTER_FEED_PART_HASH = 8;              // bytes of SHA-256 over the signed bytes
+constexpr uint32_t FILTER_FEED_PART_KEEP_S = 2 * 3600;    // the receiver's longest part age
 
 class FilterRules {
   FilterRule rules[FILTER_MAX_RULES];
@@ -309,6 +315,12 @@ class FilterRules {
   uint64_t forward_pause_until_ms;
   const mesh::Packet* verified_forwarding_packet;
   const mesh::Packet* verified_management_packet;
+  struct FeedPartSeen {
+    uint8_t hash[FILTER_FEED_PART_HASH];
+    uint32_t at_s;   // uptime in seconds, plus 1, when it was let through; 0: empty
+  };
+  FeedPartSeen feed_parts_seen[FILTER_FEED_PARTS_KEPT];
+  uint8_t feed_parts_next;   // the oldest slot, written next
 
 public:
   FilterRules();
@@ -343,6 +355,13 @@ public:
   void recordAuthenticatedForwardingSource(const mesh::Packet* packet, const uint8_t* public_key);
   // Call only for a separately verified, locally trusted management packet.
   void allowAuthenticatedManagementForward(const mesh::Packet* packet) { verified_management_packet = packet; }
+  // Call only for a NOC feed part the receiver has verified as fresh, with the part's signed bytes.
+  // It passes a pause once: within FILTER_FEED_PART_KEEP_S of being let through, the same signed
+  // bytes don't pass again, whatever the receiver made of the part (applied, unsupported, not for
+  // this node). Parts of one revision differ in their index, so each is told apart. True if
+  // `packet` was let through the pause, as allowAuthenticatedManagementForward() does.
+  bool allowVerifiedFeedPart(const mesh::Packet* packet, const uint8_t* signed_bytes, size_t len,
+                             uint32_t now_millis);
   void clearAuthenticatedForwardingSource() {
     verified_forwarding_packet = nullptr;
     verified_management_packet = nullptr;

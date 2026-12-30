@@ -5920,3 +5920,117 @@ TEST(FilterForwardingPause, CLIEnforcesFiveFullKeys) {
   EXPECT_NE(cli(filter, ("pause add " + std::string(64, '1')).c_str()).find("Err"), std::string::npos);
   EXPECT_EQ(filter.forwardingKeyCount(), 4u);
 }
+
+// ---------------------------------------------------------------- the pause and replayed feed parts (card 10a-P)
+// The caller (BBN's NOC adapter) hands over a part the receiver verified as fresh. The receiver
+// records a part's revision only once it is applied, so an unsupported part, or one for another
+// node, comes back verified on every replay. The pause keeps its own record, by the signed bytes.
+
+namespace {
+// A part's signed bytes as the receiver checks them: application id, length, revision, index,
+// schema, version, then a block.
+std::vector<uint8_t> feedPart(uint32_t revision, uint8_t index, uint8_t schema = 1) {
+  return {0xB7, 0xFF, 74, uint8_t(revision), uint8_t(revision >> 8), uint8_t(revision >> 16),
+          uint8_t(revision >> 24), index, schema, 1, 0, 1, 0x13};
+}
+
+struct PausedForFeed {
+  uint32_t start = g_mock_millis = 1000;   // before the filter, which reads the clock
+  FilterRules filter;
+  PausedForFeed() {
+    EXPECT_NE(cli(filter, "pause on").find("OK"), std::string::npos);
+  }
+  // One received packet carrying `part`: is it let through the pause?
+  bool passes(const std::vector<uint8_t>& part) {
+    auto packet = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_DATA);
+    filter.clearAuthenticatedForwardingSource();   // beforeReceive
+    const bool allowed = filter.allowVerifiedFeedPart(&packet, part.data(), part.size(), millis());
+    const bool passed = filter.allowsForwardingDuringPause(&packet, millis());
+    EXPECT_EQ(allowed, passed);
+    filter.clearAuthenticatedForwardingSource();   // afterReceive
+    return passed;
+  }
+  void partsOfOneRevisionAreToldApart(uint8_t parts) {
+    const uint32_t revision = 1797000000;
+    for (uint8_t i = 0; i < parts; ++i) EXPECT_TRUE(passes(feedPart(revision, i))) << int(i);
+    for (uint8_t i = 0; i < parts; ++i) EXPECT_FALSE(passes(feedPart(revision, i))) << int(i);   // replays
+  }
+};
+}  // namespace
+
+TEST(FilterForwardingPause, AVerifiedFeedPartPassesOnceAndItsReplayDoesNot) {
+  PausedForFeed r;
+  auto chat = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  EXPECT_FALSE(r.filter.allowsForwardingDuringPause(&chat, millis()));
+  EXPECT_TRUE(r.passes(feedPart(1797000000, 0)));
+  EXPECT_FALSE(r.passes(feedPart(1797000000, 0)));
+  EXPECT_FALSE(r.passes(feedPart(1797000000, 0)));
+  EXPECT_FALSE(r.filter.allowsForwardingDuringPause(&chat, millis()));
+  // Another schema in the same revision is another part (the receiver can't apply it: unsupported).
+  EXPECT_TRUE(r.passes(feedPart(1797000000, 0, 3)));
+  EXPECT_FALSE(r.passes(feedPart(1797000000, 0, 3)));
+}
+
+TEST(FilterForwardingPause, TheFivePartsOfOneRefreshAreToldApart) {
+  PausedForFeed r;
+  r.partsOfOneRevisionAreToldApart(5);
+}
+
+TEST(FilterForwardingPause, SixteenPartsOfOneRevisionAreToldApart) {
+  PausedForFeed r;
+  r.partsOfOneRevisionAreToldApart(16);
+}
+
+TEST(FilterForwardingPause, ANewerPartStillPassesAndTheOlderOneStaysRefused) {
+  PausedForFeed r;
+  EXPECT_TRUE(r.passes(feedPart(1797000000, 0)));
+  g_mock_millis += 600000;
+  EXPECT_TRUE(r.passes(feedPart(1797000600, 0)));
+  EXPECT_FALSE(r.passes(feedPart(1797000000, 0)));
+  EXPECT_FALSE(r.passes(feedPart(1797000600, 0)));
+}
+
+TEST(FilterForwardingPause, AFeedPartIsRefusedForTwoHoursAfterItPassed) {
+  PausedForFeed r;
+  EXPECT_TRUE(r.passes(feedPart(1797000000, 0)));
+  for (int hour = 0; hour < 2; ++hour) {
+    g_mock_millis += 3599000;
+    EXPECT_NE(cli(r.filter, "pause on").find("OK"), std::string::npos);   // the pause lasts an hour
+    g_mock_millis += 999;
+    EXPECT_FALSE(r.passes(feedPart(1797000000, 0))) << hour;
+    g_mock_millis += 1;
+  }
+  // The receiver refuses a part over 2 hours old by its revision; on a board without a clock it
+  // can't, and the part is carried once more.
+  EXPECT_TRUE(r.passes(feedPart(1797000000, 0)));
+  EXPECT_FALSE(r.passes(feedPart(1797000000, 0)));
+}
+
+TEST(FilterForwardingPause, TheRecordIsKeptWithThePauseOffAndAcrossAPause) {
+  g_mock_millis = 1000;
+  FilterRules filter;
+  auto packet = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_DATA);
+  const auto heardUnpaused = feedPart(1797000000, 0);
+  EXPECT_TRUE(filter.allowVerifiedFeedPart(&packet, heardUnpaused.data(), heardUnpaused.size(), millis()));
+  filter.clearAuthenticatedForwardingSource();
+  EXPECT_TRUE(filter.allowsForwardingDuringPause(&packet, millis()));   // no pause: everything goes
+  EXPECT_NE(cli(filter, "pause on").find("OK"), std::string::npos);
+  EXPECT_FALSE(filter.allowVerifiedFeedPart(&packet, heardUnpaused.data(), heardUnpaused.size(), millis()));
+  EXPECT_FALSE(filter.allowsForwardingDuringPause(&packet, millis()));
+  const auto heardPaused = feedPart(1797000000, 1);
+  EXPECT_TRUE(filter.allowVerifiedFeedPart(&packet, heardPaused.data(), heardPaused.size(), millis()));
+  filter.clearAuthenticatedForwardingSource();
+  EXPECT_NE(cli(filter, "pause off").find("OK"), std::string::npos);
+  EXPECT_NE(cli(filter, "pause on").find("OK"), std::string::npos);
+  EXPECT_FALSE(filter.allowVerifiedFeedPart(&packet, heardPaused.data(), heardPaused.size(), millis()));
+  EXPECT_FALSE(filter.allowsForwardingDuringPause(&packet, millis()));
+}
+
+TEST(FilterForwardingPause, AFullRecordForgetsItsOldestPart) {
+  PausedForFeed r;
+  for (uint8_t i = 0; i < FILTER_FEED_PARTS_KEPT; ++i) EXPECT_TRUE(r.passes(feedPart(1797000000 + i / 16, i % 16)));
+  EXPECT_FALSE(r.passes(feedPart(1797000000, 1)));   // still held
+  EXPECT_TRUE(r.passes(feedPart(1797000002, 0)));    // one more: the oldest (revision ...000 part 0) goes
+  EXPECT_TRUE(r.passes(feedPart(1797000000, 0)));
+  EXPECT_FALSE(r.passes(feedPart(1797000001, 15)));  // the newest are still held
+}

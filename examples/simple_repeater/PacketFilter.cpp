@@ -56,6 +56,8 @@ void FilterRules::resetToDefaults() {
   forwarding_key_count = 0;
   forward_pause_until_ms = 0;
   clearAuthenticatedForwardingSource();
+  memset(feed_parts_seen, 0, sizeof(feed_parts_seen));   // its times are uptime, reset below
+  feed_parts_next = 0;
   uptime_ms = 0;
   last_millis = millis();   // the accumulator starts from the boot clock
   limiter.reset();
@@ -140,6 +142,27 @@ void FilterRules::recordAuthenticatedForwardingSource(const mesh::Packet* packet
   if (forward_pause_until_ms && findForwardingKey(public_key) < forwarding_key_count) {
     verified_forwarding_packet = packet;
   }
+}
+
+bool FilterRules::allowVerifiedFeedPart(const mesh::Packet* packet, const uint8_t* signed_bytes, size_t len,
+                                        uint32_t now_millis) {
+  // The whole digest, folded to 8 bytes, so every byte of it counts (the native tests' stand-in
+  // SHA-256 puts later input bytes only in later digest bytes).
+  uint8_t digest[32], hash[FILTER_FEED_PART_HASH] = {};
+  mesh::Utils::sha256(digest, sizeof(digest), signed_bytes, len);
+  for (size_t i = 0; i < sizeof(digest); ++i) hash[i % sizeof(hash)] ^= digest[i];
+  const uint32_t now_s = uint32_t(uptimeMillis(now_millis) / 1000) + 1;
+  for (const FeedPartSeen& seen : feed_parts_seen) {
+    if (seen.at_s && now_s - seen.at_s < FILTER_FEED_PART_KEEP_S &&
+        memcmp(seen.hash, hash, sizeof(hash)) == 0) return false;
+  }
+  // The slots are written in turn, so the next one is the oldest.
+  FeedPartSeen& slot = feed_parts_seen[feed_parts_next];
+  memcpy(slot.hash, hash, sizeof(hash));
+  slot.at_s = now_s;
+  feed_parts_next = uint8_t((feed_parts_next + 1) % FILTER_FEED_PARTS_KEPT);
+  verified_management_packet = packet;
+  return true;
 }
 
 uint8_t FilterRules::findForwardingKey(const uint8_t* public_key) const {
