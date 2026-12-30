@@ -71,3 +71,34 @@ bool RepeaterFeatures::confirmForward(const mesh::Packet* packet) {
   }
   return true;
 }
+
+bool RepeaterFeatures::relayProtected(const mesh::Packet* packet) {
+  for (int i = 0; i < _num; i++) {
+    if (_items[i]->protectsRelay(packet)) return true;
+  }
+  return false;
+}
+
+uint8_t RepeaterFeatures::relayDelayFactor(const mesh::Packet* packet) {
+  uint8_t factor = 1;
+  for (int i = 0; i < _num; i++) {
+    const uint8_t wanted = _items[i]->relayDelayFactor(packet);
+    if (wanted > factor) factor = wanted;
+  }
+  return factor;
+}
+
+bool RepeaterFeatures::beforeTransmit(mesh::Packet* packet) {
+  for (int i = 0; i < _num; i++) {
+    if (!_items[i]->beforeTransmit(packet)) return false;
+  }
+  return true;
+}
+
+void RepeaterFeatures::onHeard(const mesh::Packet* packet, int len) {
+  for (int i = 0; i < _num; i++) _items[i]->onHeard(packet, len);
+}
+
+void RepeaterFeatures::onSent(const mesh::Packet* packet, int len) {
+  for (int i = 0; i < _num; i++) _items[i]->onSent(packet, len);
+}

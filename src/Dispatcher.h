@@ -162,6 +162,8 @@ protected:
   virtual void logRx(Packet* packet, int len, float score) { }   // hooks for custom logging
   virtual void logTx(Packet* packet, int len) { }
   virtual void logTxFail(Packet* packet, int len) { }
+  // The packet is next to be sent. Return false to drop it instead; that isn't a failure.
+  virtual bool onBeforeTransmit(Packet* packet) { return true; }
   virtual const char* getLogDateTime() { return ""; }
 
   virtual float getAirtimeBudgetFactor() const;
