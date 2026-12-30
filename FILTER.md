@@ -498,6 +498,10 @@ and transit admin packets do not qualify by displayed name, path or key
 prefix. The whitelist is saved with the filter configuration. The pause
 deadline is kept in RAM.
 
+A NOC feed part from a publisher you trust (`noc trust`) also gets past the
+pause, once. The pause remembers the last 32 parts it let through for two
+hours, so a recording played again isn't carried again.
+
 ## Common setups
 
 These are ready-to-use recipes. Lines starting with `#` are comments, don't
