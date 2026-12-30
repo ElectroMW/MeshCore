@@ -1,0 +1,34 @@
+# Repeaters whose firmware .bin is close to the size of stock MeshCore's app slot (1,310,720
+# bytes, 0x140000), which is what these boards have. One env name per line.
+# Checked on the real .bin after every build by check-image-size.py (PlatformIO post step;
+# a build that is too big FAILS). PlatformIO's own size check isn't enough: on an ESP32-C3 the
+# file is up to 100 KB bigger than the size it works out.
+# Optional second column: a different limit in bytes.
+Ebyte_EoRa-S3_Repeater
+Generic_E22_sx1262_repeater
+Generic_E22_sx1262_repeater_bridge_espnow
+Generic_E22_sx1268_repeater
+Generic_E22_sx1268_repeater_bridge_espnow
+LilyGo_T3S3_sx1262_repeater
+LilyGo_T3S3_sx1262_repeater_bridge_espnow
+LilyGo_T3S3_sx1276_repeater
+LilyGo_T3S3_sx1276_repeater_bridge_espnow
+LilyGo_TBeam_1W_repeater
+LilyGo_TBeam_1W_repeater_bridge_espnow
+nibble_screen_connect_repeater_
+nibble_screen_connect_repeater_bridge_espnow_
+nibble_zero_connect_repeater_
+nibble_zero_connect_repeater_bridge_espnow_
+Station_G2_logging_repeater
+Station_G2_logging_repeater_bridge_espnow
+Station_G2_repeater
+Station_G2_repeater_bridge_espnow
+Station_G3_ESP32_logging_repeater
+Station_G3_ESP32_repeater
+Tenstar_C3_sx1262_repeater
+Tenstar_C3_sx1268_repeater
+ThinkNode_M2_Repeater
+ThinkNode_M2_Repeater_bridge_espnow
+ThinkNode_M5_Repeater
+ThinkNode_M5_Repeater_bridge_espnow
+Xiao_C3_repeater
