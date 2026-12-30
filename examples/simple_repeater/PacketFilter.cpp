@@ -813,12 +813,18 @@ void FilterRules::foldContent(const char* sender, const char* text, const char*&
 // srcname= compares the sender name as the spam scorer's look-alike folding
 // leaves it (the stored name was folded when the rule was written), so a name
 // respelt with Cyrillic or fullwidth letters or zero-width characters is the
-// same name. Exact and case-sensitive after that, so case=any leaves it alone.
+// same name. Exact after that: case-sensitive, or with case=any, as the other
+// patterns, A-Z read as a-z (after the look-alikes, so a Cyrillic capital that
+// folds to one counts too) against a name written in lowercase.
 // `subject` is what a sender= pattern runs on: the sender, or its case=any fold.
 bool FilterRules::senderMatches(const FilterRule* r, const char* sender, const char* subject) {
   if (!(r->ext & FILTER_EXT_SRCNAME)) return regexMatches(r->sender, subject);
   char name[MAX_PACKET_PAYLOAD + 1];   // fold() never writes more than it reads
-  name[SpamScorer::fold(sender, strlen(sender), name)] = 0;
+  const size_t n = SpamScorer::fold(sender, strlen(sender), name);
+  name[n] = 0;
+  if (r->match_flags & FILTER_MATCH_NOCASE) {
+    for (size_t i = 0; i < n; i++) if (name[i] >= 'A' && name[i] <= 'Z') name[i] = char(name[i] - 'A' + 'a');
+  }
   return strcmp(name, r->sender) == 0;
 }
 
@@ -2311,10 +2317,15 @@ static bool parseRule(FilterRules& filter, FilterRule* r, RegionMap* regions, Cl
   // needs a pattern, and a capital in one could never match
   if (r->match_flags & FILTER_MATCH_NOCASE) {
     const char* why = NULL;
-    // srcname= is an exact name, not a pattern: case=any leaves it alone
-    const char* sender_pattern = (r->ext & FILTER_EXT_SRCNAME) ? "" : r->sender;
-    if (!sender_pattern[0] && !r->text[0]) why = "Err - value: case=any needs sender= or text=";
-    else if (!patternLowercase(sender_pattern) || !patternLowercase(r->text))
+    // srcname= is an exact name, not a pattern: lowercase is no capital A-Z at all
+    bool sender_lowercase = true;
+    if (r->ext & FILTER_EXT_SRCNAME) {
+      for (const char* c = r->sender; *c; c++) if (*c >= 'A' && *c <= 'Z') sender_lowercase = false;
+    } else {
+      sender_lowercase = patternLowercase(r->sender);
+    }
+    if (!r->sender[0] && !r->text[0]) why = "Err - value: case=any needs sender= or text=";
+    else if (!sender_lowercase || !patternLowercase(r->text))
       why = "Err - value: case=any patterns must be lowercase";
     if (why) {
       strcpy(reply, why);

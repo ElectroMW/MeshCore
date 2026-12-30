@@ -1028,6 +1028,30 @@ TEST_F(FilterTest, SrcNameIsExactAndCaseSensitive) {
   EXPECT_EQ(contentCheck(filter, pkt, "Public", "Spam", "x"), FILTER_ACT_ALLOW);
 }
 
+// case=any: srcname= ignores capitals as sender= and text= patterns do (card 10a-6c), after the
+// look-alike folding, against a name written in lowercase. It is the rule's sender condition.
+TEST_F(FilterTest, SrcNameWithCaseAnyIgnoresCapitals) {
+  expectOk(filter, "add chan=Public srcname=spam case=any");
+  EXPECT_EQ(cli(filter, "list"), "0: drop chan=Public srcname=spam case=any");
+  mesh::Packet pkt;
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "spam", "buy"), FILTER_ACT_DROP);
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "SPAM", "buy"), FILTER_ACT_DROP);
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "Sp\xD0\x90M", "buy"), FILTER_ACT_DROP);   // Cyrillic A, then a capital
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "\xEF\xBC\xB3pam", "buy"), FILTER_ACT_DROP);   // fullwidth S
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "Spammer", "buy"), FILTER_ACT_ALLOW);   // still the whole name
+  EXPECT_EQ(filter.getRule(0)->hits, 4u);
+  // As with patterns: the name is written in lowercase, and srcname= alone is enough.
+  EXPECT_EQ(cli(filter, "add srcname=Spam case=any"), "Err - value: case=any patterns must be lowercase");
+  EXPECT_EQ(cli(filter, "add srcname=Sp\xD0\x90m case=any"), "Err - value: case=any patterns must be lowercase");
+  expectOk(filter, "add srcname=bot case=any text=^ad");
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "BOT", "ad 1"), FILTER_ACT_DROP);
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "BOT", "AD 1"), FILTER_ACT_DROP);
+  // Without case=any it stays exact.
+  expectOk(filter, "replace 0 chan=Public srcname=spam");
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "SPAM", "buy"), FILTER_ACT_ALLOW);
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "spam", "buy"), FILTER_ACT_DROP);
+}
+
 // The spam scorer's look-alike folding, applied to the name on both sides.
 TEST_F(FilterTest, SrcNameFoldsLookAlikes) {
   expectOk(filter, "add srcname=Spam");
