@@ -55,7 +55,9 @@ public:
   }
 
   bool handleCommand(uint32_t, char* command, char* reply, const ClientInfo* client, Stream* usb) override {
-    if (!_noc.handleCommand(command, reply, client, usb, false, _rules)) return false;
+    // `noc caps` says whether the owner lets the feed set the spam scorer; only a host can say.
+    const NocHost* host = nocHost();
+    if (!_noc.handleCommand(command, reply, client, usb, host && host->spamFeedAllowed(), _rules)) return false;
     nocFilterSetChannelHash(_noc.channelHashEnabled());
     return true;
   }

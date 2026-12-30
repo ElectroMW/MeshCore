@@ -805,7 +805,8 @@ TEST_F(NocClockCheck, LongestStatusLineIsNotCut) {
   // 24 character version. With schema 02 the line is shorter: schemas=01,02 adds three characters and
   // spamfeed=off saves eight. It is whole, and under the reply limit.
   const std::string caps = run("noc caps");
-  EXPECT_NE(caps.find(" fields=1E host=jh1 kinds=00003F7F fw="), std::string::npos) << caps;
+  EXPECT_NE(caps.find(NOC_HOST_JH2 ? " fields=1E host=jh2 kinds=0007FFFF fw=" : " fields=1E host=jh1 kinds=00003F7F fw="),
+            std::string::npos) << caps;
   EXPECT_NE(caps.find(" skipped=99 clock=unset"), std::string::npos) << caps;
   EXPECT_EQ(caps.find("last="), std::string::npos) << caps;
   EXPECT_LT(caps.size() + 3 /* chanhash=off */ + 24 - strlen(NOC_FIRMWARE_VERSION), size_t(CLI_REPLY_MAX));
@@ -818,7 +819,7 @@ TEST_F(NocClockCheck, NocCapsLastIsWhatLastWasInNocCaps) {
   EXPECT_EQ(last.find("last=applied rev=" + std::to_string(real) + " ago="), 0u) << last;
   const std::string caps = run("noc caps");
   EXPECT_EQ(caps.find("last="), std::string::npos) << caps;
-  EXPECT_NE(caps.find(" host=jh1 kinds=00003F7F "), std::string::npos) << caps;
+  EXPECT_NE(caps.find(NOC_HOST_JH2 ? " host=jh2 kinds=0007FFFF " : " host=jh1 kinds=00003F7F "), std::string::npos) << caps;
   EXPECT_LT(caps.size(), size_t(CLI_REPLY_MAX)) << caps;
 }
 

@@ -31,6 +31,7 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
 
 
   // --- Relay protection: before any filtering that could delay or stop a relay ---
+  RepeaterFeature& relayProtection(); features.add(relayProtection());
 
 
   RepeaterFeature& nocNamesFeature(); features.add(nocNamesFeature());   // the NOC's: directly above the filter
@@ -39,6 +40,7 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
 
 
   // --- Dale's filtering ---
+  RepeaterFeature& trafficFeature(); features.add(trafficFeature());
 
 
   // --- Mesh clock ---

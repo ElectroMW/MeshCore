@@ -8,6 +8,7 @@
 #include "ForkConfig.h"
 #include "NocFilterLink.h"
 #include "RepeaterFeature.h"
+#include "RepeaterFeatures.h"
 #if NOC_HAS_FILTER
 #include <helpers/RegionMap.h>
 #endif
@@ -50,6 +51,9 @@ private:
 public:
   RegionMap& getRegionMap() { return _regions; }
   RegionEntry* getRecvRegion() const { return nullptr; }
-  uint32_t getEstAirtimeFor(const mesh::Packet*) { return 100; }
+  uint32_t airtime_ms = 100;
+  uint32_t getEstAirtimeFor(const mesh::Packet*) { return airtime_ms; }
+  RepeaterFeatures* features = nullptr;
+  bool relayProtected(const mesh::Packet* packet) { return features && features->relayProtected(packet); }
 #endif
 };

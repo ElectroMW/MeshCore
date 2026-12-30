@@ -657,9 +657,19 @@ TEST_F(NocFilterTest, FieldSeventeensNamesNeverShareARuleWithTheFieldsThatUseThe
     const auto body = makeGroupText(name, "hello");
     return filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, channel, body.data, body.len, nullptr);
   };
-  // Schema 1 reads no channel the owner hasn't added, and no owner can add a name this long, so
-  // the rule matches nothing (noc_schema2 reads it with the name's key: its matching is tested there).
+#if NOC_HOST_JH2
+  // Schema 2 reads a # channel the owner hasn't added with the name's key.
+  EXPECT_EQ(verdict(longName.c_str()), FILTER_ACT_DROP);
+  EXPECT_EQ(verdict((longName + "N").c_str()), FILTER_ACT_ALLOW);
+  EXPECT_EQ(verdict(longName.substr(1).c_str()), FILTER_ACT_ALLOW);
+  channelName[1] = 'd';   // the name the rule is for, not one like it (the native SHA-256 is a stand-in)
+  deriveChannelKey(channelName.c_str(), channel.secret, channel.hash);
   EXPECT_EQ(verdict(longName.c_str()), FILTER_ACT_ALLOW);
+#else
+  // Schema 1 reads no channel the owner hasn't added, and no owner can add a name this long, so
+  // the rule matches nothing (noc_schema2 reads it with the name's key: tested there).
+  EXPECT_EQ(verdict(longName.c_str()), FILTER_ACT_ALLOW);
+#endif
 }
 
 TEST_F(NocFilterTest, InvalidAdditiveFieldsLeaveOutOnlyTheirOwnRule) {

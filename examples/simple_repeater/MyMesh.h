@@ -146,6 +146,7 @@ protected:
   void logRx(mesh::Packet* pkt, int len, float score) override;
   void logTx(mesh::Packet* pkt, int len) override;
   void logTxFail(mesh::Packet* pkt, int len) override;
+  bool onBeforeTransmit(mesh::Packet* pkt) override { return features.beforeTransmit(pkt); }
   int calcRxDelay(float score, uint32_t air_time) const override;
 
   uint32_t getRetransmitDelay(const mesh::Packet* packet) override;
@@ -270,6 +271,7 @@ public:
   // For added features (see RepeaterFeature.h)
   RegionMap& getRegionMap() { return region_map; }
   RegionEntry* getRecvRegion() const { return recv_pkt_region; }   // region of the packet being handled, or NULL
+  bool relayProtected(const mesh::Packet* packet) { return features.relayProtected(packet); }
   uint32_t getEstAirtimeFor(const mesh::Packet* packet) { return _radio->getEstAirtimeFor(packet->getRawLength()); }
 
   bool setRxBoostedGain(bool enable) override;
