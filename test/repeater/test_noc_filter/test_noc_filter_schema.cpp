@@ -864,6 +864,51 @@ protected:
   uint8_t verdictOf(mesh::Packet packet) { return filter.checkPacket(&packet, millis(), nullptr, 10); }
 };
 
+// Review gap 1 (card 10a-5d): Public stored under the owner's own key. The stored channel wins, the
+// built-in key is not offered, and the feed's rules read the owner's traffic through it. Same on
+// Minimal and on Plus.
+TEST_F(NocAliasFilterTest, WithPublicStoredUnderTheOwnersKeyTheStoredKeyWinsAndTheBuiltInKeyIsNotOffered) {
+  static const char OwnersKeyHex[] = "00112233445566778899aabbccddeeff";
+  ASSERT_NE(filter.addChannel("Public", OwnersKeyHex), nullptr);
+  ASSERT_EQ(feed(1), Result::Applied);
+  ASSERT_EQ(handler.ruleCount(millis()), 2);
+  const int index = filter.indexOfChannel("Public");
+  const auto channel = channelFromStore(filter, index);
+  ASSERT_NE(channel.hash[0], PublicKey.tag);   // the owner's key is not the built-in one
+  // The built-in key's tag is offered nowhere: only the stored channel answers for its own tag.
+  mesh::GroupChannel found[4];
+  EXPECT_EQ(filter.searchChannelsByHash(keyed(PublicKey).hash, found, 4), 0);
+  EXPECT_EQ(filter.searchChannelsByHash(&channel.hash[0], found, 4), 1);
+  EXPECT_EQ(memcmp(found[0].secret, channel.secret, 16), 0);
+  EXPECT_EQ(status(1).find("not-added"), std::string::npos) << status(1);
+  // The rules read what the stored key reads: Bob is let through, Alice is blocked.
+  auto packet = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  const auto bob = makeGroupText("Bob", "hi");
+  const auto alice = makeGroupText("Alice", "hi");
+  EXPECT_EQ(filter.checkContent(&packet, PAYLOAD_TYPE_GRP_TXT, channel, bob.data, bob.len, nullptr), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.checkContent(&packet, PAYLOAD_TYPE_GRP_TXT, channel, alice.data, alice.len, nullptr), FILTER_ACT_DROP);
+  // A packet sealed with the built-in key is not the stored channel's: nothing reads it.
+  const uint32_t hits = handler.hitsAt(0) + handler.hitsAt(1);
+  EXPECT_EQ(verdictOf(aliasOnAir(PublicKey, "Alice", "hello")), FILTER_ACT_ALLOW);
+  EXPECT_EQ(handler.hitsAt(0) + handler.hitsAt(1), hits);
+}
+
+// Review gap 2: with Public stored, an owner's rule that decides at the packet level still comes
+// before the feed's alias rules (the stored-channel twin of the unstored test below).
+TEST_F(NocAliasFilterTest, AnOwnersPacketRuleDecidesBeforeTheFeedOnAStoredPublic) {
+  ASSERT_NE(filter.addChannel("Public", MESHCORE_PUBLIC_PSK_HEX), nullptr);
+  ASSERT_EQ(feed(1), Result::Applied);
+  expectOk(filter, "add type=txt action=forward");
+  EXPECT_EQ(verdictOf(aliasOnAir(PublicKey, "Alice", "hello")), FILTER_ACT_FORWARD);   // the feed's block never ran
+  EXPECT_EQ(handler.hitsAt(0), 0u);
+  EXPECT_EQ(handler.hitsAt(1), 0u);
+  filter.clearRules();
+  expectOk(filter, "add type=txt action=drop");
+  EXPECT_EQ(verdictOf(aliasOnAir(PublicKey, "Bob", "hello")), FILTER_ACT_DROP);        // the let-through never ran
+  EXPECT_EQ(handler.hitsAt(0), 0u);
+  EXPECT_EQ(handler.hitsAt(1), 0u);
+}
+
 #if NOC_HOST_JH2
 // Plus and BBN: a rule on an alias reads it with the built-in key while the owner hasn't stored it.
 TEST_F(NocAliasFilterTest, AnAliasRuleReadsAChannelTheOwnerDeletedAndOnlyForTheFeed) {
