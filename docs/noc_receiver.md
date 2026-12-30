@@ -52,9 +52,16 @@ use `clkreboot`, then set the time again.
 | `noc reset` | Clear all publisher and group enrollment, restore `#noc`, and turn on channel-tag rules and the clock check |
 
 `noc caps` returns one line, for example
-`NOC schemas=01 chanhash=on spamfeed=unsupported fields=1E fw=schema-01-v1.1.0 last=applied rev=1798333323 ago=34s clock=ok`.
+`NOC schemas=01 chanhash=on spamfeed=unsupported fields=1E host=jh1 kinds=00003F7F fw=schema-01-v1.1.0 last=applied rev=1798333323 ago=34s clock=ok`.
 `fields` is the highest rule field the build understands, as two hex digits. A rule that carries a
 higher field is skipped whole, so a publisher can use it to decide whether to send a fallback rule.
+`host` names the packet filter the rules are applied through (`jh1` is Jason's filter, as in Schema 1),
+and `kinds` is eight hex digits, one bit for each condition kind that filter runs itself (bit 0 is the
+lowest digit's lowest bit; the order is `NocKind` in NocHost.h). A kind outside the mask is one the filter
+can't run, so a rule that needs it is left out. `jh1` has bits 0 to 6 and 8 to 13 (`00003F7F`): packet types, both
+routes, hops, length, channel tag, stored channel, sender and text patterns, ignore capitals (in part, see `1E`),
+first repeater, throttle and let-through. It has no unadded-channel reading, no unfamiliar names (`15`), no
+spam policy and no schema 02. A build with no filter shows neither token.
 `fw` is the NOC firmware version (v1.0.0 has no `noc caps` command). `last` is the result of the most recent
 feed part received on the NOC channel: `applied`, `replay`, `rejected`, `untrusted`, `unsupported`,
 `notarget` (valid but addressed to someone else), `invalid`, `noclock`, `tooold`, `toonew`, or `none`

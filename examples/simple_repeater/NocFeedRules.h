@@ -12,6 +12,10 @@ class NocFeedRules : public mesh::noc::Handler {
 public:
   // Highest rule field this build understands.
   virtual uint8_t highestRuleField() const = 0;
+  // The host the rules are applied through, as `noc caps` reports it (design 10a section 4):
+  // its name ("jh1") and the condition kinds it runs natively (NocKind bits). No host: null, 0.
+  virtual const char* hostName() const { return nullptr; }
+  virtual uint32_t hostKinds() const { return 0; }
   // Rules left out of the latest applied update.
   virtual unsigned skippedRules() const = 0;
   // The repeater starts (true) or has finished (false) handling a received packet.
