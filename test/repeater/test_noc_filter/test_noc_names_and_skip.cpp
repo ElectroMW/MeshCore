@@ -419,6 +419,312 @@ struct Listener : RepeaterFeature {
   bool onGroupData(mesh::Packet*, uint8_t, const mesh::GroupChannel&, uint8_t*, size_t) override { heard++; return true; }
 };
 
+#if NOC_HOST_JH2
+// Restored on noc_schema2 (card 10a-7c; design 10a section 6.1): these tests were taken out of Minimal
+// with 409dae37 and never reached Plus. They are 0.7.0's (deb74aa9), a # channel the owner never
+// added is read with its name's key on Schema 2 only.
+TEST(NocNames, BlocksAndLetThroughsWorkOnAChannelNeverAdded) {
+  Named r;
+  const std::string before = r.run("filter chan list");
+  const Bytes files = r.saved();
+
+  ASSERT_EQ(r.feed(named(1, "#far", field(2, str("^Spam")))), "applied");       // a sender pattern
+  EXPECT_FALSE(r.relays("#far", "Spammer", "hello"));
+  EXPECT_TRUE(r.relays("#far", "Alice", "hello"));
+  EXPECT_TRUE(r.relays("#other", "Spammer", "hello"));
+  EXPECT_TRUE(r.relays("Public", "Spammer", "hello"));
+  EXPECT_TRUE(r.counts("drops=1")) << r.rule();
+
+  ASSERT_EQ(r.feed(named(1, "#far", field(3, str("buy now")))), "applied");     // wording
+  EXPECT_FALSE(r.relays("#far", "Alice", "please buy now"));
+  EXPECT_TRUE(r.relays("#far", "Alice", "please don't"));
+
+  ASSERT_EQ(r.feed(named(1, "#far", field(0x16, Bytes{2} + str("buy")))), "applied");   // literal wording
+  EXPECT_FALSE(r.relays("#far", "Alice", "buy it"));
+  EXPECT_TRUE(r.relays("#far", "Alice", "don't buy it"));
+
+  ASSERT_EQ(r.feed(named(1, "#far", field(0x17, {3, 'B', 'o', 'b'}))), "applied");      // whole names
+  EXPECT_FALSE(r.relays("#far", "Bob", "hello"));
+  EXPECT_TRUE(r.relays("#far", "Bobby", "hello"));
+
+  // Everyone on the channel is stopped, but Alice is let through.
+  ASSERT_EQ(r.feed(named(1, "#far", Hops) + named(2, "#far", field(0x17, {5, 'A', 'l', 'i', 'c', 'e'}) +
+                                                             field(0x0C, {1}) + field(0x0D, {1}))), "applied");
+  EXPECT_FALSE(r.relays("#far", "Bob", "hello"));
+  EXPECT_TRUE(r.relays("#far", "Alice", "hello"));
+  EXPECT_TRUE(r.counts("forwards=1", 1)) << r.rule(1);
+  EXPECT_TRUE(r.counts("drops=1", 2)) << r.rule(2);
+
+  EXPECT_EQ(r.reads, 1);   // Public, which the owner has. Core never read #far
+  EXPECT_EQ(r.run("filter chan list"), before);
+  EXPECT_EQ(r.saved(), files);
+}
+
+TEST(NocNames, SlowDownAndCountOnlyWork) {
+  Named r;
+  ASSERT_EQ(r.feed(named(1, "#far", field(4, {60, 0}))), "applied");
+  EXPECT_TRUE(r.relays("#far", "Alice", "one"));
+  EXPECT_FALSE(r.relays("#far", "Bob", "two"));
+  EXPECT_TRUE(r.relays("#other", "Bob", "two"));
+  g_mock_millis += 60000;
+  EXPECT_TRUE(r.relays("#far", "Bob", "three"));
+
+}
+
+// The name memory never learns from a channel the owner hasn't stored, so a rule on new
+// names (15) has nothing to go by there. It counts nothing, whichever way it picks the
+// channel and even when another feature's key reads it.
+TEST(NocNames, NewNamesAreCountedOnlyOnChannelsTheOwnerStores) {
+  const auto far = hashtag("#far");
+  const Bytes byName = named(1, "#far", field(0x15, {}));
+  const Bytes byTag = record(0xE0, 1, field(6, {far.hash[0]}) + field(0x15, {}));
+  for (const Bytes& rule : {byName, byTag}) {
+    for (bool bot : {false, true}) {
+      Named r;
+      if (bot) r.bot = &far;
+      r.filter.setSpamMode(1);
+      EXPECT_TRUE(r.relays("Public", "Zed", "hello"));   // starts the scorer
+      g_mock_millis += (SPAM_WARMUP_S + 1) * 1000;
+      EXPECT_TRUE(r.relays("Public", "Zed", "hello"));   // schema 01's scorer ends its warm-up on a message
+      ASSERT_EQ(r.feed(rule), "applied");
+      for (int i = 0; i < 5; i++) EXPECT_TRUE(r.relays("#far", "Regular", "hello"));
+      EXPECT_TRUE(r.counts("shadow=0")) << r.rule();
+
+      r.bot = nullptr;
+      ASSERT_EQ(r.run("filter chan add #far").substr(0, 2), "OK");
+      EXPECT_TRUE(r.relays("#far", "Newcomer", "good evening"));
+      EXPECT_TRUE(r.counts("shadow=1")) << r.rule();
+    }
+  }
+}
+
+TEST(NocNames, TheOwnersRulesAndScorerActAsIfTheChannelWasNeverRead) {
+  std::string view[2], relayed[2];
+  for (int with : {0, 1}) {
+    Named r;
+    r.filter.setSpamMode(2);
+    // Dale's flow guard, where the build has it, past its warm-up and quick to act: it
+    // holds a channel it can't read later than one it can.
+    for (const char* c : {"filter flow reset", "filter flow thr flag 1 1 1", "filter flow thr hold 10 1 40",
+                          "filter flow busy 0", "filter flow hold"}) r.run(c);
+    ASSERT_EQ(r.run("filter add action=drop text=secret").substr(0, 2), "OK");
+    ASSERT_EQ(r.run("filter add action=drop sender=^Eve").substr(0, 2), "OK");
+    ASSERT_EQ(r.run("filter add action=drop type=txt chanhash=01").substr(0, 2), "OK");
+    for (int hour = 0; hour < 26; hour++) {
+      g_mock_millis += 3600 * 1000;
+      for (int i = 0; i < 10; i++) r.relays("#near", "Alice", "good morning");
+    }
+    // The rule matches nobody, so only the reading of the channel could make a difference.
+    if (with) ASSERT_EQ(r.feed(named(1, "#far", field(2, str("^Nobody$")))), "applied");
+    r.reads = 0;
+    r.run("filter stats reset");
+    for (int i = 0; i < 300; i++) {
+      g_mock_millis += 700;
+      const char* who = i % 3 ? "Eve" : "Alice";
+      relayed[with] += r.relays("#far", who, i % 2 ? "a secret message" : "win win win win") ? '1' : '0';
+      if (i % 5 == 0) relayed[with] += r.relays("Public", who, "a secret message") ? '1' : '0';
+    }
+    EXPECT_EQ(r.reads, 60);
+    view[with] = ownersView(r);
+    for (const char* c : {"filter flow reset", "filter flow thr hold 25 10 60", "filter flow thr flag 25 5 30",
+                          "filter flow busy 16", "filter flow flag"}) r.run(c);
+  }
+  EXPECT_EQ(view[0], view[1]);
+  EXPECT_EQ(relayed[0], relayed[1]);
+#ifdef FILTER_EXT_PEER   // Dale's filtering: the guard did act
+  EXPECT_NE(view[0].find("flow hold; "), std::string::npos);
+  EXPECT_EQ(view[0].find("; holds 0 "), std::string::npos) << view[0];
+#endif
+}
+
+TEST(NocNames, TheOwnersOwnEntryIsUsedOnceTheyAddTheChannel) {
+  Named r;
+  ASSERT_EQ(r.run("filter add action=drop text=secret").substr(0, 2), "OK");
+  ASSERT_EQ(r.feed(named(1, "#far", field(2, str("^Spam")))), "applied");
+  EXPECT_TRUE(r.relays("#far", "Alice", "a secret"));
+  EXPECT_EQ(r.reads, 0);
+  ASSERT_EQ(r.run("filter chan add #far").substr(0, 2), "OK");      // while the rule runs
+  EXPECT_FALSE(r.relays("#far", "Alice", "a secret"));              // the owner's rule sees it now
+  EXPECT_EQ(r.reads, 1);
+  EXPECT_FALSE(r.relays("#far", "Spammer", "hello"));               // and the feed's still works
+  EXPECT_EQ(r.reads, 2);
+  EXPECT_TRUE(r.counts("drops=1")) << r.rule();                      // counted once
+  ASSERT_EQ(r.run("filter chan del #far").substr(0, 2), "OK");
+  EXPECT_TRUE(r.relays("#far", "Alice", "a secret"));
+  EXPECT_FALSE(r.relays("#far", "Spammer", "hello"));
+  EXPECT_EQ(r.reads, 2);
+
+  // The owner's #far has a key of their own: the feed's rule means that channel.
+  ASSERT_EQ(r.run("filter chan add #far 00112233445566778899aabbccddeeff").substr(0, 2), "OK");
+  EXPECT_TRUE(r.relays("#far", "Spammer", "hello"));
+}
+
+TEST(NocNames, AChannelAnotherFeatureListensOnIsMatchedToo) {
+  Named r;
+  const auto far = hashtag("#far");
+  r.bot = &far;
+  ASSERT_EQ(r.run("filter add action=drop text=secret").substr(0, 2), "OK");
+  EXPECT_FALSE(r.relays("#far", "Alice", "a secret"));   // read for the bot, so the owner's rules see it, as before
+  ASSERT_EQ(r.feed(named(1, "#far", field(2, str("^Spam")))), "applied");
+  EXPECT_FALSE(r.relays("#far", "Alice", "a secret"));
+  EXPECT_FALSE(r.relays("#far", "Spammer", "hello"));
+  EXPECT_TRUE(r.relays("#far", "Alice", "hello"));
+  EXPECT_TRUE(r.counts("drops=1")) << r.rule();
+}
+
+TEST(NocNames, AFeedRuleNeverHidesAMessageFromAnotherFeaturesOwnChannel) {
+  static Listener listener;
+  Named r;
+  r.features.add(listener);
+  const auto far = hashtag("#far");
+  const auto hears = [&](const char* sender, const char* words) {
+    listener.heard = 0;
+    EXPECT_FALSE(r.relays("#far", sender, words)) << words;   // never relayed
+    return listener.heard == 1;
+  };
+  r.bot = &far;
+  // By name, by tag, and by kind of packet.
+  for (const Bytes& rule : {named(1, "#far", field(3, str("ping"))), record(0xE0, 1, field(6, {far.hash[0]})),
+                            record(0xE3, 1, field(8, {0x20, 0}))}) {
+    ASSERT_EQ(r.feed(rule), "applied");
+    EXPECT_TRUE(hears("Alice", "ping"));
+    EXPECT_TRUE(r.counts("drops=1")) << r.rule();
+  }
+  // The owner's own rule hides it, as it always did, with the feed's rule there or not.
+  ASSERT_EQ(r.run("filter add action=drop text=secret").substr(0, 2), "OK");
+  EXPECT_FALSE(hears("Alice", "a secret ping"));
+  // So does any rule on a channel the owner stores.
+  r.bot = nullptr;
+  ASSERT_EQ(r.run("filter chan add #far").substr(0, 2), "OK");
+  EXPECT_FALSE(hears("Alice", "ping"));
+}
+
+// The owner's scorer would have hidden this one from the other features. It still does.
+TEST(NocNames, WhatTheOwnersScorerHoldsStaysHiddenWhenAFeedRuleDropsItFirst) {
+  static Listener listener;
+  std::string heard[2];
+  for (int with : {0, 1}) {
+    Named r;
+    r.features.add(listener);
+    const auto far = hashtag("#far");
+    r.bot = &far;
+    r.filter.setSpamMode(2);
+    r.relays("#far", "Zed", "hello");
+    g_mock_millis += (SPAM_WARMUP_S + 1) * 1000;
+    if (with) ASSERT_EQ(r.feed(record(0xE3, 1, field(8, {0x20, 0}))), "applied");
+    for (int i = 0; i < 60; i++) {
+      g_mock_millis += 700;
+      listener.heard = 0;
+      r.relays("#far", i % 10 ? "Eve" : "Alice", i % 10 ? "http://win.example/x free crypto now" : "good morning");
+      heard[with] += listener.heard ? '1' : '0';
+    }
+  }
+  EXPECT_NE(heard[0].find('0'), std::string::npos) << heard[0];
+  EXPECT_NE(heard[0].find('1'), std::string::npos) << heard[0];
+  EXPECT_EQ(heard[0], heard[1]);
+}
+
+// A rule on a tag and words can only look at words it can read. A rule that names the
+// channel, from any publisher, makes it readable for all the feed's rules.
+TEST(NocNames, ATagAndTextRuleActsOnceAnotherRuleMakesTheChannelReadable) {
+  Named r;
+  ASSERT_EQ(r.feed(record(0xE0, 2, field(6, {hashtag("#far").hash[0]}) + field(3, str("buy")))), "applied");
+  EXPECT_TRUE(r.relays("#far", "Alice", "buy"));
+  ASSERT_EQ(r.feed(named(9, "#far", field(2, str("^Nobody$")))), "applied");
+  EXPECT_FALSE(r.relays("#far", "Alice", "buy"));
+  EXPECT_TRUE(r.relays("#far", "Alice", "hello"));
+}
+
+TEST(NocNames, TwoChannelsWithOneTagAreToldApartAndStoredOnesComeFirst) {
+  Named r;
+  const std::string one = "#far", twin = sameTag(one);
+  ASSERT_NE(twin, "");
+  // Both named by the feed.
+  ASSERT_EQ(r.feed(named(1, one, field(2, str("^A"))) + named(2, twin, field(2, str("^B")))), "applied");
+  EXPECT_FALSE(r.relays(one, "Ann", "hello"));
+  EXPECT_TRUE(r.relays(one, "Bob", "hello"));
+  EXPECT_TRUE(r.relays(twin, "Ann", "hello"));
+  EXPECT_FALSE(r.relays(twin, "Bob", "hello"));
+  // The owner's own channels fill core's list of four. None of them is pushed out.
+  std::vector<std::string> own;
+  const auto listed = [&] {
+    mesh::GroupChannel found[4];
+    return r.features.addChannels(hashtag(one).hash, found, 4);
+  };
+  for (int i = 0; listed() < 4; i++) {
+    const std::string name = "#y" + std::to_string(i);
+    if (hashtag(name).hash[0] != hashtag(one).hash[0]) continue;
+    ASSERT_EQ(r.run("filter chan add " + name).substr(0, 2), "OK");
+    own.push_back(name);
+  }
+  for (const auto& name : own) EXPECT_TRUE(r.relays(name, "Ann", "hello"));
+  EXPECT_EQ(r.reads, (int)own.size());
+  EXPECT_FALSE(r.relays(one, "Ann", "hello"));
+  EXPECT_FALSE(r.relays(twin, "Bob", "hello"));
+}
+
+// Re-cut for card 10a-A1: a name without a leading # is not worked out, and stays unread until the
+// owner adds it. The numbered alias channels (01 .. 07) are now read here with their published key,
+// so a rule on #test through alias 02 no longer says not-added.
+TEST(NocNames, OnlyANameThatStartsWithAHashIsWorkedOut) {
+  Named r;
+  for (const char* name : {"far", "Private", "#"}) {
+    ASSERT_EQ(r.feed(named(1, name, field(2, str("^Spam")))), "applied") << name;
+    EXPECT_NE(r.rule().find(" channel=not-added"), std::string::npos) << r.rule();
+  }
+  ASSERT_EQ(r.feed(record(0xE0, 1, field(1, {2}) + field(2, str("^Spam")))), "applied");   // built-in #test
+  EXPECT_EQ(r.rule().find(" channel="), std::string::npos) << r.rule();   // 10a-A1: its key is known
+  ASSERT_EQ(r.feed(named(1, "Private", field(2, str("^Spam")))), "applied");
+  ASSERT_EQ(r.run("filter chan add Private 00112233445566778899aabbccddeeff").substr(0, 2), "OK");
+  EXPECT_EQ(r.rule().find(" channel="), std::string::npos) << r.rule();
+  EXPECT_FALSE(r.relays("Private", "Spammer", "hello"));
+  ASSERT_EQ(r.feed(named(1, "#far", field(2, str("^Spam")))), "applied");
+  EXPECT_EQ(r.rule().find(" channel="), std::string::npos) << r.rule();
+  ASSERT_EQ(r.feed(record(0xE3, 1, field(8, {1, 0}))), "applied");
+  EXPECT_EQ(r.rule().find(" channel="), std::string::npos) << r.rule();
+}
+
+TEST(NocNames, TheKeyGoesWithTheRule) {
+  const Bytes rule = named(1, "#far", field(2, str("^Spam")));
+  const auto stops = [](Named& r) { return !r.relays("#far", "Spammer", "hello"); };
+  const std::vector<std::function<void(Named&)>> ends = {
+    [](Named&) { g_mock_millis += mesh::noc::LeaseMillis; },
+    [](Named& r) { r.feed(named(1, "#other", field(2, str("^Spam")))); },
+    [](Named& r) { r.feed(record(0xE3, 1, field(8, {1, 0}))); },
+    [](Named& r) { r.feed({0xE2, 1, 1}); },
+    [](Named& r) { r.feed(named(1, "#far", field(0x40, {}))); },   // now left out
+    [](Named& r) { r.run("noc untrust " + r.publisher.hex()); },
+    [](Named& r) { r.run("noc reset"); },
+    [](Named& r) { r.run("filter off"); },
+  };
+  for (size_t i = 0; i < ends.size(); i++) {
+    Named r;
+    ASSERT_EQ(r.feed(rule), "applied");
+    ASSERT_TRUE(stops(r)) << i;
+    ends[i](r);
+    EXPECT_FALSE(stops(r)) << i;
+    EXPECT_EQ(r.reads, 0) << i;
+  }
+
+  // The rules themselves: no key is offered after the rule, whatever took it away.
+  const auto far = hashtag("#far");
+  const auto offers = [&](Rules& r) {
+    mesh::GroupChannel channel;
+    for (int i = 0; i < r.count(); i++) if (r.schema.unstoredChannel(i, far.hash[0], channel)) return true;
+    return false;
+  };
+  Rules r;
+  ASSERT_EQ(r.send(rule), mesh::noc::Result::Applied);
+  EXPECT_TRUE(offers(r));
+  ASSERT_EQ(r.send(record(0xE3, 1, field(8, {1, 0}))), mesh::noc::Result::Applied);
+  EXPECT_FALSE(offers(r));
+  ASSERT_EQ(r.send(rule), mesh::noc::Result::Applied);
+  EXPECT_TRUE(offers(r));
+  r.receiver.removePublisher(r.publisher.key);
+  EXPECT_FALSE(offers(r));
+}
+#endif   // NOC_HOST_JH2
+
 #ifdef FILTER_EXT_PEER
 // Dale's scorer holds a bot's reply that names a flagged sender, the flood's echo. A feed rule
 // on the same channel, which the owner doesn't store, mustn't undo that: the reply is kept from
