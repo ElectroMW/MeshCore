@@ -335,6 +335,10 @@ struct ForkCodec {
   bool found;   // the loaded file had this feature's field
 };
 
+// This build has failedSaves() and the `settings` report. Code that also builds
+// without them (such as Dale's learned files) checks this first.
+#define FORK_HAS_SAVE_REPORT 1
+
 #define FORK_MAX_CODECS 24          // features with settings
 #define FORK_UNKNOWN_MAX_FIELDS 24  // groups kept for features this build doesn't have
 
