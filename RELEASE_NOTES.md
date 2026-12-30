@@ -1,39 +1,47 @@
-# Release notes: NOC schema 01 (Minimal), v2.0.0
+# Release notes: NOC schema 02 (Plus), v2.0.0
 
-This is standard MeshCore v1.19.0 with jhuebert's packet filter and the NOC receiver, and nothing else added.
-It is version **2.0.0** because the filter underneath is now jhuebert's own, and the NOC receiver sits on top
-of it. Room servers and companion radios get standard MeshCore.
+This is [NOC schema 01](https://github.com/ElectroMW/MeshCore/releases) (Minimal) with our patches to jhuebert's
+packet filter, Dale Ruane's filtering, relay protection and mesh clock sync, and nothing else added. It's standard
+MeshCore v1.19.0 with these additions for repeaters:
 
-The filter starts switched on, but with no rules, so it drops nothing. The spam scorer starts **off**. Everything
-else waits until you set it up. The guides are [FILTER.md](./FILTER.md) and
-[docs/noc_receiver.md](./docs/noc_receiver.md).
+- a **packet filter**, to choose what your repeater passes on
+- a **spam scorer**, to drop floods of junk messages. It's Dale's, and replaces the one in schema 01
+- a **flow guard**, **airtime control** and **request limits**, for a busy mesh
+- **relay protection**, so that none of these delays or drops the NOC's own messages
+- **clock sync** from the mesh, for repeaters with no clock of their own
+- a **NOC receiver**, to take filter rules from a network operations centre (NOC) you trust
+
+It is version **2.0.0** because the filter underneath is now jhuebert's own. The filter starts switched on, but
+with no rules, so it drops nothing. The flow guard counts traffic and changes nothing. Everything else waits until
+you set it up. The guides are [FILTER.md](./FILTER.md) and [docs/noc_receiver.md](./docs/noc_receiver.md). Room
+servers and companion radios get standard MeshCore.
 
 ## What changed from v1.1.0
 
 **What owners will notice**
 
-- **Schema 01 now runs on Jason's packet filter,** with SpamGuard-lite (the spam scorer) off by default.
-- **The forwarding pause (`filter pause`), the mesh clock, dead-pair backoff and `rssi` rules are gone.** They
-  are in BBN Brew only.
-- **A feed rule for a channel you haven't added does nothing until you add it.** `noc rules` ends such a rule
-  with `channel=not-added`. Before, the repeater read channels it hadn't been given.
-- **A feed let-through on a `#` channel you haven't added is refused, along with the rest of its update.**
-  `noc caps` then shows `last=rejected`. The blocks beside it would otherwise stop what the let-through was
-  meant to pass.
-- **Deleting a channel while a feed let-through on it is active ends every rule from that update.** Rules from
-  other updates stay.
-- **Rules on unfamiliar names (field 15) are left out,** because Jason's scorer doesn't know which names are
-  new. `noc caps` counts them under `skipped`.
-- **"Ignore capitals" (field 1E) works on sender and text patterns,** with no `[ ]` classes and up to about 13
-  letters in a row (7 in a sender pattern). A rule that doesn't fit is left out, and a let-through that
-  doesn't fit refuses its update.
-- **`filter off` turns off rules only** (jhuebert's change #71): yours and the feed's. The spam scorer and the
-  advert limiter keep running on their own settings. To switch everything off as before, also run
-  `filter spam off` and `filter ratelimit advert 0`. While the rules are off, your forward rules don't protect
-  anyone from the spam scorer. New: `filter enable all` turns every rule and the filter back on.
-- **`noc caps` also shows `host=jh1 kinds=...`:** the filter that applies the rules, and which kinds of
+- **The filter is now jhuebert's own, with Dale's filtering on top.** Your rules, channels and spam settings are kept.
+- **`filter off` turns off rules only** (jhuebert's change #71): yours and the feed's. Dale's spam scorer, the flow
+  guard, airtime control and request limits keep running on their own settings. To switch everything off as
+  before, also run `filter spam off`, `filter flow off`, `qos off`, `req off` and `filter ratelimit advert 0`.
+  - With `filter off`, the spam scorer still scores, drops and holds replies, as `filter spam` is set.
+  - With `filter off`, the flow guard still flags or holds, as `filter flow` is set. The flow guard starts in
+    flag mode, so the repeater still reads its stored channels while the filter is off, unless you send
+    `filter flow off`.
+  - The airtime saved by the flow guard is counted while the rules are off.
+  - While the rules are off, your forward rules don't protect anyone from the spam scorer.
+- **`srcname=` now follows `case=any`.** Before, it ignored it. With `case=any`, `srcname=spam` also matches `SPAM`
+  or `Spam`, and a look-alike capital such as a Cyrillic one counts too. Write the name in lowercase; with
+  `case=any` a name with a capital is refused, as patterns are. `srcname=` alone is enough for `case=any`.
+- **"Ignore capitals" (field 1E) from the NOC now works on sender and text patterns,** in full, with `[ ]`
+  classes and long patterns. A NOC pattern with a capital is left out.
+- **Deleting a channel that isn't a `#` channel while a feed let-through on it is active ends every rule from
+  that update.** A `#` channel goes on with the key worked out from its name, as before.
+- **`noc caps` also shows `host=jh2 kinds=0007FFFF`:** the filter that applies the rules, and which kinds of
   condition it runs itself.
 - **`noc caps` no longer shows the last update; use `noc caps last`.**
+- **This build doesn't have the forwarding pause.** A pause setting copied from a BBN Brew repeater is ignored.
+- **If the settings can't be saved, learned names are kept** (BBN Brew drops them to make room).
 
 **Not in this release any more.** These came with v1.1.0 and are in BBN Brew only:
 
@@ -41,7 +49,7 @@ else waits until you set it up. The guides are [FILTER.md](./FILTER.md) and
   detection);
 - `set tx` refusing a power the radio or board can't do, and the board power limits;
 - damage-proof settings, the `settings` command, and the longer feature list (back to 12);
-- `filter pause`, mesh clock sync, dead-pair backoff, `rssi` rules.
+- `filter pause`, dead-pair backoff, `rssi` rules.
 
 **Station G2 and Station G3 (ESP32) repeaters** are now built with `-fno-exceptions`, `-mno-target-align` and
 `NO_RGB_LED`. Nothing is dropped: nothing here uses C++ exceptions, and these boards have no RGB LED. It makes the
@@ -163,15 +171,15 @@ don't choose a full erase. Check the exceptions in [PARTITIONS.md](./PARTITIONS.
 
 These are for repeaters. On a room server, send `ver` and check that the build date has changed.
 
-1. **Check the version.** Send `noc caps`. The reply should include `fw=schema-01-v2.0.0` and `host=jh1`. If it's
+1. **Check the version.** Send `noc caps`. The reply should include `fw=schema-02-v2.0.0` and `host=jh2`. If it's
    `Unknown command`, the repeater is still on its old firmware. (`ver` doesn't settle it: it says
    `v1.19.0`, as standard MeshCore does.)
 2. **Check the identity.** The name and `get public.key` should be the same as before.
 3. **Set the clock.** Use the clock sync button in the MeshCore app. Over USB, send
-   `time <UTC Unix seconds>` instead. Then `noc caps` should end with `clock=ok`. This build has no mesh clock
-   sync: NOC rules do nothing until the clock is set.
-4. **Turn on spam scoring, if you want it.** It is off. Send `filter spam shadow` on the first day. It counts
-   spam but drops nothing. When `filter spam` says `warmed up`, send `filter spam drop`.
+   `time <UTC Unix seconds>` instead. Then `noc caps` should end with `clock=ok`.
+4. **Turn on spam scoring, if you want it.** Send `filter spam shadow` on the first day. It counts spam but
+   drops nothing. When `filter spam` says `warmed up`, which takes an hour from the first message, look at
+   `filter spam last`. If you agree with it, send `filter spam drop`.
 5. **Join a NOC, if you want to.** See [docs/noc_receiver.md](./docs/noc_receiver.md).
 
 To write your own rules, see [FILTER.md](./FILTER.md).
@@ -182,12 +190,15 @@ To write your own rules, see [FILTER.md](./FILTER.md).
   restart, including the one after an update. ESP32 boards lose it in a power cut. NOC rules do nothing until
   the clock is set again.
 - **Spam scoring starts learning again after every restart**, and drops nothing until it says `warmed up`.
+- **Coming from schema 01:** your spam mode and threshold are kept, and learning starts again. This scorer is
+  meant to run at a threshold of 90. **Using `drop` or `shadow`? Send `filter spam threshold 90`.**
+  If you never set either, send `filter spam default` instead.
 - **Rules saved by an older version that use `rssi`** are kept, and never match.
 
 ## How to go back
 
 You can return to standard MeshCore. Use v1.19.0 or later, because older versions may not read the settings
-saved by this one. The filter, spam and NOC settings stop working.
+saved by this one. The filter, spam, clock sync and NOC settings stop working.
 
 - **ESP32 over Wi-Fi:** this keeps the identity and settings, on every board. Use the same steps as above, with
   the standard file that does **not** have `merged` in its name.
