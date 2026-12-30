@@ -9,7 +9,9 @@
 // wildcard. On top of the predicates, prob= and throttle= are match gates: a
 // rule whose predicates match still only decides a packet its gates admit
 // (see probDecides/throttleDecides). Actions: drop (enforce) and forward
-// (terminal: stop the list, count the hit, let the packet through).
+// (terminal: stop the list, count the hit, let the packet through). Other code
+// may add rules at run time through FilterRuleSource: they run after the
+// manual list, under the same switch and the same matcher.
 //
 // For a decrypted group packet the whole rule list — packet-level and content
 // predicates alike — is evaluated once in checkContent() (called from
@@ -41,6 +43,7 @@
 #define FILTER_ACT_DROP      1
 #define FILTER_ACT_FORWARD   2   // value 2 = the old logonly byte; configs
                                  // load identically across the rename
+#define FILTER_RSSI_UNSET (-32769)   // outside int16: use captured RSSI
 
 // payload-type mask bits (indexed by mesh::Packet payload type, 4 bits).
 // All types a rule can name, low byte first: the filter sees every packet the
@@ -165,7 +168,7 @@ struct FilterRule {
   // (ids 28-32), never the on-disk record
   uint8_t  src_count;        // entries in src[] (0 = unset); FILTER_SRC_MAX max
   uint8_t  src[FILTER_SRC_MAX]; // source-hash bytes matched against payload[1]
-  Interval rssi;             // received signal in dBm (fork-store fields 30-32). Works once
+  Interval rssi;             // received signal, plain dBm endpoints (int16). Works once
                              // setRssiSource() is called. Without it the rule is kept and
                              // written back but never matches, and none can be created.
 };
@@ -225,52 +228,35 @@ class PacketHashCache {
   bool valid;
 public:
   explicit PacketHashCache(const mesh::Packet* p) : pkt(p), valid(false) { memset(hash, 0, sizeof(hash)); }
-  const mesh::Packet& packet() const { return *pkt; }
   const uint8_t* get() {
     if (!valid) { pkt->calculatePacketHash(hash); valid = true; }
     return hash;
   }
 };
 
-class ForkReader;
-class ForkWriter;
-
-constexpr uint8_t FILTER_FORWARDING_KEYS = 5;
-
 // Rules supplied by other code at run time. Held in its RAM: never saved, shown or edited by
 // `filter` commands; gated by the same root switch as manual rules; run after them, only when no
 // manual rule decided, first match wins, same matcher.
-struct FilterMessage {
-  const char* sender;                 // NULL: the message has none
-  const char* text;                   // NULL: the message has none
-  const mesh::GroupChannel* channel;  // the key that read it
-};
-
+struct FilterMessage { const char* sender; const char* text; const mesh::GroupChannel* channel; };
 class FilterRuleSource {
 public:
-  // The start of one evaluation pass. Asked at most once a pass, and only when no manual rule
-  // has decided (or there are none).
-  virtual int count(uint64_t now) = 0;
+  virtual int count(uint64_t now) = 0;          // start of one evaluation pass
   virtual FilterRule* at(int index) = 0;
-  // An optional cheap pre-check, asked before any of the filter's own conditions (so before any
-  // pattern runs). False: the rule can't match this packet, and nothing else is asked of it.
-  // `msg` is null in the packet pass. The default changes nothing.
-  virtual bool mayMatch(int /*index*/, const FilterMessage* /*msg*/) { return true; }
+  // Asked first, before any condition the filter checks (so before any sender= or text= pattern
+  // runs). False rules the rule out for this message cheaply; it doesn't match. `msg` is null in
+  // the packet pass. Optional: by default every rule may match.
+  virtual bool mayMatch(int index, const FilterMessage* msg) { return true; }
   // Asked last, after every condition the filter knows matched, before the prob roll and the
   // throttle. `msg` is null in the packet pass. Pure virtual: a source must say how its own
   // conditions decide; there is no "match by default".
   virtual bool alsoMatches(int index, PacketHashCache& hash, const FilterMessage* msg, uint64_t now) = 0;
-  // The rule decided the packet: `action` is what it did.
   virtual void applied(int index, const mesh::Packet* packet, uint8_t action, uint64_t now) {}
-  // Ours only, not in the general hook (patch/filter-rule-source): the key of a channel the rule
-  // names and the owner hasn't stored, if its on-air tag is `tag`. The filter reads such a
-  // message for the source's rules only, and no other rule, scorer or feature sees it, which a
-  // key offered through the feature hooks can't do.
-  virtual bool extraKey(int, uint8_t /*tag*/, mesh::GroupChannel&) const { return false; }
-
 protected:
   ~FilterRuleSource() = default;
 };
+
+class ForkReader;
+class ForkWriter;
 
 // The signal strength a packet was received at, in dBm. False if it isn't known.
 typedef bool (*FilterRssiFn)(const mesh::Packet* packet, int16_t& dbm);
@@ -278,11 +264,8 @@ typedef bool (*FilterRssiFn)(const mesh::Packet* packet, int16_t& dbm);
 class FilterRules {
   FilterRule rules[FILTER_MAX_RULES];
   int num_rules;
-  FilterRuleSource* rule_source = nullptr;
-  FilterRssiFn rssi_source = nullptr;   // without one, rssi= rules are kept but match nothing
   FilterChannel channels[FILTER_MAX_CHANNELS];
   int num_channels;
-  uint8_t first_untried_channel = 0;
   AdvertRateLimiter limiter;   // per-node advert repeat window
   uint8_t dead_pair_carried;   // fork-store field 5 (dead-pair switch): no effect here, kept
                                // through load and save. Dead-pair backoff, if the build has
@@ -302,16 +285,12 @@ class FilterRules {
     uint8_t hash[MAX_HASH_SIZE];  // pointer + content hash guard against pool reuse
     uint8_t verdict;          // FILTER_ACT_* (allow included)
   } content_verdict;
-  bool enabled;
+  FilterRssiFn rssi_source = nullptr;   // without one, rssi= rules are kept but match nothing
+  bool enabled;               // manual-rules switch only: spam, dead-pair and
+                              // the advert limiter follow their own settings
   LazySave save_flag;         // needs save, written back by loop()
   bool fork_managed = false;  // ForkConfig owns the save when true
-  uint8_t forwarding_keys[FILTER_FORWARDING_KEYS][PUB_KEY_SIZE];
-  uint8_t forwarding_key_count;
-  uint64_t forward_pause_until_ms;
-  const mesh::Packet* verified_forwarding_packet;
-  const mesh::Packet* verified_management_packet;
-  bool decideSourceMatch(int index, FilterRule* rule, PacketHashCache& hash, const FilterMessage* msg,
-                         uint64_t now, uint32_t air_ms, uint8_t& action);
+  FilterRuleSource* source = nullptr;   // extra rules from other code; not owned, never saved
 
 public:
   FilterRules();
@@ -334,6 +313,27 @@ public:
     return uptime_ms;
   }
 
+  bool isEnabled() const { return enabled; }
+  void setEnabled(bool on);
+
+  // Install (or, with NULL, remove) the source of extra rules. A verdict
+  // stashed under the old set must not answer for the new one.
+  void setRuleSource(FilterRuleSource* s) { source = s; clearContentVerdict(); }
+
+  // True when any filter subfeature can act or bill airtime: manual rules,
+  // the spam scorer, dead-pair backoff or the advert limiter each count on
+  // their own. MyMesh uses it to skip the airtime estimate when all are off.
+  bool needsAirtime() const {
+    return enabled || limiter.getHours() != 0 ||
+           spam.getMode() != SpamScorer::MODE_OFF || deadPairEnabled();
+  }
+
+  // True when an enabled rule carries rssi=. MyMesh gates its receive-time
+  // radio read on this so no extra radio access runs without an rssi= rule.
+  bool needsRssi() const;
+  // For a feature that knows each packet's signal strength: rssi= rules then work.
+  void setRssiSource(FilterRssiFn source) { rssi_source = source; }
+  bool canMatchRssi() const { return rssi_source != nullptr; }
   // Rules kept from an older build with an rssi condition this build cannot check.
   int unsupportedRuleCount() const {
     int n = 0;
@@ -341,46 +341,6 @@ public:
     for (int i = 0; i < num_rules; i++) if (rules[i].rssi.flags != 0) n++;
     return n;
   }
-
-  bool isEnabled() const { return enabled; }
-  void setEnabled(bool on);
-
-  // A pause controls transit only. An exception still goes through the
-  // usual route, battery and filter checks.
-  bool setForwardingPaused(bool on, uint32_t now_millis);
-  uint32_t forwardingPauseSeconds(uint32_t now_millis);
-  bool allowsForwardingDuringPause(const mesh::Packet* packet, uint32_t now_millis);
-  // Call only after authenticating the packet to this exact public key.
-  void recordAuthenticatedForwardingSource(const mesh::Packet* packet, const uint8_t* public_key);
-  // Call only for a separately verified, locally trusted management packet.
-  void allowAuthenticatedManagementForward(const mesh::Packet* packet) { verified_management_packet = packet; }
-  void setRuleSource(FilterRuleSource* source) { rule_source = source; }
-
-  // For a feature that knows each packet's signal strength: rssi= rules then work.
-  void setRssiSource(FilterRssiFn source) { rssi_source = source; }
-  bool canMatchRssi() const { return rssi_source != nullptr; }
-  bool needsRssi() const;   // an enabled rule has an rssi= condition
-
-  // For dead-pair backoff: its switch is saved with the filter's settings, and
-  // the airtime of the packets it stops counts as saved by the filter.
-  bool deadPairEnabled() const { return dead_pair_carried != 0; }
-  void setDeadPairEnabled(bool on) {
-    if (deadPairEnabled() == on) return;
-    dead_pair_carried = on ? 1 : 0;
-    markDirty();
-  }
-  void addAirSaved(uint32_t est_air_ms) { billSaved(est_air_ms); }
-  void clearAuthenticatedForwardingSource() {
-    verified_forwarding_packet = nullptr;
-    verified_management_packet = nullptr;
-    first_untried_channel = 0;
-  }
-  uint8_t forwardingKeyCount() const { return forwarding_key_count; }
-  const uint8_t* forwardingKey(uint8_t index) const {
-    return index < forwarding_key_count ? forwarding_keys[index] : nullptr;
-  }
-  bool addForwardingKey(const uint8_t* public_key);
-  bool removeForwardingKey(const uint8_t* public_key);
 
   // rule management
   int getNumRules() const { return num_rules; }
@@ -404,17 +364,19 @@ public:
 
   // For a packet whose verdict was stashed by checkContent() (same buffer and
   // content hash): return that verdict without rescanning. Otherwise
-  // match packet-level predicates (type/route/region/hops/len/snr/
+  // match packet-level predicates (type/route/region/hops/len/snr/rssi/
   // src/chanhash/path/hashsize; content rules are skipped) and apply the
   // advert rate limiter, which runs unless the verdict is DROP, so it still
   // applies after a forward verdict. `region` is the region the packet
   // arrived in (NULL = direct-routed or unknown transport code).
   // `est_air_ms` is the estimated time-on-air of retransmitting the packet
   // (ms), billed to airtime telemetry on DROP decisions (0 = unknown: nothing
-  // billed). A rule with an rssi condition matches only if setRssiSource() was
-  // called and it knows this packet's. Returns FILTER_ACT_*.
+  // billed). `rssi_dbm` is the received signal in dBm for rssi= matching;
+  // pass FILTER_RSSI_UNSET (default) to ask the source setRssiSource() gave,
+  // or an explicit value for tests. With no value available, an rssi=
+  // condition does not match. Returns FILTER_ACT_*.
   uint8_t checkPacket(const mesh::Packet* pkt, uint32_t now_millis, const RegionEntry* region,
-                      uint32_t est_air_ms = 0);
+                      uint32_t est_air_ms = 0, int32_t rssi_dbm = FILTER_RSSI_UNSET);
 
   // Commit a forwarding decision that actually succeeded: starts an advert's
   // rate-limit window. Called from the end of allowPacketForward(), never from
@@ -426,26 +388,26 @@ public:
   // sender / text), in listed order; first enabled match decides (first match
   // wins) and its verdict — allow, forward or drop — is stashed for
   // checkPacket(). Caller drops the packet if this returns FILTER_ACT_DROP.
-  // `est_air_ms`: see checkPacket().
+  // `est_air_ms`: see checkPacket(). `rssi_dbm`: see checkPacket().
   uint8_t checkContent(mesh::Packet* pkt, uint8_t type, const mesh::GroupChannel& channel,
                        const uint8_t* data, size_t len, const RegionEntry* region,
-                       uint32_t est_air_ms = 0);
+                       uint32_t est_air_ms = 0, int32_t rssi_dbm = FILTER_RSSI_UNSET);
 
   // supply keyed-channel candidates for core's group decryption
   int searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel dest[], int max_matches);
-  // Core tries four keys at most. Stored channels from this index on weren't offered to it
-  // for the packet being received, so one of them may still be able to read it.
-  int firstUntriedChannel() const { return first_untried_channel; }
-  // Is this channel, by its key, one the owner has stored? The scorer learns names on those.
-  bool storesChannel(const mesh::GroupChannel& channel) const;
-  // checkContent() just dropped a message on a channel the owner hasn't stored, and only a
-  // source rule wanted that. It isn't relayed, but the feature whose key read it still gets
-  // to see it: a feed mustn't silence the owner's bot.
-  bool droppedForOverlayOnly() const { return overlay_only_drop; }
+
+  // For dead-pair backoff: its switch is saved with the filter's settings, and
+  // the airtime of the packets it stops counts as saved by the filter.
+  bool deadPairEnabled() const { return dead_pair_carried != 0; }
+  void setDeadPairEnabled(bool on) {
+    if (deadPairEnabled() == on) return;
+    dead_pair_carried = on ? 1 : 0;
+    markDirty();
+  }
+  void addAirSaved(uint32_t est_air_ms) { billSaved(est_air_ms); }
 
   // Spam scorer (state lives in SpamScorer, RAM-only; config in fork store)
   SpamScorer& spamScorer() { return spam; }
-  bool isUnfamiliarName(const char* sender, uint32_t now) { return spam.isUnfamiliarName(sender, now); }
   uint8_t getSpamMode() const { return spam.getMode(); }
   void setSpamMode(uint8_t m) {
     spam.setMode(m, uptimeSeconds());
@@ -497,8 +459,6 @@ public:
 private:
   // state of a fresh node, and the baseline load() resets to before reading
   void resetToDefaults();
-  bool appendForwardingKey(const uint8_t* public_key);
-  uint8_t findForwardingKey(const uint8_t* public_key) const;
   uint32_t uptimeSeconds();
   // Airtime telemetry, both RAM-only. `billEvaluated` counts a packet that was
   // looked at exactly once per packet — checkPacket() bills every packet it
@@ -508,15 +468,7 @@ private:
   void billSaved(uint32_t est_air_ms) { air_saved_ms += est_air_ms; }
   bool regexMatches(const char* pattern, const char* subject);
   bool channelMatchesStore(const FilterRule* r, const mesh::GroupChannel& channel) const;
-  bool overlay_only_drop = false;   // see droppedForOverlayOnly()
-  // The content half of a rule, on a message that has been read: channel, sender
-  // and text (NULL = the message has none).
-  bool ruleMatchesContent(const FilterRule* r, const mesh::GroupChannel& channel,
-                          const char* sender, const char* text);
-  void checkSourcePacket(const mesh::Packet* pkt, PacketHashCache& pkt_hash, uint64_t now,
-                         const RegionEntry* region, uint32_t est_air_ms, uint8_t& action);
-  bool decideUnstoredChannel(const mesh::Packet* pkt, PacketHashCache& pkt_hash, uint64_t now,
-                             const RegionEntry* region, uint32_t est_air_ms, int count, uint8_t& action);
+  bool resolveRssi(const mesh::Packet* pkt, int32_t& rssi) const;
   // match gates + commit, shared by checkPacket()/checkContent(): run the prob
   // roll and the throttle gate; when the rule decides, record the hit, bill
   // the saved airtime, and store its action in `out`. Returns false when a
