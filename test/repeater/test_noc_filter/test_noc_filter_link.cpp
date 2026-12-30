@@ -134,7 +134,7 @@ TEST(NocFilterLink, OnMinimalAFeedDropOnAnUnstoredChannelStopsAtTheFilter) {
   EXPECT_TRUE(r.receive(packet, std::vector<uint8_t>(text.data, text.data + text.len)));   // before the feed: relayed
   EXPECT_EQ(later.heardFar, 1);
   r.setChannel("#noc");
-  ASSERT_TRUE(r.hear(r.mesh.clock.now, {0xE3, 8, 0x03, 8, 2, 0x20, 0, 0x0D, 1, 0x30}));   // type=txt, no channel field
+  ASSERT_TRUE(r.hear(r.mesh.clock.now, {0, 10, 0xE3, 8, 0x03, 8, 2, 0x20, 0, 0x0D, 1, 0x30}));   // type=txt, no channel field
   ASSERT_EQ(r.caps("last"), "applied");
   r.setChannel("#far");
   auto far = nocPacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
