@@ -109,4 +109,9 @@ public:
   // handled; and every packet sent. `len` is the bytes on air.
   virtual void onHeard(const mesh::Packet* packet, int len) { }
   virtual void onSent(const mesh::Packet* packet, int len) { }
+
+  // Just before an admin's reboot or power-off command is carried out. A
+  // feature with a file of its own writes it here if a save is waiting. The
+  // shared settings store does this by itself.
+  virtual void beforeReboot(FILESYSTEM* fs) { }
 };
