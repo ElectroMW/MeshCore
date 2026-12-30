@@ -21,7 +21,8 @@
 # another unit. A build that changes behaviour on purpose is gated by cause entries: a unit that
 # differs is passed only if the parts it signed hold one of the causes the reader checks itself
 # (the list is CAUSES in expected.py: field 15, field 1E, field 16 mode 03, field 07 naming a channel
-# not stored, the same with 0C = 1, the owner's pause command), and if old and new are the same
+# not stored, the same with 0C = 1, the owner's pause command, field 01 naming an alias channel not stored,
+# the filter off), and if old and new are the same
 # unit line for line apart from what the entry names: a few named values (relayed, heard, last,
 # held, skipped), a few named line kinds, and rule lines. Packet lines, signed parts and the part
 # lines must otherwise be the same. Each cause entry pins its number of units and lines.
@@ -56,6 +57,10 @@ READER_ONLY=${READER_ONLY:-}
 # test/repeater/noc_trace/expected-diffs.txt). Nothing is cloned or built. Never the gate (exit 0 reader passed, 1 it
 # didn't, 2 no traces); the result line says so.
 [ -z "$READER_TRACES" ] || READER_ONLY=1
+# READER_SHAPES=<path> (card 10a-5f, for an exploratory run): the reader also writes <path>.<tree>: for each differing unit
+# a cause entry took, its section, the causes it holds, the entry, the verdict, its differing line kinds and pkt
+# relayed,heard values; for each other differing line its section, side, kind, filter state and the entry that took it.
+# Counts and names only, never packet bytes or message text. It changes no result.
 if [ -n "$READER_ONLY" ]; then for v in S01_OLD S01_NEW S02_OLD S02_NEW BBN_OLD BBN_NEW DRV; do eval ": \${$v:=none}"; done; fi
 for v in S01_OLD S01_NEW S02_OLD S02_NEW BBN_OLD BBN_NEW DRV; do
   [ -n "${!v:-}" ] || { echo "set $v"; exit 2; }
@@ -80,8 +85,11 @@ trace = {'<': sys.argv[3] if len(sys.argv) > 4 else None, '>': sys.argv[4] if le
 c = configparser.ConfigParser(interpolation=None, delimiters=('=',)); c.optionxform = str
 c.read(path)
 def die(m): print("  expected-diffs " + m); sys.exit(1)
+def num(v): return None if v.strip() == '?' else int(v)   # '?': not pinned yet (card 10a-5f); never passes
 # The causes the reader can check, each from the unit's own lines (see the gate's header).
-CAUSES = ('15', '1E', '16-mode-03', 'unadded', 'unadded-let-through', 'pause')
+CAUSES = ('15', '1E', '16-mode-03', 'unadded', 'unadded-let-through', 'pause', 'alias-unstored', 'filter-off')
+# Field 01's numbers, in order (NocRules.cpp ChannelAliases[]): the channel each names.
+ALIASES = ('Public', '#test', '#wardriving', '#ping', '#bot', '#testing', '#weather')
 # What a cause entry may name, and nothing else: values whose token may change or come and go,
 # line kinds whose text after the kind may change, and line kinds that may come and go.
 VALUES = ('relayed', 'last', 'held', 'skipped')   # not heard: a line entry with in-units = yes names that (card 10a-5c, OVERLAY)
@@ -94,25 +102,26 @@ for n in c.sections():
     if e.get('cause', '').strip():
         for k in ('trees', 'cause', 'units', 'lines', 'why'):
             if not e.get(k, '').strip(): die(f"[{n}]: no {k}")
-        for k in ('side', 'match', 'count', 'pair', 'with', 'side-only', 'rise', 'filter', 'scorer', 'in-units'):
+        for k in ('side', 'match', 'count', 'pair', 'with', 'side-only', 'rise', 'scorer', 'in-units'):
             if k in e: die(f"[{n}]: a cause entry has no {k}")
+        if e.get('filter', 'on').strip() not in ('on', 'off'): die(f"[{n}]: filter must be on or off")
         if e['cause'].strip() not in CAUSES: die(f"[{n}]: no such cause {e['cause'].strip()} (the reader knows {' '.join(CAUSES)})")
-        if not e['units'].strip().isdigit() or not e['lines'].strip().isdigit(): die(f"[{n}]: units and lines must be whole numbers")
+        if any(not (e[k].strip().isdigit() or e[k].strip() == '?') for k in ('units', 'lines')): die(f"[{n}]: units and lines must be whole numbers (or ? before they are pinned)")
         values, kinds, free = (e.get(k, '').split() for k in ('values', 'kinds', 'free'))
         if not values and not kinds and not free: die(f"[{n}]: say what may change: values =, kinds = or free =")
         if any(x not in VALUES for x in values) or any(x not in KINDS for x in kinds) or any(x not in FREE for x in free):
             die(f"[{n}]: values may name only {' '.join(VALUES)}; kinds only {' '.join(KINDS)}; free only {' '.join(FREE)}")
         if tree in e['trees'].split():
-            cs[n] = dict(n=n, cause=e['cause'].strip(), units=int(e['units']), lines=int(e['lines']), why=e['why'],
-                         values=values, kinds=set(kinds), free=set(free), got_units=0, got_lines=0)
+            cs[n] = dict(n=n, cause=e['cause'].strip(), units=num(e['units']), lines=num(e['lines']), why=e['why'],
+                         values=values, kinds=set(kinds), free=set(free), got_units=0, got_lines=0, filt=e.get('filter', '').strip())
         continue
     for k in ('trees', 'side', 'match', 'why', 'count'):
         if not e.get(k, '').strip(): die(f"[{n}]: no {k}")
     if e['side'].strip() not in ('<', '>'): die(f"[{n}]: side must be < or > (one entry per side)")
-    if not e['count'].strip().isdigit(): die(f"[{n}]: count must be a whole number")
+    if not (e['count'].strip().isdigit() or e['count'].strip() == '?'): die(f"[{n}]: count must be a whole number (or ? before it is pinned)")
     if e.get('pair', '').strip() and not e.get('with', '').strip(): die(f"[{n}]: pair needs with")
     if tree in e['trees'].split():
-        es[n] = dict(n=n, side=e['side'].strip(), re=re.compile(e['match']), why=e['why'], count=int(e['count']),
+        es[n] = dict(n=n, side=e['side'].strip(), re=re.compile(e['match']), why=e['why'], count=num(e['count']),
                      pair=re.compile(e['pair']) if e.get('pair', '').strip() else None, w=e.get('with', '').strip(),
                      rise=re.compile(e['rise']) if e.get('rise', '').strip() else None,
                      filt=e.get('filter', '').strip(), scorer=e.get('scorer', '').strip(), lines=[],
@@ -153,7 +162,7 @@ def states(side):   # per line of a trace: (filter, scorer mode) in force when t
         if m: s = m[1]
         out.append((f, s))
     return out
-need = any(e['filt'] or e['scorer'] for e in es.values())
+need = any(e['filt'] or e['scorer'] for e in es.values()) or any(e['filt'] for e in cs.values())
 st = {k: (states(k) if tr[k] and need else None) for k in tr}
 
 # The causes a unit holds: from each part it signed (the records, and the channels stored then),
@@ -188,10 +197,12 @@ def causes(lines):
                 if 0x15 in tags: got.add('15')
                 if 0x1E in tags: got.add('1E')
                 if any(t == 0x16 and v[:1] == b'\x03' for t, v in fs): got.add('16-mode-03')
+                if any(t == 1 and any(1 <= a <= len(ALIASES) and ALIASES[a - 1] not in stored for a in v) for t, v in fs): got.add('alias-unstored')
                 if any(t == 7 and v.decode('latin1') not in stored for t, v in fs):
                     got.add('unadded')
                     if any(t == 0x0C and v == b'\x01' for t, v in fs): got.add('unadded-let-through')
         if re.match(r'pause \[filter pause', t): got.add('pause')
+        if re.match(r'unit .*\bfilter=off\b', t) or t == 'off OK - filter off': got.add('filter-off')
     return got
 
 # The diff, line by line.
@@ -206,6 +217,9 @@ for line in sys.stdin:
     diff.append((side, pos, line.rstrip('\n')))
 
 bad = []; badunits = []; ok = True
+import os
+shapes = {'unit': collections.Counter(), 'line': collections.Counter()} if os.environ.get('READER_SHAPES') else None
+lineby = {}
 # Units with a cause first: the whole unit, old against new, may differ only in what its entry names.
 taken = set()
 if cs:
@@ -214,14 +228,20 @@ if cs:
         for p in range(1, len(tr[sd][0])): upos[sd][tr[sd][0][p][0]].append(p)
     byunit = collections.OrderedDict()
     for side, pos, line in diff: byunit.setdefault(tr[side][0][pos][0], []).append((side, pos))
-    def norm(u, t, e, side, differs):
+    def scoped(e, side, pos): return not e['filt'] or st[side][pos][0] == e['filt']
+    def norm(u, t, e, side, differs, inscope=True):
         if differs:   # a line-level difference the list names (the caps) is set aside first: on a differing line, and on its own side
             for x in es.values():   # (not the in-units entries: heard is taken off both sides alike below, and judged per line)
                 if x['pair'] and not x['inunits'] and (x['re'] if side == '<' else es[x['w']]['re']).search(u + ' ' + t): t = x['pair'].sub('', t)
         kind = t.split(' ', 1)[0]
+        if not inscope: return re.sub(r' ?(?<![\w-])heard=[^\s\]]*', '', t)
         if kind in e['kinds']: return kind + ' #'
         for v in e['values']: t = re.sub(r' ?(?<![\w-])' + re.escape(v) + r'=[^\s\]]*', '', t)
         return re.sub(r' ?(?<![\w-])heard=[^\s\]]*', '', t)   # heard comes off both sides alike (card 10a-5e); how it moved is judged line by line
+    def instate(x, side, pos):   # a line entry's filter = and scorer = hold at that line
+        if not (x['filt'] or x['scorer']): return True
+        f, sc = st[side][pos] if pos < len(st[side]) else ('?', '?')
+        return (not x['filt'] or f == x['filt']) and (not x['scorer'] or sc == x['scorer'])
     for u, where in byunit.items():
         if u == '': continue
         O, N = tr['<'][1].get(u, []), tr['>'][1].get(u, [])
@@ -231,16 +251,19 @@ if cs:
         e = next((x for x in cs.values() if x['cause'] in got), None)
         if not e: continue
         if so != sn:
+            if shapes is not None: shapes['unit'][(u.split('-')[0], ' '.join(sorted(got)), e['n'], 'SIGNED-DIFFER', ']')] += 1
             ok = False; badunits.append(f"{u}: SIGNED PARTS DIFFER (cause {' '.join(sorted(got))})"); taken.add(u); continue
         dp = {sd: {p for s2, p in where if s2 == sd} for sd in '<>'}   # the unit's own lines, by position, that differ
         up = {sd: upos[sd][u] for sd in '<>'}
-        ko = [i for i, t in enumerate(O) if t.split(' ', 1)[0] not in e['free']]; kn = [i for i, t in enumerate(N) if t.split(' ', 1)[0] not in e['free']]
-        a = [norm(u, O[i], e, '<', up['<'][i] in dp['<']) for i in ko]
-        b = [norm(u, N[i], e, '>', up['>'][i] in dp['>']) for i in kn]
+        ko = [i for i, t in enumerate(O) if not (t.split(' ', 1)[0] in e['free'] and scoped(e, '<', up['<'][i]))]
+        kn = [i for i, t in enumerate(N) if not (t.split(' ', 1)[0] in e['free'] and scoped(e, '>', up['>'][i]))]
+        a = [norm(u, O[i], e, '<', up['<'][i] in dp['<'], scoped(e, '<', up['<'][i])) for i in ko]
+        b = [norm(u, N[i], e, '>', up['>'][i] in dp['>'], scoped(e, '>', up['>'][i])) for i in kn]
         taken.add(u)
         # heard, line by line (card 10a-5e). Where relayed differs on the line, a heard change comes with the cause.
-        # Where relayed is the same, heard may only go 1 to 0, and that line is counted by the in-units line entries
-        # (OVERLAY); heard 0 to 1, or a 1 to 0 no in-units entry covers, is beyond the cause.
+        # Where relayed is the same, heard may move only as an in-units pair of line entries says (the old entry takes the
+        # old line, the entry it names in with = the new one, each in its filter/scorer state; card 10a-5f): OVERLAY's 1 to 0,
+        # #71 "ii"'s 0 to 1 with the filter off. Those count the line; any other heard move is beyond the cause.
         tok = lambda t, k: (re.search(r'(?<![\w-])' + k + r'=(\S*)', t) or [None, None])[1]
         hpairs = []; hbad = 0
         if a == b:
@@ -248,10 +271,24 @@ if cs:
                 ho, hn = tok(O[io], 'heard'), tok(N[inn], 'heard')
                 if ho == hn or tok(O[io], 'relayed') != tok(N[inn], 'relayed'): continue
                 fo, fn = u + ' ' + O[io], u + ' ' + N[inn]
-                xo = next((x for x in es.values() if x['inunits'] and x['side'] == '<' and x['re'].search(fo)), None)
-                xn = next((x for x in es.values() if x['inunits'] and x['side'] == '>' and x['re'].search(fn)), None)
-                if (ho, hn) == ('1', '0') and xo and xn: hpairs.append((xo, fo, xn, fn))
+                po, pn = up['<'][io], up['>'][inn]
+                xo = next((x for x in es.values() if x['inunits'] and x['pair'] and x['re'].search(fo) and instate(x, '<', po) and
+                           es[x['w']]['re'].search(fn) and instate(es[x['w']], '>', pn)), None)
+                if xo: hpairs.append((xo, fo, es[xo['w']], fn))
                 else: hbad += 1
+        if shapes is not None:
+            kinds_o = collections.Counter(O[i].split(' ', 1)[0] for i in range(len(O)) if up['<'][i] in dp['<'])
+            kinds_n = collections.Counter(N[i].split(' ', 1)[0] for i in range(len(N)) if up['>'][i] in dp['>'])
+            rh = lambda L, D, sd: collections.Counter(','.join(re.findall(r'(?:relayed|heard)=(\d+)', L[i])) for i in range(len(L))
+                                                      if up[sd][i] in D and L[i].startswith('pkt '))
+            po, pn = rh(O, dp['<'], '<'), rh(N, dp['>'], '>')
+            left = collections.Counter(x.split(' ', 1)[0] for x in (collections.Counter(a) - collections.Counter(b)).elements())
+            right = collections.Counter(x.split(' ', 1)[0] for x in (collections.Counter(b) - collections.Counter(a)).elements())
+            shapes['unit'][(u.split('-')[0], ' '.join(sorted(got)), e['n'], 'ok' if a == b and not hbad else 'BEYOND',
+                            ' '.join(f"{k}:{kinds_o[k]}/{kinds_n[k]}" for k in sorted(set(kinds_o) | set(kinds_n))) +
+                            '] pkt<relayed,heard>=[' + ' '.join(f"{k}:{po[k]}/{pn[k]}" for k in sorted(set(po) | set(pn))) +
+                            '] unexplained<old/new>=[' + ' '.join(f"{k}:{left[k]}/{right[k]}" for k in sorted(set(left) | set(right))) +
+                            f'] heard-uncovered={hbad}')] += 1
         if a != b or hbad:
             ok = False; badunits.append(f"{u}: CHANGED BEYOND ITS CAUSE [{e['n']}] (cause {' '.join(sorted(got))})" + (f"; {hbad} lines with heard moved the wrong way or uncovered, relayed the same" if a == b else ""))
         else:
@@ -269,17 +306,30 @@ for side, pos, line in diff:
             if s is None: continue
             f, sc = s[pos] if pos < len(s) else ('?', '?')
             if (e['filt'] and f != e['filt']) or (e['scorer'] and sc != e['scorer']): continue
-        e['lines'].append(text); break
+        e['lines'].append(text); lineby[(side, pos)] = e['n']; break
     else: bad.append((side, pos, line))
 ok = ok and not bad
+if shapes is not None:   # every differing line outside the units a cause entry took: section, side, kind, filter state, entry
+    for side, pos, line in diff:
+        if tr[side] and tr[side][0][pos][0] in taken: continue
+        k, t = tr[side][0][pos] if tr[side] else ('', line[2:])
+        x = lineby.get((side, pos), 'NONE')
+        sh = t.split(' ', 1)[0]
+        if sh == 'pkt': sh = 'pkt ' + t.split(' ')[1] + ' ' + ' '.join(re.findall(r'(?:relayed|heard)=\d+', t))
+        f = st[side][pos][0] if st[side] else '?'
+        shapes['line'][(k.split('-')[0], side, sh, 'filter=' + f, x)] += 1
+    with open(os.environ['READER_SHAPES'] + '.' + tree, 'w') as out:   # one file per tree: <READER_SHAPES>.s01 ...
+        for (sec, got, n, verdict, kinds), c in sorted(shapes['unit'].items()): out.write(f"unit {sec} causes=[{got}] entry={n} {verdict} lines<old/new>=[{kinds}: {c}\n")
+        for (sec, side, sh, f, x), c in sorted(shapes['line'].items()): out.write(f"line {sec} {side} {sh} {f} entry={x}: {c}\n")
 def keyed(e, p): return collections.Counter(p.sub('', t) for t in e['lines'])
 for e in es.values():
     k = len(e['lines'])
-    print(f"  listed [{e['n']}] {e['side']} {k} lines (pinned {e['count']}): {e['why']}" if k == e['count'] else f"  WRONG COUNT [{e['n']}]: {k} lines, pinned {e['count']}: {e['why']}")
+    if e['count'] is None: print(f"  UNPINNED [{e['n']}] {e['side']}: {k} lines (no count pinned yet): {e['why']}")
+    else: print(f"  listed [{e['n']}] {e['side']} {k} lines (pinned {e['count']}): {e['why']}" if k == e['count'] else f"  WRONG COUNT [{e['n']}]: {k} lines, pinned {e['count']}: {e['why']}")
     ok = ok and k == e['count']
 for e in cs.values():
     good = e['got_units'] == e['units'] and e['got_lines'] == e['lines']
-    print(f"  {'listed' if good else 'WRONG COUNT'} [{e['n']}] cause {e['cause']}: {e['got_units']} units, {e['got_lines']} lines (pinned {e['units']}, {e['lines']}): {e['why']}")
+    print(f"  {'listed' if good else 'UNPINNED' if e['units'] is None or e['lines'] is None else 'WRONG COUNT'} [{e['n']}] cause {e['cause']}: {e['got_units']} units, {e['got_lines']} lines (pinned {'?' if e['units'] is None else e['units']}, {'?' if e['lines'] is None else e['lines']}): {e['why']}")
     ok = ok and good
 for e in es.values():
     if not e['pair']: continue
@@ -425,6 +475,29 @@ elif want in ('heard-moved', 'heard-and-relayed-moved', 'heard-the-other-way'): 
     if want == 'heard-the-other-way': n = [x.replace('relayed=0 heard=0', 'relayed=0 heard=1') if x.startswith('fuzz-000001 ') else x for x in n]
     else: o = [x.replace('relayed=0 heard=0', 'relayed=0 heard=1') if x.startswith('fuzz-000001 ') else x for x in o]
     if want == 'heard-moved': o = [x.replace('heard=0', 'heard=1') if x.startswith('fuzz-000002 pkt') else x for x in o]; n = [x.replace('heard=0', 'heard=1') if x.startswith('fuzz-000002 pkt') else x for x in n]   # an unchanged heard=1 line beside it
+elif want in ('alias-unstored', 'alias-stored', 'alias-out-of-range', 'alias-no-field-01'):   # card 10a-5f, A1: field 01 names Public (1), #test (2), ...
+    rec = {'alias-unstored': 'E00431010101', 'alias-stored': 'E00431010102', 'alias-out-of-range': 'E00431010108',
+           'alias-no-field-01': 'E0053107015A'}[want]   # the last: 07 naming "Z", no 01 (a stored-name rule is no alias cause)
+    o = unit('fuzz-000001', rec, stored='#test') + same('fuzz-000002'); n = unit('fuzz-000001', rec, stored='#test', new=True) + same('fuzz-000002')
+    if want == 'alias-no-field-01': o = [x.replace('stored=#test', 'stored=#test,Z') for x in o]; n = [x.replace('stored=#test', 'stored=#test,Z') for x in n]
+elif want.startswith('off-'):   # card 10a-5f, #71 "ii": the filter off, the whole unit (fuzz) or between an off and an on line (two)
+    mid = want.startswith('off-mid') or want == 'off-keys-after'
+    def offunit(name, new):
+        heard = '1' if new and want in ('off-keys', 'off-keys-and-overlay') else '0'
+        relayed = '0' if new and want in ('off-real', 'off-mid-real', 'off-mid-after', 'off-not-a-cause') else '1'
+        l = ['unit chans=Public,#test own=0 filter=%s spam=shadow warm=0 feed=on chanhash=on' % ('on' if mid or want == 'off-not-a-cause' else 'off'),
+             'signed by=1 rev=+3601 schema=1 stored=Public,#test rec=' + PLAIN, 'part by=1 schema=1 rec=' + PLAIN + ' last=applied held=1 skipped=(none)',
+             'rule 1/1 schema=01 id=31 shadow=0 left=3600s key=AB']
+        if mid: l.append('off OK - filter off')
+        l.append(f'pkt fuzz 1501AA relayed={relayed} heard={heard}')
+        if want == 'off-keys-and-overlay': l.append('pkt fuzz 1501CC relayed=1 heard=%s' % ('0' if new else '1'))
+        l.append('filter-spam spam shadow; threshold 80; scored %d; flagged 0; dropped 0; warmed up' % (2 if new else 1))
+        if mid: l.append('on OK - filter on')
+        after_r = '0' if new and want == 'off-mid-after' else '1'
+        after_h = '1' if new and want == 'off-keys-after' else '0'
+        l += [f'pkt fuzz 1501BB relayed={after_r} heard={after_h}', 'filter-list no rules']
+        return [f'{name} {x}' for x in l]
+    o = offunit('fuzz-000001', False) + same('fuzz-000002'); n = offunit('fuzz-000001', True) + same('fuzz-000002')
 else: sys.exit('no such case ' + want)
 for name, t in (('old', o), ('new', n)): open(f'ut-{name}.txt', 'w').write(''.join(x + '\n' for x in t))
 GEN
@@ -432,7 +505,7 @@ GEN
   ucase() {   # ucase <case> <want 0|1> [list text]
     printf '%b' "${3:-$(echo "$UL" | sed 's/CAUSE/15/; s/LINES/7/')}" > $B/ut-list.txt
     (cd $B && python3 ut-gen.py $1 && { diff ut-old.txt ut-new.txt > ut.diff; python3 expected.py s01 ut-list.txt ut-old.txt ut-new.txt < ut.diff > ut.out; }); local got=$?
-    [ $got = $2 ] && echo "  selftest reader units $1: ok$([ $2 = 1 ] && echo " (refused: $({ grep -E 'CHANGED|DIFFER|no entry covers|expected-diffs' $B/ut.out; grep -E 'WRONG|ONE-SIDED' $B/ut.out; } | head -1 | sed 's/^ *//' | cut -c1-90))")" || { echo "  selftest reader units $1: WRONG (exit $got, wanted $2)"; sed 's/^/    /' $B/ut.out | head -5; SELFBAD=1; }
+    [ $got = $2 ] && echo "  selftest reader units $1: ok$([ $2 = 1 ] && echo " (refused: $({ grep -E 'CHANGED|DIFFER|no entry covers|expected-diffs' $B/ut.out; grep -E 'WRONG|ONE-SIDED|UNPINNED' $B/ut.out; } | head -1 | sed 's/^ *//' | cut -c1-90))")" || { echo "  selftest reader units $1: WRONG (exit $got, wanted $2)"; sed 's/^/    /' $B/ut.out | head -5; SELFBAD=1; }
   }
   ucase real 0
   for u in cascade no-cause packet-bytes-differ packet-missing line-kind-not-named signed-differs stored-channel-not-unadded; do ucase $u 1; done
@@ -459,6 +532,36 @@ GEN
                'kinds = filter-stats/kinds = filter-stats state' 'values = relayed/values = rec relayed' 'free = rule/free = rule signed'; do
     ucase "real" 1 "$(echo "$UL" | sed "s/CAUSE/15/; s/LINES/7/; s/$broad/")"; echo "    (that was: a broad entry, ${broad#*/})"
   done
+  # Card 10a-5f: a count not pinned yet (?) is printed and never passes, for a cause entry and for a line entry.
+  ucase "real" 1 "$(echo "$UL" | sed 's/CAUSE/15/; s/LINES/?/')"; echo "    (that was: lines = ?, not pinned yet)"
+  ucase "real" 1 "$(echo "$UL" | sed 's/CAUSE/15/; s/LINES/7/; s/units = 1/units = ?/')"; echo "    (that was: units = ?, not pinned yet)"
+  rcase "an entry covers it, its count not pinned yet (?)" 1 "1a2\n> pkt x 1\n" "${E/count = 1/count = ?}"
+  # A1 (card 10a-5f, alias-unstored): field 01 names a channel by number (1 Public, 2 #test, ... 7 #weather); the cause is a
+  # number 1 to 7 whose channel the unit hasn't stored. Not a stored one, not a number out of range, not field 07.
+  ULA="$(echo "$UL" | sed 's/CAUSE/alias-unstored/; s/LINES/7/')"
+  ucase alias-unstored 0 "$ULA"; echo "    (that was: field 01 names Public, which the unit hasn't stored)"
+  ucase alias-unstored 1; echo "    (that was: the same with only a cause-15 entry)"
+  ucase alias-stored 1 "$ULA"; echo "    (that was: field 01 names #test, which the unit has stored: no cause)"
+  ucase alias-out-of-range 1 "$ULA"; echo "    (that was: field 01's number 8 names no channel: no cause)"
+  ucase alias-no-field-01 1 "$ULA"; echo "    (that was: no field 01, a stored 07 name: no cause)"
+  # #71 "ii" (card 10a-5f, filter-off): with filter = off the entry frees its values and kinds only on lines printed with the
+  # filter off: the whole of a unit whose first line says filter=off, or the lines between `off OK - filter off` and `on`.
+  ULF='[f]\ntrees = s01\ncause = filter-off\nvalues = relayed\nkinds = filter-spam\nfilter = off\nunits = 1\nlines = LINES\nwhy = t\n'
+  KO='[ko]\ntrees = s01\nside = <\nmatch = ^\\S+ pkt .* relayed=\\d+ heard=0$\nfilter = off\nin-units = yes\npair = heard=\\d\nwith = kn\ncount = COUNT\nwhy = t\n[kn]\ntrees = s01\nside = >\nmatch = ^\\S+ pkt .* relayed=\\d+ heard=1$\nfilter = off\nin-units = yes\ncount = COUNT\nwhy = t\n'
+  ucase off-real 0 "$(echo "$ULF" | sed 's/LINES/4/')"; echo "    (that was: the unit's filter off, a packet dropped and the scorer's count up)"
+  ucase off-real 1 "$(echo "$UL" | sed 's/CAUSE/15/; s/LINES/4/')"; echo "    (that was: the same with only a cause-15 entry)"
+  ucase off-not-a-cause 1 "$(echo "$ULF" | sed 's/LINES/4/')"; echo "    (that was: the same changes in a unit with the filter on: no cause)"
+  ucase off-mid-real 0 "$(echo "$ULF" | sed 's/LINES/4/')"; echo "    (that was: the changes between filter off and filter on)"
+  ucase off-mid-after 1 "$(echo "$ULF" | sed 's/LINES/6/')"; echo "    (that was: a packet after filter on dropped too: outside the off lines)"
+  ucase off-mid-after 0 "$(echo "$ULF" | sed 's/LINES/6/; s/filter = off\\n//')"; echo "    (that was: the same, the entry not kept to the off lines: passes, so the scope is what refused it)"
+  ucase off-keys 1 "$(echo "$ULF" | sed 's/LINES/4/')"; echo "    (that was: heard 0 to 1 with relayed the same, no in-units entry for it)"
+  ucase off-keys 0 "$(echo "$ULF" | sed 's/LINES/4/')\n$(echo "$KO" | sed 's/COUNT/1/g')"; echo "    (that was: the same, counted by in-units entries kept to filter off)"
+  ucase off-keys 1 "$(echo "$ULF" | sed 's/LINES/4/')\n$(echo "$KO" | sed 's/COUNT/1/g; s/filter = off/filter = on/g')"; echo "    (that was: the in-units entries kept to filter on)"
+  ucase off-keys 1 "$(echo "$ULF" | sed 's/LINES/4/')\n$(echo "$KO" | sed 's/COUNT/2/g')"; echo "    (that was: the in-units pairs pinned wrong)"
+  ucase off-keys 1 "$(echo "$ULF" | sed 's/LINES/4/')\n$(echo "$OV" | sed 's/COUNT/1/g')"; echo "    (that was: only OVERLAY's 1-to-0 entries: they don't take 0 to 1)"
+  ucase off-keys-after 1 "$(echo "$ULF" | sed 's/LINES/4/')\n$(echo "$KO" | sed 's/COUNT/1/g')"; echo "    (that was: heard 0 to 1 after filter on: the in-units entries are kept to filter off)"
+  ucase off-keys-and-overlay 0 "$(echo "$ULF" | sed 's/LINES/6/')\n$(echo "$KO" | sed 's/COUNT/1/g')\n$(echo "$OV" | sed 's/COUNT/1/g')"; echo "    (that was: one line each way, each counted by its own pair of entries)"
+  ucase off-keys-and-overlay 1 "$(echo "$ULF" | sed 's/LINES/6/')\n$(echo "$KO" | sed 's/COUNT/2/g')\n$(echo "$OV" | sed 's/COUNT/0/g')"; echo "    (that was: the same, both lines given to the 0-to-1 entries)"
   if [ -n "$READER_ONLY" ]; then echo "=== selftest (reader only): $([ $SELFBAD = 0 ] && echo ok || echo WRONG)"; exit $SELFBAD; fi
 fi
 G=$B/gtest
@@ -691,12 +794,19 @@ faults_s02() {
   fault n11 s02 $SL '/^  if (!lease.active(now)) memset(&lease, 0, sizeof(lease));$/d' \
     "harmless: a lease that isn't active has both halves zero or out of date, so a half the record keeps still counts for nothing"
   fault n17 s02 $SL 's/lease.thresholdExpires = value\[1\] ? expires : 0;/lease.thresholdExpires = value[1] ? lease.modeExpires : 0;/' -
+  # Card 10a-5f: s02 is clean Plus (tmp/c/schema-02), which has no forwarding pause (BBN only, Sam 30 Dec "keep on bbn
+  # only"): its test for n12 and n14 is ACurrentPartIsProtectedEvenWhenNotFresh (10a-6c), and n13, a pause fault, is on bbn.
   fault n12 s02 $S2 's/if (part.current) protectRelay/if (part.fresh) protectRelay/' \
-    "test_noc_filter RelayProtection.ACurrentPartIsProtectedButOnlyAFreshOneOpensThePause"
-  fault n13 s02 $S1 's/if (part.fresh) _filter.allowAuthenticatedManagementForward(packet);/_filter.allowAuthenticatedManagementForward(packet);/' -
+    "test_noc_filter RelayProtection.ACurrentPartIsProtectedEvenWhenNotFresh"
   fault n14 s02 $NF 's/if ((fresh || current) \&\& _rules) {/if (fresh \&\& _rules) {/' \
-    "test_noc_filter RelayProtection.ACurrentPartIsProtectedButOnlyAFreshOneOpensThePause"
+    "test_noc_filter RelayProtection.ACurrentPartIsProtectedEvenWhenNotFresh"
   fault n3b s02 $NH '/^    _exempt = 0;$/d' -
+}
+faults_bbn() {
+  # The forwarding pause is BBN Brew's only (card 10a-5f moved n13 here from s02). The sed is for the BBN tree the gate has
+  # now (card 10a-3c's pin, the pause call in NocSchema1Adapter.h); card 10a-7's BBN puts that call where its join does, and
+  # this line follows it.
+  fault n13 bbn $S1 's/if (part.fresh) _filter.allowAuthenticatedManagementForward(packet);/_filter.allowAuthenticatedManagementForward(packet);/' -
 }
 
 for t in s01 s02 bbn; do
@@ -704,7 +814,7 @@ for t in s01 s02 bbn; do
   echo "=== $t: old against new"
   pair $t
   echo "=== $t: planted faults"
-  case $t in s01) [ -n "$SELFTEST" ] && probes_s01; faults_s01;; s02) faults_s02;; esac
+  case $t in s01) [ -n "$SELFTEST" ] && probes_s01; faults_s01;; s02) faults_s02;; bbn) faults_bbn;; esac
   rm -rf $B/w-$t-new $B/o/$t-new $B/o/$t-new-u-*; git -C $B/MeshCore worktree prune
 done
 
