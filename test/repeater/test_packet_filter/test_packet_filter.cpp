@@ -1392,6 +1392,128 @@ TEST_F(FilterTest, AlternationSenderAndText) {
   EXPECT_EQ(filter.getRule(0)->hits, 2u);   // only the two matching pairs
 }
 
+// ---------------------------------------------------------------- case=any
+
+// The verdict of the rule list for one group text.
+static uint8_t contentVerdict(FilterRules& filter, const char* sender, const char* text) {
+  auto chan = channelFromStore(filter, 0);
+  auto payload = makeGroupText(sender, text);
+  auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, payload.len);
+  return filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, payload.data, payload.len, nullptr);
+}
+
+TEST_F(FilterTest, CaseAnyTextIgnoresCapitals) {
+  expectOk(filter, "add text=free\\W+btc case=any");
+  EXPECT_EQ(contentVerdict(filter, "S", "FREE  BTC!"), FILTER_ACT_DROP);
+  EXPECT_EQ(contentVerdict(filter, "S", "Free.Btc"), FILTER_ACT_DROP);
+  EXPECT_EQ(contentVerdict(filter, "S", "free btc"), FILTER_ACT_DROP);
+  EXPECT_EQ(contentVerdict(filter, "S", "freebtc"), FILTER_ACT_ALLOW);
+  EXPECT_EQ(contentVerdict(filter, "S", "FREEBTC"), FILTER_ACT_ALLOW);
+}
+
+TEST_F(FilterTest, WithoutCaseAnyTextStaysCaseSensitive) {
+  expectOk(filter, "add text=free\\W+btc");
+  EXPECT_EQ(contentVerdict(filter, "S", "free btc"), FILTER_ACT_DROP);
+  EXPECT_EQ(contentVerdict(filter, "S", "FREE  BTC!"), FILTER_ACT_ALLOW);
+  EXPECT_EQ(contentVerdict(filter, "S", "Free.Btc"), FILTER_ACT_ALLOW);
+}
+
+TEST_F(FilterTest, CaseAnySenderIgnoresCapitals) {
+  expectOk(filter, "add sender=^spam\\W*bot$ case=any");
+  EXPECT_EQ(contentVerdict(filter, "SpamBot", "hi"), FILTER_ACT_DROP);
+  EXPECT_EQ(contentVerdict(filter, "SPAM BOT", "hi"), FILTER_ACT_DROP);
+  EXPECT_EQ(contentVerdict(filter, "spambot", "hi"), FILTER_ACT_DROP);
+  EXPECT_EQ(contentVerdict(filter, "SpamBot2", "hi"), FILTER_ACT_ALLOW);
+  expectOk(filter, "replace 0 sender=^spam\\W*bot$");
+  EXPECT_EQ(contentVerdict(filter, "spambot", "hi"), FILTER_ACT_DROP);
+  EXPECT_EQ(contentVerdict(filter, "SpamBot", "hi"), FILTER_ACT_ALLOW);
+}
+
+// Only ASCII letters fold: every other byte, UTF-8 included, is compared as sent.
+TEST_F(FilterTest, CaseAnyFoldsAsciiOnly) {
+  expectOk(filter, "add text=^caf\xc3\xa9$ case=any");
+  EXPECT_EQ(contentVerdict(filter, "S", "CAF\xc3\xa9"), FILTER_ACT_DROP);
+  EXPECT_EQ(contentVerdict(filter, "S", "CAF\xc3\x89"), FILTER_ACT_ALLOW);   // É is not é
+}
+
+// The lowered copy never leaks into a case-sensitive rule after it, and the
+// sender and text keep their own fields in it.
+TEST_F(FilterTest, CaseAnyAndExactRulesShareOneScan) {
+  expectOk(filter, "add sender=^zz$ text=^zz$ case=any");
+  expectOk(filter, "add sender=^Bob$ text=^Hello$ action=forward");
+  expectOk(filter, "add sender=^bob$ text=^hello$ case=any");
+  EXPECT_EQ(contentVerdict(filter, "Bob", "Hello"), FILTER_ACT_FORWARD);
+  EXPECT_EQ(contentVerdict(filter, "BOB", "HELLO"), FILTER_ACT_DROP);
+  EXPECT_EQ(contentVerdict(filter, "ZZ", "Zz"), FILTER_ACT_DROP);
+  EXPECT_EQ(contentVerdict(filter, "ZZ", "Hello"), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.getRule(0)->hits, 1u);
+  EXPECT_EQ(filter.getRule(1)->hits, 1u);
+  EXPECT_EQ(filter.getRule(2)->hits, 1u);
+}
+
+TEST_F(FilterTest, CaseAnyRefusesCapitalsOutsideAnEscape) {
+  const char* lower = "Err - value: case=any patterns must be lowercase";
+  EXPECT_EQ(cli(filter, "add text=FREE case=any"), lower);
+  EXPECT_EQ(cli(filter, "add case=any text=Free"), lower);   // order does not matter
+  EXPECT_EQ(cli(filter, "add text=[A-Z]x case=any"), lower);
+  EXPECT_EQ(cli(filter, "add text=ok sender=Bob case=any"), lower);
+  EXPECT_EQ(cli(filter, "add chan=#nocase text=X case=any"), lower);
+  EXPECT_EQ(filter.findChannel("#nocase"), nullptr);   // the auto-provisioned channel is undone
+  EXPECT_EQ(cli(filter, "add case=any"), "Err - value: case=any needs sender= or text=");
+  EXPECT_EQ(cli(filter, "add chan=Public case=any"), "Err - value: case=any needs sender= or text=");
+  EXPECT_EQ(cli(filter, "add text=x case=Any"), "Err - value");
+  EXPECT_EQ(filter.getNumRules(), 0);
+  expectOk(filter, "add text=^\\W\\S\\D\\B[a-z]$ case=any");   // escapes keep their meaning
+  EXPECT_EQ(cli(filter, "replace 0 text=Y case=any"), lower);
+  EXPECT_EQ(filter.getNumRules(), 1);
+  // without case=any capitals are as legal as ever
+  expectOk(filter, "add text=FREE");
+}
+
+TEST_F(FilterTest, CaseAnyShownAndClearedByCaseExact) {
+  expectOk(filter, "add text=free\\W+btc case=any");
+  EXPECT_NE(cli(filter, "get 0").find("drop text=free\\W+btc case=any"), std::string::npos);
+  EXPECT_NE(cli(filter, "list").find("0: drop text=free\\W+btc case=any"), std::string::npos);
+  expectOk(filter, "add text=x case=any case=exact");
+  EXPECT_EQ(cli(filter, "get 1").find("case="), std::string::npos);
+  EXPECT_EQ(filter.getRule(1)->match_flags, 0);
+}
+
+TEST(PatternMatchCase, LowercaseCheckSkipsEscapes) {
+  EXPECT_TRUE(patternLowercase(""));
+  EXPECT_TRUE(patternLowercase("free\\W+btc"));
+  EXPECT_TRUE(patternLowercase("\\S\\D\\B\\|"));
+  EXPECT_TRUE(patternLowercase("caf\xc3\x89"));   // UTF-8 bytes are not A-Z
+  EXPECT_FALSE(patternLowercase("Free"));
+  EXPECT_FALSE(patternLowercase("[A-Z]"));
+  EXPECT_FALSE(patternLowercase("a\\\\B"));       // escaped backslash, then a capital
+  EXPECT_TRUE(patternLowercase("ab\\"));          // trailing backslash: nothing to escape
+}
+
+TEST(PatternMatchCase, FoldLowersAsciiOnlyAndBounds) {
+  char out[8];
+  EXPECT_EQ(patternFold(out, sizeof(out), "AbZ@[`{"), 7u);
+  EXPECT_STREQ(out, "abz@[`{");
+  EXPECT_EQ(patternFold(out, sizeof(out), "\xc3\x89X"), 3u);
+  EXPECT_STREQ(out, "\xc3\x89x");
+  EXPECT_EQ(patternFold(out, 4, "ABCDEF"), 3u);   // truncated, still terminated
+  EXPECT_STREQ(out, "abc");
+  EXPECT_EQ(patternFold(out, 1, "A"), 0u);
+  EXPECT_STREQ(out, "");
+}
+
+// The longest sender and text one payload can carry both fold intact.
+TEST_F(FilterTest, CaseAnyFoldsLongestMessage) {
+  std::string name(100, 'N');
+  std::string body(MAX_PACKET_PAYLOAD - 5 - 100 - 2, 'T');   // fills the payload
+  expectOk(filter, "add sender=^n+$ text=t$ case=any");
+  auto chan = channelFromStore(filter, 0);
+  auto payload = makeGroupText(name.c_str(), body.c_str());
+  auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, payload.len);
+  EXPECT_EQ(filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, payload.data, payload.len, nullptr),
+            FILTER_ACT_DROP);
+}
+
 TEST_F(FilterTest, AlternationFirstMatchWinsAgainstOverlappingRule) {
   expectOk(filter, "add text=^PING$|^PONG$");
   expectOk(filter, "add text=PING");
