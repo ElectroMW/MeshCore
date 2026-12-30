@@ -1710,6 +1710,50 @@ TEST(NocSchema1, ASkippedIgnoreCapsLetThroughRefusesItsPart) {
   EXPECT_EQ(r.outcome(record(0xE0, 1, tag(tagOf("#far")) + field(3, str("buy")) + IgnoreCaps + LetThrough)), 'a');
 }
 
+// `noc caps` names the host and the condition kinds it runs itself (design 10a §4), and each kind's bit
+// agrees with what the host does with one rule of that kind: a kind in the mask is accepted, one
+// outside it leaves the rule out (a let-through or a spam record refuses its part). Kinds the core runs for any host
+// (NK_NODE_LIST_NATIVE, NK_LOOKALIKE_NAME) have no rule of their own to probe here.
+TEST(NocSchema1, CapsNamesTheHostAndEachKindBitAgreesWithOneRuleOfThatKind) {
+  Node r;
+  r.add("#far");
+  EXPECT_EQ(r.caps("host"), "jh1");
+  EXPECT_EQ(r.caps("kinds"), "00003F7F");
+  EXPECT_EQ(r.caps("fields"), "1E");
+  EXPECT_EQ(r.caps("schemas"), "01");   // no NK_SCHEMA2
+  const uint32_t kinds = strtoul(r.caps("kinds").c_str(), nullptr, 16);
+  const Bytes far = tag(tagOf("#far"));
+  const Bytes path = field(0x0E, {0, 1, 0x10});
+  struct Probe { NocKind kind; Bytes rule; char outcome; };   // the outcome when the bit is clear
+  const std::vector<Probe> probes = {
+      {NK_TYPES, record(0xE3, 1, far + GroupKinds), 'l'},
+      {NK_ROUTE_FLOOD, record(0xE3, 1, path + GroupKinds + field(0x1C, {1})), 'l'},
+      {NK_ROUTE_DIRECT, record(0xE3, 1, field(8, {4, 0}) + Slow + field(0x1C, {2})), 'l'},
+      {NK_HOPS, record(0xE0, 1, far + field(5, {1, 3})), 'l'},
+      {NK_LEN, record(0xE0, 1, far + field(0x0F, {1, 80})), 'l'},
+      {NK_CHAN_TAG, record(0xE0, 1, far), 'l'},
+      {NK_CHAN_STORED, record(0xE0, 1, field(7, str("#far")) + field(2, str("^Ann"))), 'l'},
+      {NK_CHAN_UNSTORED, record(0xE0, 1, field(7, str("#vec-one")) + field(2, str("^Ann")) + LetThrough), 'r'},
+      {NK_SENDER_PATTERN, record(0xE0, 1, far + field(2, str("^Ann"))), 'l'},
+      {NK_TEXT_PATTERN, record(0xE0, 1, far + field(3, str("buy"))), 'l'},
+      {NK_PATTERN_NOCASE, record(0xE0, 1, far + field(3, str("buy")) + IgnoreCaps), 'l'},
+      {NK_FIRST_REPEATER, record(0xE3, 1, path + GroupKinds), 'l'},
+      {NK_THROTTLE, record(0xE0, 1, far + Slow), 'l'},
+      {NK_LET_THROUGH, record(0xE0, 1, far + field(2, str("^Ann")) + LetThrough), 'r'},
+      {NK_UNFAMILIAR, record(0xE0, 1, far + field(0x15, {})), 'l'},
+      {NK_SPAM_POLICY, record(0xE1, 1, field(1, {1})), 'r'},
+  };
+  for (const Probe& probe : probes) {
+    const bool set = kinds >> probe.kind & 1;
+    const char outcome = r.outcome(probe.rule);
+    if (set) EXPECT_EQ(outcome, 'a') << "kind " << int(probe.kind);
+    else EXPECT_EQ(outcome, probe.outcome) << "kind " << int(probe.kind);
+  }
+  EXPECT_FALSE(kinds >> NK_SCHEMA2 & 1);
+  EXPECT_FALSE(kinds >> NK_NODE_LIST_NATIVE & 1);
+  EXPECT_FALSE(kinds >> NK_LOOKALIKE_NAME & 1);
+}
+
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

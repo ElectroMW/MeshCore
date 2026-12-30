@@ -209,7 +209,14 @@ bool NocRepeater::handleCommand(const char* command, char* reply, const ClientIn
                            schemas, channelHashEnabled() ? "on" : "off", spam);
     // Appended fields: highest rule field this build understands (a rule carrying a
     // higher one is skipped whole), the firmware version, and the last feed part.
-    if (filter) used += snprintf(reply + used, CLI_REPLY_MAX - used, " fields=%02X", filter->highestRuleField());
+    if (filter) {
+      used += snprintf(reply + used, CLI_REPLY_MAX - used, " fields=%02X", filter->highestRuleField());
+      // Which host applies the rules, and the condition kinds it runs itself (NocKind bits).
+      if (filter->hostName()) {
+        used += snprintf(reply + used, CLI_REPLY_MAX - used, " host=%s kinds=%08lX", filter->hostName(),
+                         (unsigned long)filter->hostKinds());
+      }
+    }
     used += snprintf(reply + used, CLI_REPLY_MAX - used, " fw=%.24s", NOC_FIRMWARE_VERSION);
     if (!_haveLast) {
       used += snprintf(reply + used, CLI_REPLY_MAX - used, " last=none");
