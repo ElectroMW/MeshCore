@@ -18,14 +18,16 @@ else waits until you set it up. The guides are [FILTER.md](./FILTER.md) and
 - **A feed rule for a channel you haven't added does nothing until you add it.** `noc rules` ends such a rule
   with `channel=not-added`. Before, the repeater read channels it hadn't been given.
 - **A feed let-through on a `#` channel you haven't added is refused, along with the rest of its update.**
-  `noc caps` then shows `last=rejected`. The blocks beside it would otherwise stop what the let-through was
+  `noc caps last` then shows `last=rejected`. The blocks beside it would otherwise stop what the let-through was
   meant to pass.
-- **Deleting a channel while a feed let-through on it is active ends every rule from that update.** Rules from
+- **Deleting a channel while a feed let-through on it is active ends every rule from that update, at the next packet the filter checks.** Rules from
   other updates stay.
 - **Rules on unfamiliar names (field 15) are left out,** because Jason's scorer doesn't know which names are
   new. `noc caps` counts them under `skipped`.
-- **"Ignore capitals" (field 1E) works on sender and text patterns,** with no `[ ]` classes and up to about 13
-  letters in a row (7 in a sender pattern). A rule that doesn't fit is left out, and a let-through that
+- **"Ignore capitals" (field 1E) works on sender and text patterns,** with no `[ ]` classes. Each small letter
+  becomes 4 bytes for the filter (`x` becomes `[xX]`), so the rewritten pattern may be at most 63 bytes (text) or 31
+  (sender), and no single `|` alternative may hold more than about 13 letters: a text pattern takes about 15 letters
+  in all, a sender pattern about 7. `free offer|click here` (19 letters) is left out. A rule that doesn't fit is left out, and a let-through that
   doesn't fit refuses its update.
 - **`filter off` turns off rules only** (jhuebert's change #71): yours and the feed's. The spam scorer and the
   advert limiter keep running on their own settings. To switch everything off as before, also run

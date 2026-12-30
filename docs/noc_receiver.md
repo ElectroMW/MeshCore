@@ -155,8 +155,8 @@ have added with `filter chan add`.
   shows `last=rejected`, and the rules from before stay until they run out. Add the channel and the next
   update applies.
 - **Removing a channel under a live let-through ends its part.** If you `filter chan del` a channel that a
-  feed let-through names, every rule that came in the same part, from that publisher, ends at once, and
-  `noc rules` no longer lists them. They come back with the publisher's next update, if you add the
+  feed let-through names, every rule that came in the same part, from that publisher, ends at the next packet the
+  filter checks, and `noc rules` then no longer lists them (with `filter off`, at the first packet after `filter on`). They come back with the publisher's next update, if you add the
   channel again.
 - **The exact bytes are the name**, so capitals count. `filter chan add` takes names of up to 15 bytes, so a
   longer name in a rule never matches here.
@@ -300,8 +300,11 @@ Fields `19` to `1D` aim rules at spam that the repeater can't read, and limit wh
   covers literal text (`16`) and exact names (`17`). It covers sender and text patterns (`02`, `03`) only where the
   build's filter can fold them (see `noc caps`); elsewhere such a rule is left out. Schema-01 firmware folds them in
   part: it rewrites each small letter `x` as `[xX]` for its filter, and leaves the rule out if the pattern has a
-  class (`[`), a capital, an escaped letter other than `\s \S \w \W \d \D`, or is too long once rewritten:
-  about 13 letters in a row in a text pattern and 7 in a sender pattern. `\\` is a backslash, so in `\\w` the `w`
+  class (`[`), a capital, an escaped letter other than `\s \S \w \W \d \D`, or is too long once rewritten.
+  Each small letter becomes 4 bytes, so the rewritten pattern may be at most 63 bytes in a text pattern and 31 in a
+  sender pattern, and no single `|` alternative may hold more than about 13 letters. A text pattern therefore
+  takes about 15 letters in all and a sender pattern about 7, so `free offer|click here` (19 letters, none more
+  than 13 in a row) is left out. `\\` is a backslash, so in `\\w` the `w`
   is a letter. Literal text (`16`) takes mode `01`
   contains, `02` starts with, or `03` the whole text exactly. A rule is left out if `1E` has a value, appears without
   `02`, `03`, `16` or `17`, appears beside exact sender (`12`), or is in a packet rule. A build that has no `1E`
