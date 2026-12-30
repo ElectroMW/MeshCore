@@ -801,6 +801,19 @@ TEST_F(NocClockCheck, LongestStatusLineIsNotCut) {
   // Room for chanhash=off and a 24 character version. With schema 02 the line is shorter:
   // schemas=01,02 adds three characters and spamfeed=off saves eight.
   EXPECT_LT(caps.size() + 1 + 24 - strlen(NOC_FIRMWARE_VERSION), size_t(CLI_REPLY_MAX));
+  // Here, with a revision and an age at their limits, host= and kinds= (25 characters) don't fit, and
+  // are the part left off. Nothing else is cut. (A usual line has them: CapabilitiesReportHighest...)
+  EXPECT_EQ(caps.find(" host="), std::string::npos) << caps;
+  EXPECT_EQ(caps.find(" kinds="), std::string::npos) << caps;
+  EXPECT_NE(caps.find(" fields=1E fw="), std::string::npos) << caps;
+}
+
+// A usual line, with the 10-digit revision of a real clock and the longest version text, keeps host= and kinds=.
+TEST_F(NocClockCheck, AUsualStatusLineKeepsHostAndKinds) {
+  ASSERT_NE(hear(real, DropAdverts, 0, 1), 0u);
+  const std::string caps = run("noc caps");
+  EXPECT_NE(caps.find(" host=jh1 kinds=00003F7F "), std::string::npos) << caps;
+  EXPECT_LT(caps.size(), size_t(CLI_REPLY_MAX)) << caps;
 }
 
 TEST(NocBuildTime, ReadsTheCompilersDateAndRejectsAnUnusableOne) {
