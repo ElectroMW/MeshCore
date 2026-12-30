@@ -1536,8 +1536,6 @@ bool FilterRules::forkWrite(ForkWriter& out) {
   if (spam_feed && !out.boolf(ForkSpamFeedField, true)) return false;
   if (!(spam_mode_chosen && spam_threshold_chosen) &&   // both is what a file without the field means
       !out.u8f(ForkSpamChosenField, (spam_mode_chosen ? 1 : 0) | (spam_threshold_chosen ? 2 : 0))) return false;
-  if (!out.u8f(6, spam.getMode())) return false;
-  if (!out.u8f(7, spam.getThreshold())) return false;
   for (uint8_t i = 0; i < forwarding_key_count; ++i) {
     if (!out.bytesf(ForkForwardingKeyField, forwarding_keys[i], PUB_KEY_SIZE)) return false;
   }
