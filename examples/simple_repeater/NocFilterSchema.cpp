@@ -3,6 +3,7 @@
 #include "NocFilterSchema.h"
 #include "CliUtil.h"
 #include "KeyedChannel.h"
+#include "CpuProfile.h"
 #include <string.h>
 #include <SHA256.h>
 #include <helpers/UTF8Helpers.h>
@@ -954,6 +955,7 @@ void NocFilterSchema::notePassed(size_t slot, PacketHashCache& hash, uint64_t no
 
 // The rest of a rule fits the packet. Is there a reason to leave the packet alone after all?
 bool NocFilterSchema::skips(int index, PacketHashCache& hash, uint64_t now) {
+  CPUPROF_PROBE(P_NOC_CHECK);
   const size_t number = _ordered[index];
   Slot& slot = _slots[number];
   const NocRuleMatch& match = slot.match;
@@ -1004,6 +1006,7 @@ void NocFilterSchema::formatRuleStatus(const char* arg, char* reply) {
 }
 
 bool NocFilterSchema::matchesVerifiedOrigin(int index, const uint8_t* advertKey) const {
+  CPUPROF_PROBE(P_NOC_MAY);
   const Slot& slot = _slots[_ordered[index]];
   if (usesChannelTag(slot.rule, slot.match) && !_filter.nocChannelHashEnabled()) return false;
   if (slot.match.originThrottleSeconds && !advertKey) return false;
@@ -1021,6 +1024,7 @@ void NocFilterSchema::clearCounts(size_t slot) {
 }
 
 bool NocFilterSchema::admitsAdvert(int index, const uint8_t* advertKey, uint64_t now) {
+  CPUPROF_PROBE(P_NOC_ADVERT);
   const uint8_t slot = _ordered[index];
   const auto seconds = _slots[slot].match.originThrottleSeconds;
   if (!seconds) return false;

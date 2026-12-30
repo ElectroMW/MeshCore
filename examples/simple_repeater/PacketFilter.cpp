@@ -6,6 +6,7 @@
 #include "ForkConfig.h"
 #include "AdvertRateLimiter.h"
 #include "KeyedChannel.h"
+#include "CpuProfile.h"
 #include <helpers/TxtDataHelpers.h>
 
 #define FILTER_CFG_FILE        "/filter_cfg"
@@ -88,6 +89,7 @@ void FilterRules::begin(FILESYSTEM* fs) {
 }
 
 void FilterRules::loop(FILESYSTEM* fs) {
+  CPUPROF_PROBE(P_FL_LOOP);
   // Keep the monotonic clock moving even when nothing else does: an idle
   // repeater still has to notice the 32-bit wrap, and it gets at least one loop
   // per 49.7 days without trying.
@@ -644,6 +646,7 @@ static bool ruleMatchesPacket(const FilterRule* r, const mesh::Packet* pkt, uint
 
 uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, const RegionEntry* region,
                                  uint32_t est_air_ms) {
+  CPUPROF_PROBE(P_FL_CHECKPKT);
   if (!enabled) return FILTER_ACT_ALLOW;
 
   // one hash for this packet, shared by the stash guard and any prob roll below
@@ -676,6 +679,7 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
   uint8_t action = FILTER_ACT_ALLOW;
   const int count = num_rules + (rule_overlay ? rule_overlay->ruleCount(now) : 0);
   uint16_t exempt = 0;
+  CPUPROF_T0(prof_manual0);
   for (int i = 0; i < count; i++) {
     // The owner's rules have let it through. From here only the overlay's are left.
     if (i == num_rules && decideUnstoredChannel(pkt, pkt_hash, now, region, est_air_ms, count - num_rules, action)) break;
@@ -689,6 +693,7 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
         rule_overlay->admitsAdvert(i - num_rules, pkt->payload, now)) continue;
     if (decideOrderedMatch(r, pkt_hash, now, est_air_ms, i - num_rules, exempt, action)) break;
   }
+  CPUPROF_END(prof_manual0, P_FL_MANUAL);   // the owner's rules and the overlay's, one loop here
   if (flowHolds(pkt, now, est_air_ms, action == FILTER_ACT_ALLOW)) return FILTER_ACT_DROP;
   if (action == FILTER_ACT_DROP) return FILTER_ACT_DROP;
 
@@ -852,6 +857,7 @@ bool FilterRules::ruleMatchesContent(const FilterRule* r, int overlay, const mes
 __attribute__((noinline)) bool FilterRules::decideUnstoredChannel(
     const mesh::Packet* pkt, PacketHashCache& pkt_hash, uint64_t now, const RegionEntry* region,
     uint32_t est_air_ms, int count, uint8_t& action) {
+  CPUPROF_PROBE(P_FL_UNSTORED);
   if (pkt->getPayloadType() != PAYLOAD_TYPE_GRP_TXT || !pkt->isRouteFlood() || pkt->payload_len < 1) return false;
   mesh::GroupChannel channel;
   uint8_t data[MAX_PACKET_PAYLOAD];
@@ -880,6 +886,7 @@ __attribute__((noinline)) bool FilterRules::decideUnstoredChannel(
 uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::GroupChannel& channel,
                                   const uint8_t* data, size_t len, const RegionEntry* region,
                                   uint32_t est_air_ms) {
+  CPUPROF_PROBE(P_FL_CONTENT);
   // A disabled filter or non-group traffic reaches no content scan. That must
   // not carry a verdict over from an earlier sequence in this same receive, so
   // drop any stash before returning rather than leaving it to answer later.

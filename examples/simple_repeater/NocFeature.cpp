@@ -9,6 +9,7 @@
 #include "RepeaterFeatures.h"
 #include "NocRepeater.h"
 #include "RelayProtection.h"
+#include "CpuProfile.h"
 
 #if WITH_NOC_RECEIVER
 class NocFeature : public RepeaterFeature {
@@ -60,7 +61,9 @@ public:
       // An old recording isn't protected, or someone could use up the allowance with them.
       if (_noc.lastWasCurrent()) protectRelay(packet, RELAY_NOC, data, 3 + data[2] - mesh::noc::SignatureSize);
     }
+    CPUPROF_T0(prof_read0);
     if (_rules) _rules->packetRead(packet);
+    CPUPROF_END(prof_read0, P_NOC_READ);
     return true;
   }
   void beforeReceive(mesh::Packet*) override { if (_rules) _rules->receiving(true); }
