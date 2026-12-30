@@ -35,7 +35,6 @@
 #include "PatternMatch.h"
 #include "PersistUtil.h"
 #include "AdvertRateLimiter.h"
-#include "DeadPairFilter.h"
 #include "SpamScorer.h"
 
 // actions
@@ -168,7 +167,10 @@ struct FilterRule {
   // (ids 28-32), never the on-disk record
   uint8_t  src_count;        // entries in src[] (0 = unset); FILTER_SRC_MAX max
   uint8_t  src[FILTER_SRC_MAX]; // source-hash bytes matched against payload[1]
-  Interval rssi;             // received signal, plain dBm endpoints (int16)
+  Interval rssi;             // CARRIED ONLY: a rule saved by another build may hold an rssi
+                             // condition (fork-store fields 30-32). This build keeps it,
+                             // never applies it (the rule never matches), refuses to
+                             // create one, and writes it back unchanged.
 };
 
 // The v7 record layout is frozen: the persisted payload (struct bytes 0..187)
@@ -263,7 +265,8 @@ class FilterRules {
   FilterChannel channels[FILTER_MAX_CHANNELS];
   int num_channels;
   AdvertRateLimiter limiter;   // per-node advert repeat window
-  DeadPairFilter dead_pair;    // unanswered flood-request pair backoff (RAM-only)
+  uint8_t dead_pair_carried;   // fork-store field 5 (dead-pair switch): no effect here, kept
+                               // through load and save so a move to another build keeps it
   SpamScorer spam;             // behaviour-based group-text flood scorer (RAM-only heap state)
   // A 64-bit monotonic clock folded from the 32-bit millis(). Unsigned
   // subtraction handles exactly one wrap: it cannot tell 49.7 days + 1 s from
@@ -279,11 +282,6 @@ class FilterRules {
     uint8_t hash[MAX_HASH_SIZE];  // pointer + content hash guard against pool reuse
     uint8_t verdict;          // FILTER_ACT_* (allow included)
   } content_verdict;
-  // Receive-time RSSI keyed by packet pointer. A delayed flood packet can be
-  // processed long after the radio read another packet, so rssi= must use the
-  // value captured when this packet arrived. NULL pkt = empty slot.
-  const mesh::Packet* rx_rssi_pkt[FILTER_RSSI_SLOTS];
-  int16_t rx_rssi_dbm[FILTER_RSSI_SLOTS];
   bool enabled;               // manual-rules switch only: spam, dead-pair and
                               // the advert limiter follow their own settings
   LazySave save_flag;         // needs save, written back by loop()
@@ -323,17 +321,20 @@ public:
   // their own. MyMesh uses it to skip the airtime estimate when all are off.
   bool needsAirtime() const {
     return enabled || limiter.getHours() != 0 ||
-           spam.getMode() != SpamScorer::MODE_OFF || dead_pair.isEnabled();
+           spam.getMode() != SpamScorer::MODE_OFF || dead_pair_carried != 0;
   }
 
   // True when an enabled rule carries rssi=. MyMesh gates its receive-time
   // radio read on this so no extra radio access runs without an rssi= rule.
   bool needsRssi() const;
-  // Record the received signal for this exact packet at receive time; rounded
-  // to whole dBm and clamped to the int16 endpoint range. RAM-only.
-  void noteRxRssi(const mesh::Packet* pkt, float rssi_dbm);
-  // Drop the recorded signal once the receive bracket for `pkt` ends.
-  void clearRxRssi(const mesh::Packet* pkt);
+  // This build has no receive-time signal reading, so rssi= rules are carried only.
+  bool canMatchRssi() const { return false; }
+  // Rules kept from an older build with an rssi condition this build cannot check.
+  int unsupportedRuleCount() const {
+    int n = 0;
+    for (int i = 0; i < num_rules; i++) if (rules[i].rssi.flags != 0) n++;
+    return n;
+  }
 
   // rule management
   int getNumRules() const { return num_rules; }
@@ -365,9 +366,9 @@ public:
   // `est_air_ms` is the estimated time-on-air of retransmitting the packet
   // (ms), billed to airtime telemetry on DROP decisions (0 = unknown: nothing
   // billed). `rssi_dbm` is the received signal in dBm for rssi= matching;
-  // pass FILTER_RSSI_UNSET (default) to use the value noteRxRssi() recorded
-  // for this packet, or an explicit value for tests. With no value available,
-  // an rssi= condition does not match. Returns FILTER_ACT_*.
+  // pass FILTER_RSSI_UNSET (default), which this build has no reading for, or
+  // an explicit value for tests. With no value available, an rssi= condition
+  // does not match. Returns FILTER_ACT_*.
   uint8_t checkPacket(const mesh::Packet* pkt, uint32_t now_millis, const RegionEntry* region,
                       uint32_t est_air_ms = 0, int32_t rssi_dbm = FILTER_RSSI_UNSET);
 
@@ -389,13 +390,6 @@ public:
   // supply keyed-channel candidates for core's group decryption
   int searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel dest[], int max_matches);
 
-  // dead-pair backoff (state lives in DeadPairFilter, RAM-only)
-  DeadPairFilter& deadPairs() { return dead_pair; }
-  const DeadPairFilter& deadPairs() const { return dead_pair; }
-  bool isDeadPairEnabled() const { return dead_pair.isEnabled(); }
-  void setDeadPairEnabled(bool on);
-  bool deadPairActive() const { return dead_pair.isEnabled(); }
-
   // Spam scorer (state lives in SpamScorer, RAM-only; config in fork store)
   SpamScorer& spamScorer() { return spam; }
   uint8_t getSpamMode() const { return spam.getMode(); }
@@ -410,9 +404,6 @@ public:
   uint32_t getSpamDropped() const { return spam.getDropped(); }
   void resetSpamCounters() { spam.resetCounters(); }
   uint32_t spamWarmRemaining() { return spam.warmRemainingSeconds(uptimeSeconds()); }
-  bool checkDeadPairRequest(const mesh::Packet* pkt, uint32_t now_millis, uint8_t self_hash,
-                            uint32_t est_air_ms = 0);
-  void noteDeadPairReply(const mesh::Packet* pkt, uint32_t now_millis);
 
   // advert rate limiter (state lives in AdvertRateLimiter)
   void setAdvertRatelimit(uint16_t hours) { limiter.setHours(hours); markDirty(); }
@@ -459,7 +450,6 @@ private:
   void billSaved(uint32_t est_air_ms) { air_saved_ms += est_air_ms; }
   bool regexMatches(const char* pattern, const char* subject);
   bool channelMatchesStore(const FilterRule* r, const mesh::GroupChannel& channel) const;
-  bool lookupRxRssi(const mesh::Packet* pkt, int16_t& out) const;
   bool resolveRssi(const mesh::Packet* pkt, int32_t& rssi) const;
   // match gates + commit, shared by checkPacket()/checkContent(): run the prob
   // roll and the throttle gate; when the rule decides, record the hit, bill

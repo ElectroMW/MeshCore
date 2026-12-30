@@ -49,10 +49,6 @@ static const struct { const char* name; uint8_t type; } FILTER_TYPE_NAMES[] = {
 // here is reset by both.
 void FilterRules::resetToDefaults() {
   clearContentVerdict();   // a reload must never honour a verdict for the old rules
-  for (int i = 0; i < FILTER_RSSI_SLOTS; i++) {
-    rx_rssi_pkt[i] = NULL;
-    rx_rssi_dbm[i] = 0;
-  }
   memset(rules, 0, sizeof(rules));   // unpersisted tail bytes (padding, stats) stay deterministic
   memset(channels, 0, sizeof(channels));
   num_rules = 0;
@@ -60,7 +56,7 @@ void FilterRules::resetToDefaults() {
   uptime_ms = 0;
   last_millis = millis();   // the accumulator starts from the boot clock
   limiter.reset();
-  dead_pair.reset();
+  dead_pair_carried = 0;
   spam.resetAll();
   budget_aborts = 0;
   air_saved_ms = 0;
@@ -91,7 +87,7 @@ void FilterRules::loop(FILESYSTEM* fs) {
   // repeater still has to notice the 32-bit wrap, and it gets at least one loop
   // per 49.7 days without trying.
   uint64_t now_ms = uptimeMillis(millis());
-  if (deadPairActive()) dead_pair.loop(now_ms);
+  (void)now_ms;
   if (!fork_managed && save_flag.due()) save(fs);
 }
 
@@ -113,48 +109,13 @@ bool FilterRules::needsRssi() const {
   return false;
 }
 
-void FilterRules::noteRxRssi(const mesh::Packet* pkt, float rssi_dbm) {
-  if (pkt == NULL) return;
-  long value = lroundf(rssi_dbm);
-  if (value < -32768) value = -32768;
-  else if (value > 32767) value = 32767;
-  int slot = -1;
-  for (int i = 0; i < FILTER_RSSI_SLOTS; i++) {
-    if (rx_rssi_pkt[i] == pkt) { slot = i; break; }
-    if (slot < 0 && rx_rssi_pkt[i] == NULL) slot = i;
-  }
-  if (slot < 0) slot = 0;   // pool-sized cache: only stale entries can overflow it
-  rx_rssi_pkt[slot] = pkt;
-  rx_rssi_dbm[slot] = (int16_t)value;
-}
-
-void FilterRules::clearRxRssi(const mesh::Packet* pkt) {
-  if (pkt == NULL) return;
-  for (int i = 0; i < FILTER_RSSI_SLOTS; i++) {
-    if (rx_rssi_pkt[i] == pkt) {
-      rx_rssi_pkt[i] = NULL;
-      return;
-    }
-  }
-}
-
-bool FilterRules::lookupRxRssi(const mesh::Packet* pkt, int16_t& out) const {
-  if (pkt == NULL) return false;
-  for (int i = 0; i < FILTER_RSSI_SLOTS; i++) {
-    if (rx_rssi_pkt[i] == pkt) {
-      out = rx_rssi_dbm[i];
-      return true;
-    }
-  }
-  return false;
-}
-
+// This build keeps no receive-time signal reading, so an rssi condition is
+// carried from a rule saved by another build, never applied: the rule matches
+// nothing rather than more than its owner meant. Only an explicit value (the
+// tests) is used.
 bool FilterRules::resolveRssi(const mesh::Packet* pkt, int32_t& rssi) const {
-  if (rssi != FILTER_RSSI_UNSET) return true;
-  int16_t recorded;
-  if (!lookupRxRssi(pkt, recorded)) return false;
-  rssi = recorded;
-  return true;
+  (void)pkt;
+  return rssi != FILTER_RSSI_UNSET;
 }
 
 // Called from the successful end of allowPacketForward(), once every stock
@@ -170,29 +131,8 @@ void FilterRules::onForwardAllowed(const mesh::Packet* pkt, uint32_t now_millis)
   limiter.recordForward(pkt, uptimeMillis(now_millis));
 }
 
-void FilterRules::setDeadPairEnabled(bool on) {
-  if (dead_pair.isEnabled() != on) {
-    dead_pair.setEnabled(on);
-    markDirty();
-  }
-}
-
-bool FilterRules::checkDeadPairRequest(const mesh::Packet* pkt, uint32_t now_millis,
-                                       uint8_t self_hash, uint32_t est_air_ms) {
-  if (!deadPairActive()) return false;
-  if (!dead_pair.checkRequest(pkt, uptimeMillis(now_millis), self_hash)) return false;
-  billSaved(est_air_ms);
-  return true;
-}
-
-void FilterRules::noteDeadPairReply(const mesh::Packet* pkt, uint32_t now_millis) {
-  if (!deadPairActive()) return;
-  dead_pair.noteReply(pkt, uptimeMillis(now_millis));
-}
-
 void FilterRules::resetStats() {
   limiter.resetDrops();
-  dead_pair.resetCounters();
   budget_aborts = 0;
   air_saved_ms = 0;
   air_evaluated_ms = 0;
@@ -1088,7 +1028,7 @@ void FilterRules::save(FILESYSTEM* fs) {
 
 // --- unified fork-store codec (see ForkConfig.h) ---
 // Field ids: message 1 enabled, 2 advert hours, 3 channel (repeated),
-// 4 rule (repeated), 5 dead-pair enabled, 6 spam mode, 7 spam threshold.
+// 4 rule (repeated), 5 dead-pair switch (carried, no effect here), 6 spam mode, 7 spam threshold.
 // Channel: 1 name, 2 secret.
 // Rule fields are the FilterRule members flattened in declaration order;
 // the RAM-only tail is written except for its stats (hits, airtime, throttle
@@ -1128,7 +1068,7 @@ static bool forkWriteRule(ForkWriter& out, const FilterRule& r) {
 bool FilterRules::forkWrite(ForkWriter& out) {
   if (!out.boolf(1, enabled)) return false;
   if (!out.u16f(2, getAdvertRatelimit())) return false;
-  if (!out.boolf(5, dead_pair.isEnabled())) return false;
+  if (!out.boolf(5, dead_pair_carried != 0)) return false;
   for (int i = 0; i < num_channels; i++) {
     if (!out.composite(3, forkWriteChannel, channels[i])) return false;
   }
@@ -1304,7 +1244,7 @@ bool FilterRules::forkRead(ForkReader& in, uint32_t endPos, bool apply) {
   }
   if (apply) {
     enabled = enabledLocal;
-    dead_pair.setEnabled(deadPairLocal);
+    dead_pair_carried = deadPairLocal ? 1 : 0;
     limiter.setHours(advertLocal);
     num_channels = nchans;
     num_rules = nrules;
@@ -1583,6 +1523,12 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
     else { strcpy(reply, cliErrValue); return false; }
     return true;
   }
+  if (strcmp(key, "rssi") == 0 && !filter.canMatchRssi()) {
+    // Rules saved by an older build may still carry an rssi condition; this
+    // build keeps them but cannot apply one, so it will not create another.
+    strcpy(reply, "Err - rssi is not supported in this build");
+    return false;
+  }
   if (strcmp(key, "hops") == 0 || strcmp(key, "len") == 0 || strcmp(key, "snr") == 0 ||
       strcmp(key, "rssi") == 0) {
     const IvUnit unit = strcmp(key, "snr") == 0 ? IV_SNR_DB
@@ -1679,33 +1625,6 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
   return false;
 }
 
-// ---------------------------------------------------------------- dead-pair CLI
-
-static void cliDeadPair(FilterRules& filter, CliCursor& args, char* reply) {
-  DeadPairFilter& dp = filter.deadPairs();
-  char* cmd = args.next();
-  bool on = false;
-
-  if (cmd == NULL || strcmp(cmd, "status") == 0) {
-    if (!args.noExtra(reply, cliErrUsage)) return;
-    CliBuf buf(reply, CLI_REPLY_MAX);
-    buf.add("%s; pairs %d/%d; dead %d; refused req %lu anon %lu; probes %lu; timed out %lu",
-            dp.isEnabled() ? "on" : "off", dp.numUsed(), DeadPairFilter::SLOTS, dp.numDead(),
-            (unsigned long)dp.refusedReq(), (unsigned long)dp.refusedAnon(),
-            (unsigned long)dp.probes(), (unsigned long)dp.timedOut());
-  } else if (cliOnOff(cmd, on)) {
-    if (!args.noExtra(reply, cliErrUsage)) return;
-    filter.setDeadPairEnabled(on);
-    snprintf(reply, CLI_REPLY_MAX, "OK - deadpair %s", on ? "on" : "off");
-  } else if (strcmp(cmd, "clear") == 0) {
-    if (!args.noExtra(reply, cliErrUsage)) return;
-    dp.clear();
-    strcpy(reply, "OK - deadpair cleared");
-  } else {
-    strcpy(reply, cliErrUsage);
-  }
-}
-
 // ---------------------------------------------------------------- spam CLI
 
 static void cliSpam(FilterRules& filter, CliCursor& args, char* reply) {
@@ -1763,6 +1682,9 @@ static void cliStatus(FilterRules& filter, char* reply) {
           filter.getAdvertCacheCount());
   buf.add("; limiter %lu; aborted %lu", (unsigned long)filter.getLimiterDrops(),
           (unsigned long)filter.getBudgetAborts());
+  // Only when a saved rule has an rssi condition this build can't check, so the
+  // reply is unchanged otherwise.
+  if (int u = filter.unsupportedRuleCount()) buf.add("; %d unsupported", u);
 }
 
 // List channels from `start`. A full store does not fit the 160-byte reply, and
@@ -1970,6 +1892,8 @@ static bool formatRuleBody(FilterRules& filter, const FilterRule* r, CliBuf& buf
   // abbreviated line must still say what the rule does.
   buf.add("%s%s", r->enabled ? "" : "disabled ",
           r->action == FILTER_ACT_DROP ? "drop" : "forward");
+  // Straight after the action, so a long rule cut short still says it is not applied.
+  if (r->rssi.flags && !filter.canMatchRssi()) buf.add(" unsupported");
 
   char field[FILTER_PRED_FIELD_MAX];
 
@@ -2354,8 +2278,6 @@ void filterCLI(FilterRules& filter, const char* command, char* reply, RegionMap*
     } else {
       strcpy(reply, cliErrUsage);
     }
-  } else if (strcmp(cmd, "deadpair") == 0) {
-    cliDeadPair(filter, args, reply);
   } else if (strcmp(cmd, "spam") == 0) {
     cliSpam(filter, args, reply);
   } else {
