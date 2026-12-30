@@ -34,6 +34,7 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
 
 
   // --- Dale's filtering ---
+  RepeaterFeature& trafficFeature(); features.add(trafficFeature());
 
 
   // --- Mesh clock ---
