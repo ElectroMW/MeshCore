@@ -261,6 +261,223 @@ TEST_F(NocIgnoreCaps, AnUnaddedChannelMatchesOnlyWhereTheHostReadsIt) {
   EXPECT_EQ(std::string(reply).find("channel=not-added"), std::string::npos) << reply;
 }
 
+// ---------------------------------------------------------------- alias keys (10a-A1)
+
+// A host that stores only the aliases in `stored` (bit n for alias n+1), each under a key of its own,
+// 0x55 all through, so a stored key is told from the built-in one.
+class AliasHost final : public NocHost {
+public:
+  uint32_t kindBits = 1u << NK_CHAN_UNSTORED;
+  unsigned stored = 0;
+  static constexpr const char* Names[] = {"Public", "#test", "#wardriving", "#ping", "#bot", "#testing", "#weather"};
+  Field hostField(uint8_t tag, const uint8_t*, size_t) override { return tag == 0 || tag == 0x0C ? Field::Accept : Field::NotMine; }   // 0C, the action, is the host's
+  bool hostFinish(const NocRuleMatch&) override { return true; }
+  bool hostInstall(uint8_t, bool fresh) override { return fresh; }
+  void hostDrop(uint8_t) override {}
+  uint32_t kinds() const override { return kindBits; }
+  const char* hostName() const override { return "alias"; }
+  bool hostEnabled() const override { return true; }
+  bool storesChannel(const mesh::GroupChannel&) const override { return false; }
+  bool storedChannelByName(const char* name, mesh::GroupChannel& out) const override {
+    for (size_t i = 0; i < 7; ++i) {
+      if (strcmp(name, Names[i]) != 0 || !(stored >> i & 1)) continue;
+      memset(&out, 0, sizeof(out));
+      memset(out.secret, 0x55, 16);
+      out.hash[0] = 0x77;
+      return true;
+    }
+    return false;
+  }
+  int storedKeys(uint8_t, mesh::GroupChannel[], int, int) const override { return 0; }
+  uint64_t uptimeMillis() const override { return 1000; }
+};
+constexpr const char* AliasHost::Names[];
+
+class NocAliasKeys : public testing::Test {
+protected:
+  AliasHost host;
+  NocRules core;
+  mesh::noc::Receiver receiver{[](const uint8_t*, const uint8_t*, const uint8_t*, size_t) { return true; }};
+  uint8_t publisher[32] = {9};
+  uint32_t revision = 1;
+
+  void SetUp() override {
+    core.attach(&host);
+    ASSERT_TRUE(receiver.addHandler(core));
+    ASSERT_TRUE(receiver.addPublisher(publisher));
+  }
+  // Rules, each [id, fields...]: every one an E0 group text rule.
+  bool send(const std::vector<Bytes>& rules) {
+    Bytes records;
+    uint8_t id = 0x31;
+    for (const Bytes& rule : rules) {
+      records.push_back(0xE0);
+      records.push_back(uint8_t(rule.size() + 1));
+      records.push_back(id++);
+      records.insert(records.end(), rule.begin(), rule.end());
+    }
+    Bytes part{uint8_t(revision++), 0, 0, 0, 0, 1, 1, 0, uint8_t(records.size())};
+    part.insert(part.end(), records.begin(), records.end());
+    part.resize(part.size() + mesh::noc::SignatureSize);
+    return receiver.receive(publisher, part.data(), part.size(), nullptr) == mesh::noc::Result::Applied &&
+           core.ruleCount(host.uptimeMillis()) == int(rules.size()) && core.skippedRules() == 0;
+  }
+  static Bytes block(Bytes aliases) {
+    Bytes rule{0x01, uint8_t(aliases.size())};
+    rule.insert(rule.end(), aliases.begin(), aliases.end());
+    rule.insert(rule.end(), {0x16, 5, 1, 's', 'p', 'a', 'm', 0x0D, 1, 2});
+    return rule;
+  }
+  static Bytes letThrough(Bytes aliases) {   // sender bob, ahead of the block
+    Bytes rule{0x01, uint8_t(aliases.size())};
+    rule.insert(rule.end(), aliases.begin(), aliases.end());
+    rule.insert(rule.end(), {0x17, 4, 3, 'b', 'o', 'b', 0x0C, 1, 1, 0x0D, 1, 1});
+    return rule;
+  }
+  // Known answers, worked out with a real SHA-256 (the native build's is a stand-in): each alias's
+  // key as hex, and its on-air tag.
+  struct Known { const char* name; const char* hex; uint8_t tag; };
+  static const Known* known(const char* name) {
+    static const Known table[] = {
+    {"Public", "8b3387e9c5cdea6ac9e5edbaa115cd72", 0x11},
+    {"#test", "9cd8fcf22a47333b591d96a2b848b73f", 0xd9},
+    {"#wardriving", "e3c26491e9cd321e3a6be50d57d54acf", 0x81},
+    {"#ping", "3cae16fd067ba9c32a98be22e9b98525", 0x28},
+    {"#bot", "eb50a1bcb3e4e5d7bf69a57c9dada211", 0xca},
+    {"#testing", "cde5e82cf515647dcb547a79a4f065d1", 0x59},
+    {"#weather", "88f502554fee92a1625cfb311546e7cb", 0x03},
+    };
+    for (const Known& row : table) if (strcmp(row.name, name) == 0) return &row;
+    return nullptr;
+  }
+  static mesh::GroupChannel keyOf(const char* name) {
+    mesh::GroupChannel channel{};
+    const Known* row = known(name);
+    for (int i = 0; row && i < 16; ++i) {
+      unsigned v;
+      sscanf(row->hex + 2 * i, "%02x", &v);
+      channel.secret[i] = uint8_t(v);
+    }
+    channel.hash[0] = row ? row->tag : 0;
+    return channel;
+  }
+  // The verdict of the rule at `index` on a message from `sender` on `channel`.
+  NocVerdict verdict(int index, const mesh::GroupChannel& channel, const char* sender, const char* text = "spam") {
+    mesh::Packet packet;
+    packet.header = ROUTE_TYPE_FLOOD | (PAYLOAD_TYPE_GRP_TXT << PH_TYPE_SHIFT);
+    packet.setPathHashSizeAndCount(1, 0);
+    packet.payload_len = 20;
+    memset(packet.payload, channel.hash[0], sizeof(packet.payload));
+    Hash hash(packet);
+    const uint8_t slot = core.slotAt(index);
+    if (!core.mayMatch(slot, &channel)) return NocVerdict::Pass;
+    return core.check(slot, hash, sender, text, &channel, host.uptimeMillis());
+  }
+  // The whole pass over every rule, the way the host runs it: the first Match drops.
+  bool dropped(const mesh::GroupChannel& channel, const char* sender) {
+    core.passStart(host.uptimeMillis());
+    for (int i = 0; i < core.ruleCount(host.uptimeMillis()); ++i) {
+      const NocVerdict v = verdict(i, channel, sender);
+      if (v == NocVerdict::Match) return true;
+    }
+    return false;
+  }
+};
+
+// Every alias has its key and tag in the table, the same as the owner would store them, and the
+// seven tags all differ (so the one key `unstoredChannel()` can give for a tag is the right one).
+TEST_F(NocAliasKeys, EveryAliasKeyIsTheOneItsNameGives) {
+  uint8_t seen[256] = {};
+  for (uint8_t n = 1; n <= 7; ++n) {
+    NocRules fresh;
+    fresh.attach(&host);
+    mesh::noc::Receiver rx{[](const uint8_t*, const uint8_t*, const uint8_t*, size_t) { return true; }};
+    ASSERT_TRUE(rx.addHandler(fresh));
+    ASSERT_TRUE(rx.addPublisher(publisher));
+    const Bytes rule = block({n});
+    Bytes records{0xE0, uint8_t(rule.size() + 1), 0x31};
+    records.insert(records.end(), rule.begin(), rule.end());
+    Bytes part{1, 0, 0, 0, 0, 1, 1, 0, uint8_t(records.size())};
+    part.insert(part.end(), records.begin(), records.end());
+    part.resize(part.size() + mesh::noc::SignatureSize);
+    ASSERT_EQ(rx.receive(publisher, part.data(), part.size(), nullptr), mesh::noc::Result::Applied);
+    const mesh::GroupChannel want = keyOf(AliasHost::Names[n - 1]);
+    mesh::GroupChannel got{};
+    if (n == 1) EXPECT_STREQ(known("Public")->hex, MESHCORE_PUBLIC_PSK_HEX);
+    ASSERT_TRUE(fresh.unstoredChannel(0, want.hash[0], got)) << AliasHost::Names[n - 1];
+    EXPECT_EQ(memcmp(got.secret, want.secret, sizeof(got.secret)), 0) << AliasHost::Names[n - 1];
+    EXPECT_EQ(got.hash[0], want.hash[0]);
+    EXPECT_FALSE(fresh.unstoredChannel(0, uint8_t(want.hash[0] + 1), got));   // another tag: no key
+    EXPECT_EQ(seen[want.hash[0]]++, 0) << "two aliases share a tag";
+  }
+}
+
+// One rule naming several aliases gives each one's key for its own tag.
+TEST_F(NocAliasKeys, ARuleNamingSeveralAliasesGivesEachKeyForItsTag) {
+  ASSERT_TRUE(send({block({1, 4, 7})}));
+  for (const char* name : {"Public", "#ping", "#weather"}) {
+    const mesh::GroupChannel want = keyOf(name);
+    mesh::GroupChannel got{};
+    ASSERT_TRUE(core.unstoredChannel(0, want.hash[0], got)) << name;
+    EXPECT_EQ(memcmp(got.secret, want.secret, sizeof(got.secret)), 0) << name;
+  }
+  mesh::GroupChannel got{};
+  EXPECT_FALSE(core.unstoredChannel(0, keyOf("#test").hash[0], got));   // not named by the rule
+}
+
+// Check 1: Public deleted, a block on Public and a let-through for bob: others are dropped, bob
+// is forwarded. The same on #ping.
+TEST_F(NocAliasKeys, WithPublicUnstoredABlockDropsOthersAndALetThroughSparesBob) {
+  ASSERT_TRUE(send({letThrough({1}), block({1})}));
+  const mesh::GroupChannel pub = keyOf("Public");
+  EXPECT_TRUE(dropped(pub, "alice"));
+  EXPECT_FALSE(dropped(pub, "bob"));
+}
+
+TEST_F(NocAliasKeys, TheSameOnAHashtagAlias) {
+  ASSERT_TRUE(send({letThrough({4}), block({4})}));
+  const mesh::GroupChannel ping = keyOf("#ping");
+  EXPECT_TRUE(dropped(ping, "alice"));
+  EXPECT_FALSE(dropped(ping, "bob"));
+  EXPECT_FALSE(dropped(keyOf("Public"), "alice"));   // another channel: the rule isn't about it
+}
+
+// Check 3: a host that doesn't read unstored channels (Minimal) matches nothing, as today.
+TEST_F(NocAliasKeys, WithoutTheKindNothingIsReadAndTheRuleLacksItsChannel) {
+  host.kindBits = 0;
+  ASSERT_TRUE(send({letThrough({1}), block({1})}));
+  mesh::GroupChannel got{};
+  EXPECT_FALSE(core.unstoredChannel(0, keyOf("Public").hash[0], got));
+  EXPECT_FALSE(dropped(keyOf("Public"), "alice"));
+  char reply[200];
+  core.formatRuleStatus("", reply);
+  EXPECT_NE(std::string(reply).find("channel=not-added"), std::string::npos) << reply;
+}
+
+// Check 4: with Public stored, the stored key is the one that counts, and no key is given.
+TEST_F(NocAliasKeys, AStoredChannelWinsOverTheBuiltInKey) {
+  host.stored = 1;   // Public, under 0x55
+  ASSERT_TRUE(send({block({1})}));
+  mesh::GroupChannel got{};
+  EXPECT_FALSE(core.unstoredChannel(0, keyOf("Public").hash[0], got));
+  mesh::GroupChannel stored{};
+  memset(stored.secret, 0x55, 16);
+  stored.hash[0] = 0x77;
+  EXPECT_TRUE(dropped(stored, "alice"));                    // read with the stored key: matches
+  EXPECT_FALSE(dropped(keyOf("Public"), "alice"));          // the built-in key is not used
+  char reply[200];
+  core.formatRuleStatus("", reply);
+  EXPECT_EQ(std::string(reply).find("channel=not-added"), std::string::npos) << reply;
+}
+
+// Check 5: where the key is known, `noc rules` doesn't say not-added.
+TEST_F(NocAliasKeys, TheRuleListNoLongerSaysNotAddedWhereTheKeyIsKnown) {
+  ASSERT_TRUE(send({block({1})}));
+  char reply[200];
+  core.formatRuleStatus("", reply);
+  EXPECT_EQ(std::string(reply).find("channel=not-added"), std::string::npos) << reply;
+}
+
 // ---------------------------------------------------------------- current parts (8ef44bfc)
 
 namespace {
