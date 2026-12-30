@@ -109,13 +109,16 @@ bool FilterRules::needsRssi() const {
   return false;
 }
 
-// This build keeps no receive-time signal reading, so an rssi condition is
-// carried from a rule saved by another build, never applied: the rule matches
-// nothing rather than more than its owner meant. Only an explicit value (the
-// tests) is used.
+// An explicit value (the tests) wins. Otherwise the source set by setRssiSource()
+// is asked. Without a source, or when it doesn't know this packet's, an rssi
+// condition is carried, never applied: the rule matches nothing rather than more
+// than its owner meant.
 bool FilterRules::resolveRssi(const mesh::Packet* pkt, int32_t& rssi) const {
-  (void)pkt;
-  return rssi != FILTER_RSSI_UNSET;
+  if (rssi != FILTER_RSSI_UNSET) return true;
+  int16_t dbm;
+  if (rssi_source == nullptr || pkt == nullptr || !rssi_source(pkt, dbm)) return false;
+  rssi = dbm;
+  return true;
 }
 
 // Called from the successful end of allowPacketForward(), once every stock

@@ -269,15 +269,20 @@ protected:
 class ForkReader;
 class ForkWriter;
 
+// The signal strength a packet was received at, in dBm. False if it isn't known.
+typedef bool (*FilterRssiFn)(const mesh::Packet* packet, int16_t& dbm);
+
 class FilterRules {
   FilterRule rules[FILTER_MAX_RULES];
   int num_rules;
+  FilterRssiFn rssi_source = nullptr;   // without one, rssi= rules are kept but match nothing
   FilterChannel channels[FILTER_MAX_CHANNELS];
   int num_channels;
   uint8_t first_untried_channel = 0;
   AdvertRateLimiter limiter;   // per-node advert repeat window
-  uint8_t dead_pair_carried;   // fork-store field 5 (dead-pair switch): no effect here, kept
-                               // through load and save so a move to another build keeps it
+  uint8_t dead_pair_carried;   // fork-store field 5 (dead-pair switch): kept through load and
+                               // save. Dead-pair backoff, if the build has it, uses it through
+                               // deadPairEnabled().
   SpamScorer spam;             // behaviour-based group-text flood scorer (RAM-only heap state)
   // A 64-bit monotonic clock folded from the 32-bit millis(). Unsigned
   // subtraction handles exactly one wrap: it cannot tell 49.7 days + 1 s from
@@ -325,6 +330,16 @@ public:
   }
 
   bool isEnabled() const { return enabled; }
+
+  // For dead-pair backoff: its switch is saved with the filter's settings, and
+  // the airtime of the packets it stops counts as saved by the filter.
+  bool deadPairEnabled() const { return dead_pair_carried != 0; }
+  void setDeadPairEnabled(bool on) {
+    if (deadPairEnabled() == on) return;
+    dead_pair_carried = on ? 1 : 0;
+    markDirty();
+  }
+  void addAirSaved(uint32_t est_air_ms) { billSaved(est_air_ms); }
   void setEnabled(bool on);
 
   // Install (or, with NULL, remove) the source of extra rules. A verdict
@@ -342,11 +357,14 @@ public:
   // True when an enabled rule carries rssi=. MyMesh gates its receive-time
   // radio read on this so no extra radio access runs without an rssi= rule.
   bool needsRssi() const;
-  // This build has no receive-time signal reading, so rssi= rules are carried only.
-  bool canMatchRssi() const { return false; }
+  // For a feature that knows each packet's signal strength: rssi= rules then work.
+  // Without one they are carried only: kept and written back, never matched.
+  void setRssiSource(FilterRssiFn source) { rssi_source = source; }
+  bool canMatchRssi() const { return rssi_source != nullptr; }
   // Rules kept from an older build with an rssi condition this build cannot check.
   int unsupportedRuleCount() const {
     int n = 0;
+    if (canMatchRssi()) return 0;
     for (int i = 0; i < num_rules; i++) if (rules[i].rssi.flags != 0) n++;
     return n;
   }
