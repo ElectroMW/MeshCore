@@ -62,6 +62,13 @@ public:
   // An advert whose signature has been checked.
   virtual void onAdvert(mesh::Packet* packet, const mesh::Identity& id, uint32_t timestamp) { }
 
+  // The bytes of everything the radio received, just before onHeard() below.
+  virtual void onHeardRaw(float snr, float rssi, const uint8_t* raw, int len) { }
+
+  // The owner's transmit power has just been written to the radio: at start-up,
+  // and whenever it's set. The radio driver knows whether that worked.
+  virtual void onTxPower(int8_t dbm) { }
+
   // Around the handling of one received packet.
   virtual void beforeReceive(mesh::Packet* packet) { }
   virtual void afterReceive(mesh::Packet* packet) { }

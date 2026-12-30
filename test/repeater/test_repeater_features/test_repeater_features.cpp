@@ -19,6 +19,8 @@ struct Probe : public RepeaterFeature {
   bool handleCommand(uint32_t, char*, char*, const ClientInfo*, Stream*) override { note("cmd"); return !answer; }
   int addChannels(const uint8_t*, mesh::GroupChannel[], int max, int count) override { note("chan"); return count + 1; }
   bool onGroupData(mesh::Packet*, uint8_t, const mesh::GroupChannel&, uint8_t*, size_t) override { note("group"); return answer; }
+  void onHeardRaw(float, float, const uint8_t*, int) override { note("raw"); }
+  void onTxPower(int8_t) override { note("power"); }
   void beforeReceive(mesh::Packet*) override { note("before"); }
   void afterReceive(mesh::Packet*) override { note("after"); }
   bool allowForward(const mesh::Packet*) override { note("allow"); return answer; }
@@ -167,6 +169,18 @@ TEST_F(RepeaterFeaturesTest, SavedKeysAreAskedOfEveryFeatureUntilFull) {
   EXPECT_EQ(two.savedKeys(7, channels, 1), 1);
   EXPECT_EQ(take(), "asaved ");                      // full after the first
   EXPECT_EQ(two.savedKeys(7, channels, 0), 0);
+}
+
+TEST_F(RepeaterFeaturesTest, EveryFeatureSeesRawPacketsAndTransmitPower) {
+  Probe a('a'), b('b');
+  installed[0] = &a; installed[1] = &b;
+  RepeaterFeatures f;
+  f.begin(mesh, &fs);
+  take();
+  const uint8_t raw[1] = { 0 };
+  f.onHeardRaw(1.0f, -90.0f, raw, 1);
+  f.onTxPower(10);
+  EXPECT_EQ(take(), "araw braw apower bpower ");
 }
 
 TEST_F(RepeaterFeaturesTest, ExampleFeatureSavesItsSetting) {

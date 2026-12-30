@@ -605,6 +605,7 @@ const char *MyMesh::getLogDateTime() {
 }
 
 void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
+  features.onHeardRaw(snr, rssi, raw, len);
 #if MESH_PACKET_LOGGING
   Serial.print(getLogDateTime());
   Serial.print(" RAW: ");
@@ -1132,6 +1133,7 @@ void MyMesh::begin(FILESYSTEM *fs) {
 
   radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
   radio_driver.setTxPower(_prefs.tx_power_dbm);
+  features.onTxPower(_prefs.tx_power_dbm);
 
   radio_driver.setRxBoostedGainMode(_prefs.rx_boosted_gain);
   MESH_DEBUG_PRINTLN("RX Boosted Gain Mode: %s",
@@ -1230,6 +1232,7 @@ void MyMesh::dumpLogFile() {
 
 void MyMesh::setTxPower(int8_t power_dbm) {
   radio_driver.setTxPower(power_dbm);
+  features.onTxPower(power_dbm);
 }
 
 bool MyMesh::setRxBoostedGain(bool enable) {
@@ -1438,7 +1441,9 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
       strcpy(reply, "OK - Discover sent");
     }
   } else{
+    const bool sets_tx = memcmp(command, "set tx ", 7) == 0;   // goes straight to the radio, not through setTxPower()
     _cli.handleCommand(sender_timestamp, command, reply);  // common CLI commands
+    if (sets_tx) features.onTxPower(_prefs.tx_power_dbm);
   }
 }
 

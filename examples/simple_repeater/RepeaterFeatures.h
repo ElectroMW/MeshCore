@@ -27,6 +27,8 @@ public:
   void onGroupData(mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel,
                    uint8_t* data, size_t len);
   void onAdvert(mesh::Packet* packet, const mesh::Identity& id, uint32_t timestamp);
+  void onHeardRaw(float snr, float rssi, const uint8_t* raw, int len);
+  void onTxPower(int8_t dbm);
   void beforeReceive(mesh::Packet* packet);
   void afterReceive(mesh::Packet* packet);
   bool allowForward(const mesh::Packet* packet);

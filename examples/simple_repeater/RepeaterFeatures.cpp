@@ -50,6 +50,14 @@ void RepeaterFeatures::onAdvert(mesh::Packet* packet, const mesh::Identity& id, 
   for (int i = 0; i < _num; i++) _items[i]->onAdvert(packet, id, timestamp);
 }
 
+void RepeaterFeatures::onHeardRaw(float snr, float rssi, const uint8_t* raw, int len) {
+  for (int i = 0; i < _num; i++) _items[i]->onHeardRaw(snr, rssi, raw, len);
+}
+
+void RepeaterFeatures::onTxPower(int8_t dbm) {
+  for (int i = 0; i < _num; i++) _items[i]->onTxPower(dbm);
+}
+
 void RepeaterFeatures::beforeReceive(mesh::Packet* packet) {
   for (int i = 0; i < _num; i++) _items[i]->beforeReceive(packet);
 }
