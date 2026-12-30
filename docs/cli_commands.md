@@ -57,6 +57,32 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 
 ---
 
+### Run a remote CLI command during timestamp lockout (repeater only)
+**Usage:**
+- `admin prepare`
+- `admin confirm <code> <command>`
+
+A repeater ignores commands dated earlier than your last one, so one command sent with a clock set too far ahead locks out your later ones. These two commands are answered whatever their date.
+
+1. Send `admin prepare`. The repeater answers `Now send: admin confirm <code> <command> (120 s left)`.
+2. Send `admin confirm`, that code and your command, for example `admin confirm 0123456789ABCDEF0123456789ABCDEF set tx 10`.
+
+To end the lockout, use it for `reboot`: the repeater keeps the time of your last command only until it restarts. After the restart, correct your clock and send any ordinary command straight away. Until you do, the repeater could accept an old command that someone recorded.
+
+**Notes:**
+- Both commands must come from the same companion identity, which must already have admin access. They don't work from USB, where there's no lockout.
+- A code runs one command, once, and lasts two minutes. Asking again shows the same code and the time it has left.
+- Put exactly one space between `admin confirm` and the code.
+- No reply to a confirm? Send it again. If the command already ran, you get `Error: code already used. Its command ran once, not again: check the setting`. After a restart or a newer `admin prepare`, the old code is forgotten and you get `Error: wrong or expired code`, even if its command ran: check the setting.
+- The command can be up to 113 characters (110 if your app adds a prefix such as `ab|`).
+- `identity sign` works this way too, with a challenge of up to 49 bytes, or 48 if your app adds a prefix such as `ab|`.
+- `region load` can't be used this way, and nothing can while a region load is open.
+- Answers are limited: a code is shown at most four times, and there are at most four error answers in two minutes. A correct code with a command always works. If the repeater goes quiet, wait two minutes.
+- The time of your last ordinary command isn't changed, so ordinary commands stay locked out until you end the lockout.
+- The older form, `admin prepare <command>`, gets an error that shows this one.
+
+---
+
 ### Display current time in UTC
 **Usage:**
 - `clock`
@@ -210,6 +236,29 @@ Flags stay set until the node reboots or `clear stats` is run.
 
 ---
 
+### Send a remote admin probe
+**Usage:** `cli.probe.send <id>`
+
+**Parameters:**
+- `id` is one or two hexadecimal digits (`0` to `ff`).
+
+---
+
+### View remote admin probe results
+**Usage:** `cli.probe.get [id]`
+
+**Parameters:**
+- Omit `id` to return totals for all retained probes in one reply.
+- Supply `id` to return the newest retained result for that ID, even if the
+  original reply was missed.
+
+---
+
+### Clear remote admin probe results
+**Usage:** `cli.probe.reset`
+
+---
+
 ## Info
 
 ### Get the Version
@@ -255,7 +304,7 @@ Refer to the node's manual for the correct settings to use.
 - `set tx <dbm>`
 
 **Parameters:**
-- `dbm`: Power level in dBm (1-22)
+- `dbm`: Power level in dBm (1-22). A power the radio or the board can't do is refused, and the old one stays.
 
 **Set by build flag:** `LORA_TX_POWER`
 
@@ -412,7 +461,7 @@ Refer to the node's manual for the correct settings to use.
 - `password <new_password>`
 
 **Parameters:**
-- `new_password`: New admin password
+- `new_password`: New admin password. It can't be blank or only spaces
 
 **Set by build flag:** `ADMIN_PASSWORD`
 
@@ -487,6 +536,35 @@ Refer to the node's manual for the correct settings to use.
 
 #### View this node's public key
 **Usage:** `get public.key`
+
+---
+
+#### Sign an owner-proof challenge with this node's identity (repeater only)
+**Usage:** `identity sign <data_hex>`
+
+**Parameters:**
+- `data_hex`: 1-64 bytes encoded as hex. A site that wants proof gives you this.
+
+**Who can use it:**
+- **The USB serial console.** Returns `> <signature>`: 128 hex digits, lower case.
+- **A logged-in admin over the mesh.** Returns `> <signature> <admin key>`, where the last part is the first 8 bytes of that admin's public key as 16 hex digits. While the admin password is still the default, or empty, it answers `Error: the admin password is still the default or empty. Change it first: password <new password>`.
+
+Anyone else, including a guest, a read-only or a read-write login, the Ethernet console, fleet jobs and scripts, can't use it.
+
+**A proof made over the mesh shows that an admin asked, not that they own the repeater.** Anyone with the admin password can make one. Changing the password doesn't remove admins who logged in before: `get acl` on the USB console lists them, and `setperm <public key> 0` removes one. A proof made over USB shows that someone had the repeater connected to their computer.
+
+**Checking a proof.** It's an ordinary Ed25519 signature, by the node's identity key, over exactly 128 bytes:
+
+| Bytes | From USB (v1) | Over the mesh (v2) |
+|---|---|---|
+| 0-23 | `MeshCore owner proof v1` and a NUL byte | `MeshCore owner proof v2` and a NUL byte |
+| 24 | Challenge length, 1-64 | The same |
+| 25-88 | The challenge, then zero bytes | The same |
+| 89 | 0 | 1 |
+| 90-97 | Zero bytes | First 8 bytes of the asking admin's public key |
+| 98-127 | Zero bytes | Zero bytes |
+
+The signed bytes of a MeshCore advert are at most 68, so a signature from this command is never one that a MeshCore packet accepts. Never accept a signature over the bare challenge. `owner_proof_vectors.json`, next to this command's test, has examples made with test keys.
 
 ---
 

@@ -58,8 +58,9 @@ uint32_t ESPNOWRadio::getRngSeed() {
   return millis() + intID();  // TODO: where to get some entropy?
 }
 
-void ESPNOWRadio::setTxPower(uint8_t dbm) {
-  esp_wifi_set_max_tx_power(dbm * 4);
+void ESPNOWRadio::setTxPower(int8_t dbm) {
+  // Wi-Fi counts in quarters of a dBm, from 8 to 84, in an int8_t.
+  _tx_power_ok = dbm >= 2 && dbm <= 21 && esp_wifi_set_max_tx_power(dbm * 4) == ESP_OK;
 }
 
 uint32_t ESPNOWRadio::intID() {

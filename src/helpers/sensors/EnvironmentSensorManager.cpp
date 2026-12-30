@@ -1,4 +1,5 @@
 #include "EnvironmentSensorManager.h"
+#include "SensorDetection.h"
 
 #include <Wire.h>
 
@@ -328,7 +329,11 @@ static void query_ina3221(uint8_t ch, uint8_t sub_ch, CayenneLPP& lpp) {
 static Adafruit_INA219 INA219_ALT((TELEM_INA219_ADDRESS == 0x40) ? 0x41 : 0x40);
 static Adafruit_INA219* active_ina219 = &INA219;
 
+// INA219 has no ID register, so Adafruit_INA219::begin() accepts any device
+// that ACKs. INA226, INA260 and INA3221 share its addresses and answer 0x5449
+// ("TI") at register 0xFE; reject those before begin() writes INA219 config.
 static uint8_t init_ina219(TwoWire* wire, uint8_t addr) {
+  if (hasTIManufacturerID(*wire, addr)) return 0;
   active_ina219 = (addr == TELEM_INA219_ADDRESS) ? &INA219 : &INA219_ALT;
   return active_ina219->begin(wire) ? 1 : 0;
 }
@@ -452,7 +457,11 @@ static void bsec_save_state() {
 
 static uint8_t init_bme680_bsec(TwoWire* wire, uint8_t addr) {
   bsec_iaq.begin(addr, *wire);
-  if (bsec_iaq.bsecStatus != BSEC_OK) return 0;
+  // bsec_init() is a pure software init and reports BSEC_OK even when nothing
+  // answers on the bus. Only bme68xStatus tells us a BME68x replied, so without
+  // this check BSEC claims any Bosch sensor sharing 0x76/0x77 (BME280, BMP280)
+  // and that sensor never reaches its own driver. Issue #3634.
+  if (!bsecProbeSucceeded(bsec_iaq.bme68xStatus, bsec_iaq.bsecStatus)) return 0;
 
   bsec_iaq.setConfig(bsec_config_iaq);
   if (bsec_iaq.bsecStatus != BSEC_OK) return 0;

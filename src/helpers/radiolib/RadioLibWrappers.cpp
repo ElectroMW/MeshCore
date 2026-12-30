@@ -48,10 +48,18 @@ uint32_t RadioLibWrapper::getRngSeed() {
 }
 
 void RadioLibWrapper::setTxPower(int8_t dbm) {
-#if defined(USE_LR2021)
-  idle();
-#endif
-  _radio->setOutputPower(dbm);
+  if (txPowerNeedsStandby()) {
+    if (txPowerBusy()) {
+      _tx_power_ok = false;
+      return;
+    }
+    idle();   // and so receive again afterwards
+  }
+  _tx_power_ok = _radio->setOutputPower(dbm) == RADIOLIB_ERR_NONE;
+}
+
+bool RadioLibWrapper::txPowerBusy() const {
+  return txPowerNeedsStandby() && (state & ~STATE_INT_READY) == STATE_TX_WAIT;
 }
 
 void RadioLibWrapper::idle() {

@@ -2,6 +2,11 @@
 
 #include <RadioLib.h>
 #include "MeshCore.h"
+#include "SX1262AgcPatch.h"
+
+#ifndef SX126X_REGISTER_PATCH
+  #define SX126X_REGISTER_PATCH 1
+#endif
 
 class CustomSX1262 : public SX1262 {
   uint32_t _preambleMillis = 66;
@@ -11,6 +16,15 @@ class CustomSX1262 : public SX1262 {
 
   public:
     CustomSX1262(Module *mod) : SX1262(mod) { }
+
+  #ifdef MAX_LORA_TX_POWER
+    // The board's own limit (an amplifier that more would overdrive), whoever asks. begin() comes
+    // through here too. RadioLib's (power, optimize) overload is hidden on purpose: it has no limit.
+    static_assert(LORA_TX_POWER <= MAX_LORA_TX_POWER, "LORA_TX_POWER is above the board's MAX_LORA_TX_POWER");
+    int16_t setOutputPower(int8_t power) override {
+      return power > MAX_LORA_TX_POWER ? RADIOLIB_ERR_INVALID_OUTPUT_POWER : SX1262::setOutputPower(power);
+    }
+  #endif
 
   #ifdef RP2040_PLATFORM
     bool std_init(SPIClassRP2040* spi = NULL)
@@ -87,17 +101,20 @@ class CustomSX1262 : public SX1262 {
       setRfSwitchPins(SX126X_RXEN, SX126X_TXEN);
   #endif 
 
-  // for improved RX with Heltec v4
-  #ifdef SX126X_REGISTER_PATCH
-    uint8_t r_data = 0;
-    readRegister(0x8B5, &r_data, 1);
-    r_data |= 0x01;
-    writeRegister(0x8B5, &r_data, 1);
-  #endif
+      applyAgcLockupFix();
 
       MESH_DEBUG_PRINTLN("SX1262 status=0x%02X device_errors=0x%04X", getStatus(), getDeviceErrors());
 
       return true;  // success
+    }
+
+    // Prevent AGC lockup under strong off-channel interference. Build with -D SX126X_REGISTER_PATCH=0 to disable.
+    void applyAgcLockupFix() {
+    #if SX126X_REGISTER_PATCH
+      applySX1262AgcPatch(
+          [this](uint16_t reg, uint8_t* value, uint8_t length) { return readRegister(reg, value, length); },
+          [this](uint16_t reg, uint8_t* value, uint8_t length) { return writeRegister(reg, value, length); });
+    #endif
     }
 
     int16_t startReceive() override {

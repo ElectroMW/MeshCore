@@ -10,11 +10,43 @@
 
 #include <Arduino.h>
 #include <helpers/IdentityStore.h>   // FILESYSTEM typedef
+#if defined(ESP32)
+#include "BootFileIndex.h"
+
+// Used during synchronous ESP32 repeater startup. It skips absent paths;
+// the existing readers still validate all saved records.
+class ScopedBootFileIndex {
+public:
+  explicit ScopedBootFileIndex(FILESYSTEM* fs);
+  ~ScopedBootFileIndex();
+  ScopedBootFileIndex(const ScopedBootFileIndex&) = delete;
+  ScopedBootFileIndex& operator=(const ScopedBootFileIndex&) = delete;
+  static bool missing(FILESYSTEM* fs, const char* path);
+  static void invalidate(FILESYSTEM* fs);
+
+private:
+  static ScopedBootFileIndex* active_;
+  FILESYSTEM* fs_;
+  BootFileIndex names_;
+};
+#endif
+
+inline bool bootFileExists(FILESYSTEM* fs, const char* path) {
+#if defined(ESP32)
+  if (ScopedBootFileIndex::missing(fs, path)) return false;
+#endif
+  return fs->exists(path);
+}
 
 // Every config saves lazily: a mutation marks it dirty and loop() writes it
 // once this delay has passed (the ClientACL pattern), so a burst of CLI edits
 // costs one flash write instead of one per edit.
 #define LAZY_SAVE_DELAY_MS 3000
+
+// A failed save is tried again after the same delay, and then each failure in
+// a row doubles the wait, up to this.
+// Trying every 3 s for ever would wear the flash out.
+#define LAZY_SAVE_RETRY_MAX_MS 600000   // 10 minutes
 
 // Dirty flag plus write-back timer for one persisted config.
 //
@@ -24,24 +56,43 @@
 // actually has.
 class LazySave {
   bool dirty;
+  uint8_t fails;   // failed tries in a row since the last edit or success
   uint32_t dirty_since;
+  uint32_t delayMs() const {
+    const uint8_t doublings = fails == 0 ? 0 : (fails < 9 ? fails - 1 : 8);
+    const uint32_t ms = (uint32_t)LAZY_SAVE_DELAY_MS << doublings;
+    return ms < LAZY_SAVE_RETRY_MAX_MS ? ms : LAZY_SAVE_RETRY_MAX_MS;
+  }
 public:
-  LazySave() : dirty(false), dirty_since(0) {}
-  void markDirty() { dirty = true; dirty_since = millis(); }
+  LazySave() : dirty(false), fails(0), dirty_since(0) {}
+  // An edit. It's tried after the normal short delay, however many tries
+  // failed before it.
+  void markDirty() { dirty = true; fails = 0; dirty_since = millis(); }
   bool isDirty() const { return dirty; }
-  bool due() const { return dirty && (uint32_t)(millis() - dirty_since) >= LAZY_SAVE_DELAY_MS; }
+  bool due() const { return dirty && (uint32_t)(millis() - dirty_since) >= delayMs(); }
+
+  // For status replies.
+  uint8_t failures() const { return fails; }
+  uint32_t msToNextTry() const {
+    const uint32_t gone = (uint32_t)(millis() - dirty_since), wait = delayMs();
+    return dirty && gone < wait ? wait - gone : 0;
+  }
 
   // The config reached the disk. Only call this after a confirmed write.
-  void clear() { dirty = false; }
+  void clear() { dirty = false; fails = 0; }
 
-  // A save attempt failed: stay dirty, but wait out another full delay before
-  // trying again. Without this, due() stays true on every loop iteration and a
-  // full or failing filesystem is opened and truncated at firmware-loop speed.
-  void retryLater() { if (dirty) dirty_since = millis(); }
+  // A save attempt failed: stay dirty and wait longer before the next try.
+  // Without this, due() stays true on every loop iteration and a full or
+  // failing filesystem is opened and truncated at firmware-loop speed.
+  void retryLater() {
+    if (!dirty) return;
+    dirty_since = millis();
+    if (fails < 255) fails++;
+  }
 
   // Forget pending work entirely — a reload or a reset-to-defaults, which must
   // not inherit an edit the file no longer reflects.
-  void reset() { dirty = false; dirty_since = 0; }
+  void reset() { dirty = false; fails = 0; dirty_since = 0; }
 };
 
 // Config integrity is length-checked at the file level: a truncated file is
@@ -92,6 +143,9 @@ inline File fsOpenRead(FILESYSTEM* fs, const char* name) {
 // Open for writing, replacing whatever is there: the platforms that cannot
 // truncate in place want the old file removed first.
 inline File fsOpenWrite(FILESYSTEM* fs, const char* name) {
+#if defined(ESP32)
+  ScopedBootFileIndex::invalidate(fs);
+#endif
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   fs->remove(name);
   return fs->open(name, FILE_O_WRITE);
@@ -214,7 +268,13 @@ enum PersistLoadSource {
 inline PersistLoadSource chooseConfigToLoad(FILESYSTEM* fs, const char* name,
                                             PersistValidateFn usableFn, void* ctx,
                                             char* out_path, size_t out_sz) {
+#if defined(ESP32)
+  // Arduino SPIFFS exists() already opens the file. Try the open directly
+  // unless the startup directory scan proved the path absent.
+  if (!ScopedBootFileIndex::missing(fs, name)) {
+#else
   if (fs->exists(name)) {
+#endif
     File f = fsOpenRead(fs, name);
     if (f) {
       bool ok = usableFn(f, ctx);
@@ -227,7 +287,11 @@ inline PersistLoadSource chooseConfigToLoad(FILESYSTEM* fs, const char* name,
   }
   char bak[64];
   persistPath(bak, sizeof(bak), name, PERSIST_BAK_SUFFIX);
+#if defined(ESP32)
+  if (!ScopedBootFileIndex::missing(fs, bak)) {
+#else
   if (fs->exists(bak)) {
+#endif
     File f = fsOpenRead(fs, bak);
     if (f) {
       bool ok = usableFn(f, ctx);

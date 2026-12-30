@@ -59,6 +59,13 @@ public:
     return len;
   }
 
+  size_t size() const { return backing ? backing->size() : 0; }
+  bool seek(uint32_t to) {
+    if (to > size()) return false;
+    pos = to;
+    return true;
+  }
+
   void flush() {}
   void close() {
     // a power loss partway through leaves the file short — the bytes accepted so

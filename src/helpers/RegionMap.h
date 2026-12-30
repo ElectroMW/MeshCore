@@ -8,6 +8,14 @@
   #define MAX_REGION_ENTRIES  32
 #endif
 
+#ifndef ANY_REGION_ID
+  #define ANY_REGION_ID 0xFFFF // reserved id
+#endif
+
+#ifndef DEFAULT_REGION_NAME
+  #define DEFAULT_REGION_NAME "any"
+#endif
+
 #define REGION_DENY_FLOOD   0x01
 #define REGION_DENY_DIRECT  0x02   // reserved for future
 
@@ -18,6 +26,7 @@ struct RegionEntry {
   char name[31];
 
   bool isWildcard() const { return id == 0; }
+  bool isAny() const { return id == ANY_REGION_ID; }   // matched no region of ours, so it has no key to send with
 };
 
 class RegionMap {
@@ -26,6 +35,7 @@ class RegionMap {
   uint16_t num_regions;
   RegionEntry regions[MAX_REGION_ENTRIES];
   RegionEntry wildcard;
+  RegionEntry any; // Matches any region scope that hasn't been explicitly defined
 
   void printChildRegions(int indent, const RegionEntry* parent, Stream& out) const;
 
@@ -49,7 +59,12 @@ public:
   void setDefaultRegion(const RegionEntry* def);
   bool removeRegion(const RegionEntry& region);
   bool clear();
-  void resetFrom(const RegionMap& src) { num_regions = 0; next_id = src.next_id; }
+  // The region to send later messages in, for a request heard in `heard` (NULL if none): that one, or
+  // the default if it has no name of its own. NULL if there is no default either.
+  RegionEntry* getScopeFor(RegionEntry* heard) {
+    return heard && !heard->isWildcard() && !heard->isAny() ? heard : getDefaultRegion();
+  }
+  void resetFrom(const RegionMap& src) { num_regions = 0; next_id = src.next_id; any.flags = src.any.flags; }
   int getCount() const { return num_regions; }
   const RegionEntry* getByIdx(int i) const { return &regions[i]; }
   const RegionEntry* getRoot() const { return &wildcard; }

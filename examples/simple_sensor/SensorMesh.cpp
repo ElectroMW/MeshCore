@@ -283,12 +283,7 @@ uint8_t SensorMesh::handleRequest(ClientInfo* from, uint32_t sender_timestamp, u
     memcpy(&timeout_secs, &payload[4], 2);
     uint8_t  reserved = payload[6];
     uint8_t  min_deltas_len = payload[7];
-    RegionEntry* r;
-    if (recv_pkt_region && !recv_pkt_region->isWildcard()) {   // use request scope
-      r = recv_pkt_region;
-    } else {   // use default scope
-      r = region_map.getDefaultRegion();
-    }
+    RegionEntry* r = region_map.getScopeFor(recv_pkt_region);   // request scope, or default scope
     uint8_t reply_len;
     if (r && min_deltas_len >= 3 && min_deltas_len <= sizeof(from->extra.sensor.min_deltas)
         && !(from->shared_login && hasGPSDelta(&payload[8], min_deltas_len))) {   // no movement alerts without location access
@@ -952,7 +947,7 @@ void SensorMesh::begin(FILESYSTEM* fs) {
   }
 
   radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
-  radio_driver.setTxPower(_prefs.tx_power_dbm);
+  _prefs.tx_power_dbm = usableTxPower(radio_driver, _prefs.tx_power_dbm, LORA_TX_POWER);
 
   board.attachDynamicPrefs(_prefs.getCustom());
 

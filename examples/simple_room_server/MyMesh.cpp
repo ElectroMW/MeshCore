@@ -648,6 +648,7 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
   last_millis = 0;
   uptime_millis = 0;
   next_local_advert = next_flood_advert = 0;
+  local_advert_sent = flood_advert_sent = false;
   dirty_contacts_expiry = 0;
   _logging = false;
   region_load_active = false;
@@ -734,10 +735,14 @@ void MyMesh::begin(FILESYSTEM *fs) {
   }
 
   radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
-  radio_driver.setTxPower(_prefs.tx_power_dbm);
+  _prefs.tx_power_dbm = usableTxPower(radio_driver, _prefs.tx_power_dbm, LORA_TX_POWER);
   radio_driver.setRxBoostedGainMode(_prefs.rx_boosted_gain);
 
   board.attachDynamicPrefs(_prefs.getCustom());
+
+  if (_prefs.out_of_hours.setFromPosition(_prefs.node_lat, _prefs.node_lon)) {
+    savePrefs();
+  }
 
   updateAdvertTimer();
   updateFloodAdvertTimer();
@@ -818,16 +823,30 @@ void MyMesh::sendSelfAdvertisement(int delay_millis, bool flood) {
   }
 }
 
+uint32_t MyMesh::advertDelay(uint32_t delay_ms, bool sent_since_start) {
+  return _prefs.out_of_hours.advertDelayMillis(getRTCClock()->getCurrentTime(), delay_ms, sent_since_start, *getRNG());
+}
+
+bool MyMesh::periodicAdvertDue(unsigned long& deadline, bool sent_since_start) {
+  if (!deadline || !millisHasNowPassed(deadline)) return false;
+
+  // The RTC may have been corrected since this advert was scheduled.
+  const uint32_t delay_ms = advertDelay(0, sent_since_start);
+  if (delay_ms == 0) return true;
+  deadline = OutOfHours::deadline(futureMillis(0), delay_ms);
+  return false;
+}
+
 void MyMesh::updateAdvertTimer() {
   if (_prefs.advert_interval > 0) { // schedule local advert timer
-    next_local_advert = futureMillis((uint32_t)_prefs.advert_interval * 2 * 60 * 1000);
+    next_local_advert = OutOfHours::deadline(futureMillis(0), advertDelay((uint32_t)_prefs.advert_interval * 2 * 60 * 1000, local_advert_sent));
   } else {
     next_local_advert = 0; // stop the timer
   }
 }
 void MyMesh::updateFloodAdvertTimer() {
   if (_prefs.flood_advert_interval > 0) { // schedule flood advert timer
-    next_flood_advert = futureMillis(((uint32_t)_prefs.flood_advert_interval) * 60 * 60 * 1000);
+    next_flood_advert = OutOfHours::deadline(futureMillis(0), advertDelay(((uint32_t)_prefs.flood_advert_interval) * 60 * 60 * 1000, flood_advert_sent));
   } else {
     next_flood_advert = 0; // stop the timer
   }
@@ -1052,16 +1071,22 @@ void MyMesh::loop() {
     }
   }
 
-  if (next_flood_advert && millisHasNowPassed(next_flood_advert)) {
+  if (periodicAdvertDue(next_flood_advert, flood_advert_sent)) {
     mesh::Packet *pkt = createSelfAdvert();
     uint32_t delay_millis = 0;
-    if (pkt) sendFloodScoped(default_scope, pkt, delay_millis, _prefs.path_hash_mode + 1);
+    if (pkt) {   // NULL when no packet is free: then the next one still counts as the first
+      sendFloodScoped(default_scope, pkt, delay_millis, _prefs.path_hash_mode + 1);
+      flood_advert_sent = true;
+    }
 
     updateFloodAdvertTimer(); // schedule next flood advert
     updateAdvertTimer();      // also schedule local advert (so they don't overlap)
-  } else if (next_local_advert && millisHasNowPassed(next_local_advert)) {
+  } else if (periodicAdvertDue(next_local_advert, local_advert_sent)) {
     mesh::Packet *pkt = createSelfAdvert();
-    if (pkt) sendZeroHop(pkt);
+    if (pkt) {
+      sendZeroHop(pkt);
+      local_advert_sent = true;
+    }
 
     updateAdvertTimer(); // schedule next local advert
   }

@@ -1,5 +1,8 @@
 #pragma once
 
+#include "AdminRecovery.h"
+#include "CliTrace.h"
+
 #include <Arduino.h>
 #include <Mesh.h>
 #include <RTClib.h>
@@ -33,11 +36,13 @@
 #include <helpers/SimpleMeshTables.h>
 #include <helpers/StaticPoolPacketManager.h>
 #include <helpers/StatsFormatHelper.h>
+#include <helpers/TxPower.h>
 #include <helpers/TxtDataHelpers.h>
 #include <helpers/RegionMap.h>
 #include <helpers/RoutingPolicy.h>
 #include "RateLimiter.h"
 #include "RepeaterFeatures.h"
+#include "ReplyScope.h"
 
 #ifdef WITH_BRIDGE
 extern AbstractBridge* bridge;
@@ -83,10 +88,15 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   uint32_t last_millis;
   uint64_t uptime_millis;
   unsigned long next_local_advert, next_flood_advert;
+  bool local_advert_sent, flood_advert_sent;   // a periodic one, since the start
   bool _logging;
   NodePrefs _prefs;
   ClientACL  acl;
   ReplyEchoGuard _reply_echo;
+  AdminRecovery _admin_recovery;
+  uint8_t _admin_recovery_seed[PUB_KEY_SIZE];
+  uint64_t _admin_recovery_counter = 0;
+  CliTrace _cli_trace;
   CommonCLI _cli;
   uint8_t reply_data[MAX_PACKET_PAYLOAD];
   uint8_t reply_path[MAX_PATH_SIZE];
@@ -216,6 +226,9 @@ public:
   void applyTempRadioParams(float freq, float bw, uint8_t sf, uint8_t cr, int timeout_mins) override;
   bool formatFileSystem() override;
   void sendSelfAdvertisement(int delay_millis, bool flood) override;
+  bool sendAdvert(int delay_millis, bool flood);
+  uint32_t advertDelay(uint32_t delay_ms, bool sent_since_start);
+  bool periodicAdvertDue(unsigned long& deadline, bool sent_since_start);
   void updateAdvertTimer() override;
   void updateFloodAdvertTimer() override;
 
@@ -241,6 +254,9 @@ public:
   void saveIdentity(const mesh::LocalIdentity& new_id) override;
   void clearStats() override;
 
+  bool handleAdminRecovery(const uint8_t* owner, const char* text, char* reply, const char*& run);
+  void runRecovered(const ClientInfo* client, uint32_t sender_timestamp, char* text, const char* run, char* reply);
+  bool adminPasswordIsWeak() const;
   void handleCommand(uint32_t sender_timestamp, char* command, char* reply,
                      const ClientInfo* client = nullptr, Stream* usb = nullptr);
   void loop();
@@ -271,6 +287,9 @@ public:
   // For added features (see RepeaterFeature.h)
   RegionMap& getRegionMap() { return region_map; }
   RegionEntry* getRecvRegion() const { return recv_pkt_region; }   // region of the packet being handled, or NULL
+  CliReplyScope replyScopeForRecv();   // how to answer the packet being handled, for a reply sent later
+  void sendFloodReplyOn(const CliReplyScope& reply_scope, mesh::Packet* packet,
+                        unsigned long delay_millis, uint8_t path_hash_size);
   bool relayProtected(const mesh::Packet* packet) { return features.relayProtected(packet); }
   uint32_t getEstAirtimeFor(const mesh::Packet* packet) { return _radio->getEstAirtimeFor(packet->getRawLength()); }
 
