@@ -320,11 +320,12 @@ int FilterRules::searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel de
   // Rules off with spam off: behave like stock (no channel DB). With spam on
   // the store still supplies keys so group traffic decrypts and can be scored.
   if (!enabled && spam.getMode() == SpamScorer::MODE_OFF) return 0;
-  int n = 0;
-  for (int i = 0; i < num_channels && n < max_matches; i++) {
+  int n = 0, i = 0;
+  for (; i < num_channels && n < max_matches; i++) {
     if (channels[i].name[0] == 0) continue;   // null-key guard (same as BaseChatMesh)
     n += appendKeyedChannel(hash, channels[i].secret, channels[i].hash, dest, max_matches, n);
   }
+  first_untried_channel = i;
   return n;
 }
 
@@ -613,7 +614,8 @@ uint8_t FilterRules::checkPacket(const mesh::Packet* pkt, uint32_t now_millis, c
   // Source rules: asked only when no manual rule decided, behind the same switch.
   if (enabled && source && !decided) {
     const int n = source->count(now);
-    for (int i = 0; i < n; i++) {
+    const bool read = decideUnstoredChannel(pkt, pkt_hash, now, region, est_air_ms, rssi, rssi_known, n, action);
+    for (int i = 0; !read && i < n; i++) {
       FilterRule* r = source->at(i);
       if (!source->mayMatch(i, nullptr) || !matches(r) || !source->alsoMatches(i, pkt_hash, nullptr, now)) continue;
       if (decideMatch(r, pkt_hash, now, est_air_ms, action)) {
@@ -645,6 +647,56 @@ bool FilterRules::channelMatchesStore(const FilterRule* r, const mesh::GroupChan
   return false;
 }
 
+bool FilterRules::storesChannel(const mesh::GroupChannel& channel) const {
+  for (int i = 0; i < num_channels; i++) {
+    if (memcmp(channels[i].secret, channel.secret, sizeof(channel.secret)) == 0) return true;
+  }
+  return false;
+}
+
+// A source rule can name a channel the owner hasn't stored. Core has no key for
+// it, so the message arrives here unread, like any other unread one. It is read now,
+// for the source's rules only and after the owner's: no other rule, scorer, guard
+// or feature is told, and all of them go on treating it as unread. A message that
+// core did read never gets this far: checkPacket() answers from the stash.
+// Returns true if the message was read, with the source's decision in `action`.
+// Not inlined: its buffers would otherwise be on the stack for every packet.
+__attribute__((noinline)) bool FilterRules::decideUnstoredChannel(
+    const mesh::Packet* pkt, PacketHashCache& pkt_hash, uint64_t now, const RegionEntry* region,
+    uint32_t est_air_ms, int32_t rssi, bool rssi_known, int count, uint8_t& action) {
+  if (count <= 0 || pkt->getPayloadType() != PAYLOAD_TYPE_GRP_TXT || !pkt->isRouteFlood() ||
+      pkt->payload_len < 1) return false;
+  mesh::GroupChannel channel;
+  uint8_t data[MAX_PACKET_PAYLOAD];
+  int len = 0;
+  for (int i = 0; i < count && len <= 0; i++) {
+    if (!source->extraKey(i, pkt->payload[0], channel)) continue;
+    len = mesh::Utils::MACThenDecrypt(channel.secret, data, &pkt->payload[1], pkt->payload_len - 1);
+  }
+  if (len <= 0) return false;
+
+  char sender[MAX_PACKET_PAYLOAD + 1];
+  char text[MAX_PACKET_PAYLOAD + 1];
+  bool has_text = false, has_sender = false;
+  parseGroupText(data, len, sender, sizeof(sender), text, sizeof(text), &has_text, &has_sender);
+  const FilterMessage msg = { has_sender ? sender : nullptr, has_text ? text : nullptr, &channel };
+  for (int i = 0; i < count; i++) {
+    FilterRule* r = source->at(i);
+    if (!r || !r->enabled || !source->mayMatch(i, &msg)) continue;
+    if (!ruleMatchesPacket(r, pkt, PAYLOAD_TYPE_GRP_TXT, region, rssi, rssi_known)) continue;
+    const uint8_t cp = contentPredicates(r);
+    if ((cp & FILTER_CONTENT_CHAN) && !channelMatchesStore(r, channel)) continue;
+    if ((cp & FILTER_CONTENT_SENDER) && (!has_sender || !regexMatches(r->sender, sender))) continue;
+    if ((cp & FILTER_CONTENT_TEXT) && (!has_text || !regexMatches(r->text, text))) continue;
+    if (!source->alsoMatches(i, pkt_hash, &msg, now)) continue;
+    if (decideMatch(r, pkt_hash, now, est_air_ms, action)) {
+      source->applied(i, pkt, action, now);
+      break;
+    }
+  }
+  return true;
+}
+
 bool FilterRules::regexMatches(const char* pattern, const char* subject) {
   bool aborted = false;
   if (patternMatches(pattern, subject, &aborted)) return true;
@@ -660,6 +712,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   // receive, so drop any stash before returning rather than leaving it to
   // answer later.
   clearContentVerdict();
+  overlay_only_drop = false;
   if (type != PAYLOAD_TYPE_GRP_TXT && type != PAYLOAD_TYPE_GRP_DATA) return FILTER_ACT_ALLOW;
   // With the rules off there is no rule scan, and an empty store can match
   // nothing, so a fresh node does no content work at all unless the spam
@@ -714,6 +767,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
       if (decideMatch(r, pkt_hash, now, est_air_ms, verdict)) {
         rule_decided = true;
         source->applied(i, pkt, verdict, now);
+        overlay_only_drop = verdict == FILTER_ACT_DROP && !storesChannel(channel);
         break;
       }
     }
@@ -728,6 +782,7 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
     const uint8_t spam_score = spam.evaluate((uint32_t)(now / 1000UL), first_hop, chash,
                                              has_sender ? sender : "", has_sender ? strlen(sender) : 0,
                                              has_text ? text : "", has_text ? strlen(text) : 0);
+    if (spam.shouldDrop(spam_score)) overlay_only_drop = false;   // the owner's scorer wanted it too
     if (!rule_decided && spam.shouldDrop(spam_score)) {
       verdict = FILTER_ACT_DROP;
       spam.noteDropped();
