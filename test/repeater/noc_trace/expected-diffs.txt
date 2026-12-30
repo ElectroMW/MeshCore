@@ -17,13 +17,16 @@
 #     pair = <regex>           (old side) the line, with this regex's matches taken out, must have an
 #     with = <new entry>       identical partner line in the named new-side entry, and the other way round
 #     rise = <regex, 1 group>  (optional, with pair) the new side's number must be higher than the old's
-#   Optional: filter = on|off, scorer = <mode>: the filter and scorer state at that line of the trace.
+#   Optional: filter = on|off, scorer = <mode>: the filter and scorer state at that line of the trace (for an in-units
+#   entry: at that line inside a cause unit too). An in-units old entry and the new entry it names in with = say which
+#   way heard may move (card 10a-5f): OVERLAY's 1 to 0, and #71 "ii"'s 0 to 1 with the filter off.
 #   Optional: in-units = yes: the entry also counts its lines inside the units a cause entry takes (those
 #   lines stay in the unit's own line count too). Inside a cause unit the reader takes heard off both sides
 #   alike and compares the two sides line by line (card 10a-5e): where relayed differs on a line, a heard
-#   change comes with the cause and is not counted here; where relayed is the same, heard may only go 1 to 0,
-#   and that line is counted by the in-units entries (old line by the old entry, new line by the new one);
-#   heard 0 to 1 with relayed the same, or a 1 to 0 no in-units entry covers, is beyond the cause.
+#   change comes with the cause and is not counted here; where relayed is the same, heard may move only where an
+#   in-units old entry takes the old line and the entry it names takes the new one (in their filter/scorer state),
+#   and that line is counted by those two (old line by the old entry, new line by the new one); any other heard
+#   move with relayed the same is beyond the cause.
 #
 # A cause entry (card 10a-5c): whole units, for a build that changes behaviour on purpose.
 #   [short name]
@@ -34,6 +37,10 @@
 #   free = rule        rule lines may come and go
 #   units = <number>   exactly this many units, and
 #   lines = <number>   exactly this many differing lines in them
+#   Optional: filter = on|off: what the entry names may differ only on lines printed with the filter in that state
+#   (card 10a-5f); every other line of the unit must be the same.
+# A count, units or lines may be ? (card 10a-5f): not pinned yet. The reader prints what it found (UNPINNED) and the
+# pair fails, so a ? can never pass the gate: it is for an exploratory run only.
 #   why = <the reason, with the equivalence label (/mnt/media/meshcore-firmware-tmp/10a-5/equivalence.txt)>
 # A differing unit is taken by the first cause entry whose cause it holds. Old and new must then be
 # the same unit line for line, apart from what the entry names; the line entries' pairs (the caps
@@ -42,8 +49,10 @@
 # Card 10a-3c's #71 entries were for s01's step to Jason's filter; both s01 trees here have it. They
 # are kept in expected-diffs-10a-3b.txt for the gate's self-test.
 #
-# Stage C, Minimal (card 10a-5c): s01 old is tmp/10a-e-s01 2a549e2a, new is tmp/c/schema-01. s02 and
-# BBN are gated against card 10a-3c's pins, so they must stay identical: no entries for them.
+# Stage C, Minimal (card 10a-5c): s01 old is tmp/10a-e-s01 2a549e2a, new is tmp/c/schema-01.
+# Stage C, Plus (card 10a-5f): s02 old is old Plus, card 10a-3c's pin tmp/10a-e-s02 67e457f9 (the 10a-6c equivalence's
+# reference); new is clean Plus, tmp/c/schema-02. Its entries are below the s01 ones. BBN is still gated against card
+# 10a-3c's pins (old 5a9fcfc6, new a5681b56), so it must stay identical: no entries for it until card 10a-7 has built it.
 # COUNTS: pinned from node5's discovery run of this driver (job 10a-5c-gate, DRV at the commit before this
 # one; its s01 WRONG COUNT lines). Each cause entry pins the units and lines of that run. The heard
 # tokens are no longer a value a cause entry may change: the OVERLAY entries below name them, 15 pairs
@@ -52,8 +61,8 @@
 # off one side only, so a line where relayed moved and heard stayed put, or moved with it, counted wrongly).
 
 [driver]
-injected = s02 bbn
-why = the s02 and BBN new trees are card 10a-3c's pins, older than this driver: they get DRV's driver as an old tree does
+injected = bbn
+why = the BBN new tree is card 10a-3c's pin, older than this driver: it gets DRV's driver as an old tree does (s02's new tree, clean Plus, has this driver itself)
 
 # Every `noc caps` line (the driver writes the tokens sorted): the build's fields (1D to 1E), its
 # version, host= and kinds=, and `noc caps last`, which the old tree doesn't have.
@@ -161,3 +170,116 @@ match = ^\S+ pkt .* relayed=\d+ heard=0$
 in-units = yes
 count = 15
 why = new Minimal stops that packet at the filter (heard=0); Plus keeps the old behaviour
+
+# ---------------------------------------------------------------- s02: clean Plus against old Plus (card 10a-5f)
+# Old Plus: tmp/10a-e-s02 67e457f9 (card 10a-3c's pin; old Jason snapshot, Dale's filtering before the re-port, the pause).
+# New: tmp/c/schema-02. Every planned difference, from design 10a §3.3/§5.2, the §8 rows 10a-6a/6b/6c and 10a-A1, the 6b and 6c
+# equivalence lists (/mnt/media/meshcore-firmware-tmp/10a-6/6b-equivalence.txt, 6c-equivalence.txt) and Sam's decisions
+# (DECISIONS.md, 29-30 Dec). Written from the design; the counts are ? until node5's exploratory run (job 10a-5f-explore) has
+# shown them, and each is pinned only once its lines are shown to be this cause.
+#
+# Planned, with an entry below:
+#   VER/S4/S32 the caps line: fields 1D to 1E, fw=schema-02-v2.0.0-dev.1, host=jh2 kinds=0007FFFF, `noc caps last` (design 4)
+#   S32        field 1E (9a/9b) and field 16 mode 03 are new in the core (noc_base), on Plus as on Minimal
+#   PAUSE      the forwarding pause is BBN only (design 5.2; Sam 29 Dec "yes bbn brew in that case", 30 Dec "keep on bbn only")
+#   A1         alias channels (field 01) the owner hasn't stored are read by the feed's rules (Sam 30 Dec "yes", card 10a-A1)
+#   #71 "ii"   with `filter off`, Dale's scorer and flow guard keep their own switches (Sam 30 Dec "ii on the second i think";
+#              6b A1-A4, and 10a-5d F2: the airtime saved is billed with the filter off); the store offers keys then (6b A3)
+# Planned, and the trace shows nothing of it, so no entry (a difference here would be a possible fault, not a pin):
+#   OVERLAY    Plus keeps the overlay-only drop (patch/filter-overlay-channels on jhubert_custom): no OVERLAY entries
+#   15, unadded, unadded-let-through   Plus keeps 15 (its unfamiliar-name check) and reads # names by derived key: no entries
+#   Jason 72694598 apart from #71 (design 5.3 step B; Sam "a)  lets get it done right"): card 10a-3b's s01 run showed only #71
+#   Dale re-port (6b B, C2-C5): same outcomes; C3/6c srcname= with case=any: the core never hands 12 with 1E (left out)
+#   6c item 3: a let-through on a stored channel without '#' ends its part when the channel goes: no unit deletes a channel
+#   The names feature above the filter (design 2.5, 81885a28 dropped): the same names are learnt
+#   E1 with `filter off`: Sam 30 Dec "1 wait for 2.0", no change in this build. F6: "B - but check with NOC", held, in no build
+#   §5.2 moves to BBN only (settings-damage, tx-power check, PR 3824/4067, extras): nothing the native trace runs
+#   HOST (`noc caps` asks the host about the spam feed): the same answer
+
+[s02-caps-old]
+trees = s02
+side = <
+match = ^\S+ state [a-z ]+ caps=\[NOC .*\bcaps-last=Err .*\bfields=1D fw=schema-02-v1\.1\.0-rc\.2
+pair = caps-last=Err | fields=1D fw=schema-02-v1\.1\.0-rc\.2| fields=1E fw=schema-02-v2\.0\.0-dev\.1 host=jh2 kinds=0007FFFF
+with = s02-caps-new
+count = ?
+why = old side of every caps line outside a cause unit: fields=1D, fw=schema-02-v1.1.0-rc.2, and no `noc caps last`. S32 (field 1E), VER (NocVersion, 6c step 5), S4 (design 4: host=, kinds=, last= in `noc caps last`; 6c item 4)
+
+[s02-caps-new]
+trees = s02
+side = >
+match = ^\S+ state [a-z ]+ caps=\[NOC (?!.*caps-last).*\bfields=1E fw=schema-02-v2\.0\.0-dev\.1 host=jh2 kinds=0007FFFF
+count = ?
+why = new side: fields=1E, fw=schema-02-v2.0.0-dev.1, host=jh2 kinds=0007FFFF (test_noc_clock_check.cpp pins it for jh2), and last= from `noc caps last`; everything else the same
+
+[s02-field-1E]
+trees = s02
+cause = 1E
+values = relayed last held skipped
+kinds = filter-stats filter-spam
+free = rule
+units = ?
+lines = ?
+why = S32 on Plus (design 3.3, 9a/9b; 6c item 2): field 1E is new; old Plus (fields=1D) left a rule holding it out, or with 0C = 1 refused its part; clean Plus runs it, on 02/03 through 9b's case=any, and leaves it out with a capital in the pattern or beside 12
+
+[s02-field-16-mode-03]
+trees = s02
+cause = 16-mode-03
+values = relayed last held skipped
+kinds = filter-stats filter-spam
+free = rule
+units = ?
+lines = ?
+why = S32 on Plus (NocRules.cpp, LiteralText, in noc_base): field 16 mode 03 (exactly) is new; old Plus left such a rule out
+
+[s02-pause]
+trees = s02
+cause = pause
+values = relayed last
+kinds = pause filter-stats
+units = ?
+lines = ?
+why = PAUSE (design 5.2; Sam 29 Dec "yes bbn brew in that case", 30 Dec "keep on bbn only"; 6b C1, 6c item 5): Plus has no forwarding pause, so `filter pause` is an unknown command and parts are relayed as with the pause off
+
+[s02-alias-unstored]
+trees = s02
+cause = alias-unstored
+values = relayed
+kinds = filter-stats
+free = rule
+units = ?
+lines = ?
+why = A1 (card 10a-A1; Sam 30 Dec "yes"): a feed rule naming an alias channel (field 01) the owner hasn't stored now reads it by its published (Public) or derived key, so it matches (relayed, the air saved) and its rule line loses channel=not-added; part outcomes are unchanged, and the owner's rules, the scorer, the flow guard and the other features still don't read it (heard must not move: no in-units entry)
+
+[s02-filter-off]
+trees = s02
+cause = filter-off
+filter = off
+values = relayed
+kinds = filter-stats filter-spam
+units = ?
+lines = ?
+why = #71 "ii" (Sam 30 Dec "ii on the second i think"; 6b A1-A4, commit 728c314b; 10a-5d F2): with `filter off` Dale's spam9 scorer and the flow guard keep running (scores, drops and holds per `spam` and `filter flow`), and the air saved is billed; only lines printed while the filter is off may differ
+
+# #71 "ii", 6b A3: with the filter off the store still offers its channels' keys while the flow guard (flag by default) or the
+# scorer runs, so the packets on Public and #test are read and the features after the filter (the trace listener) hear them:
+# heard 0 to 1, relayed the same, only while the filter is off. Old Plus read no group text with the filter off.
+[s02-off-keys-old]
+trees = s02
+side = <
+match = ^\S+ pkt .* relayed=\d+ heard=0$
+filter = off
+in-units = yes
+pair = heard=\d
+with = s02-off-keys-new
+count = ?
+why = #71 "ii" (6b A3), old side: with the filter off old Plus read no flood group text, so the listener didn't hear it (heard=0)
+
+[s02-off-keys-new]
+trees = s02
+side = >
+match = ^\S+ pkt .* relayed=\d+ heard=1$
+filter = off
+in-units = yes
+count = ?
+why = #71 "ii" (6b A3), new side: the same packet is read for the flow guard or scorer with the filter off, so the listener hears it (heard=1); relayed is the same
