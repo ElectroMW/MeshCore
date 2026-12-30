@@ -582,6 +582,15 @@ bool FilterRules::regexMatches(const char* pattern, const char* subject) {
   return false;
 }
 
+void FilterRules::foldContent(const char* sender, const char* text, const char*& folded_sender,
+                              const char*& folded_text) {
+  // sender[] is at most MAX_PACKET_PAYLOAD bytes, so text keeps at least its NUL
+  const size_t at = patternFold(folded, sizeof(folded), sender) + 1;
+  patternFold(folded + at, sizeof(folded) - at, text);
+  folded_sender = folded;
+  folded_text = folded + at;
+}
+
 uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::GroupChannel& channel,
                                   const uint8_t* data, size_t len, const RegionEntry* region,
                                   uint32_t est_air_ms, int32_t rssi_dbm) {
@@ -616,14 +625,20 @@ uint8_t FilterRules::checkContent(mesh::Packet* pkt, uint8_t type, const mesh::G
   const uint64_t now = uptimeMillis(millis());
   int32_t rssi = rssi_dbm;
   const bool rssi_known = resolveRssi(pkt, rssi);
+  const char* folded_sender = NULL;   // set by the first case=any rule that gets here
+  const char* folded_text = NULL;
   // one matcher for manual and source rules alike
   auto matches = [&](const FilterRule* r) {
     if (!r || !r->enabled) return false;
     if (!ruleMatchesPacket(r, pkt, type, region, rssi, rssi_known)) return false;
     uint8_t cp = contentPredicates(r);
     if ((cp & FILTER_CONTENT_CHAN) && !channelMatchesStore(r, channel)) return false;
-    if ((cp & FILTER_CONTENT_SENDER) && (!parsed || !has_sender || !regexMatches(r->sender, sender))) return false;
-    if ((cp & FILTER_CONTENT_TEXT) && (!parsed || !has_text || !regexMatches(r->text, text))) return false;
+    const bool nocase = parsed && (r->match_flags & FILTER_MATCH_NOCASE);
+    if (nocase && folded_sender == NULL) foldContent(sender, text, folded_sender, folded_text);
+    if ((cp & FILTER_CONTENT_SENDER) &&
+        (!parsed || !has_sender || !regexMatches(r->sender, nocase ? folded_sender : sender))) return false;
+    if ((cp & FILTER_CONTENT_TEXT) &&
+        (!parsed || !has_text || !regexMatches(r->text, nocase ? folded_text : text))) return false;
     return true;
   };
   for (int i = 0; enabled && i < num_rules; i++) {
@@ -807,6 +822,7 @@ static bool validRule(const FilterRule* r) {
   if (memchr(r->regions, 0, sizeof(r->regions)) == NULL) return false;
 
   if (r->prob > 100) return false;                       // 0 = unset = 100 %
+  if (r->match_flags & ~FILTER_MATCH_NOCASE) return false;
   return true;
 }
 
@@ -1032,8 +1048,9 @@ void FilterRules::save(FILESYSTEM* fs) {
 // Channel: 1 name, 2 secret.
 // Rule fields are the FilterRule members flattened in declaration order;
 // the RAM-only tail is written except for its stats (hits, airtime, throttle
-// stamps), so the predicates src and rssi persist here and never in the v7
-// record.
+// stamps), so the predicates src and rssi and the match flags persist here and
+// never in the v7 record. A build without id 33 skips it and keeps the rule
+// case-sensitive: its patterns are lowercase, so it matches less, never more.
 
 static bool forkWriteChannel(ForkWriter& out, const FilterChannel& c) {
   return out.strf(1, c.name, sizeof(c.name)) &&
@@ -1062,7 +1079,8 @@ static bool forkWriteRule(ForkWriter& out, const FilterRule& r) {
          out.u16f(27, r.throttle) &&
          out.u8f(28, r.src_count) &&
          out.bytesf(29, r.src, r.src_count) &&
-         out.u16f(30, r.rssi.lo) && out.u16f(31, r.rssi.hi) && out.u8f(32, r.rssi.flags);
+         out.u16f(30, r.rssi.lo) && out.u16f(31, r.rssi.hi) && out.u8f(32, r.rssi.flags) &&
+         out.u8f(33, r.match_flags);
 }
 
 bool FilterRules::forkWrite(ForkWriter& out) {
@@ -1142,6 +1160,7 @@ static bool forkReadRule(ForkReader& in, uint32_t end, FilterRule& r, bool& inva
       case 30: if (!in.u16Value(len, r.rssi.lo)) return false; break;
       case 31: if (!in.u16Value(len, r.rssi.hi)) return false; break;
       case 32: if (!in.u8Value(len, r.rssi.flags)) return false; break;
+      case 33: if (!in.u8Value(len, r.match_flags)) return false; break;
       default: if (!in.skip(len)) return false; break;
     }
   }
@@ -1597,6 +1616,12 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
                       is_sender ? FILTER_SENDER_PATTERN_LEN : FILTER_TEXT_PATTERN_LEN,
                       val, reply);
   }
+  if (strcmp(key, "case") == 0) {
+    if (strcmp(val, "any") == 0) r->match_flags |= FILTER_MATCH_NOCASE;
+    else if (strcmp(val, "exact") == 0) r->match_flags &= ~FILTER_MATCH_NOCASE;
+    else { strcpy(reply, cliErrValue); return false; }
+    return true;
+  }
   if (strcmp(key, "action") == 0) {
     if (strcmp(val, "drop") == 0) r->action = FILTER_ACT_DROP;
     else if (strcmp(val, "forward") == 0) r->action = FILTER_ACT_FORWARD;
@@ -1820,6 +1845,19 @@ static bool parseRule(FilterRules& filter, FilterRule* r, RegionMap* regions, Cl
     rollbackChannels(filter, chans_before);
     return false;
   }
+  // case=any matches the patterns against a lowered copy of the message: it
+  // needs a pattern, and a capital in one could never match
+  if (r->match_flags & FILTER_MATCH_NOCASE) {
+    const char* why = NULL;
+    if (!r->sender[0] && !r->text[0]) why = "Err - value: case=any needs sender= or text=";
+    else if (!patternLowercase(r->sender) || !patternLowercase(r->text))
+      why = "Err - value: case=any patterns must be lowercase";
+    if (why) {
+      strcpy(reply, why);
+      rollbackChannels(filter, chans_before);
+      return false;
+    }
+  }
   return true;
 }
 
@@ -2021,6 +2059,7 @@ static bool formatRuleBody(FilterRules& filter, const FilterRule* r, CliBuf& buf
     else snprintf(field, sizeof(field), " text=%s", r->text);
     if (!addField(buf, field)) return abbreviateRuleBody(buf);
   }
+  if ((r->match_flags & FILTER_MATCH_NOCASE) && !addField(buf, " case=any")) return abbreviateRuleBody(buf);
   if (r->prob) {
     snprintf(field, sizeof(field), " prob=%u", r->prob);
     if (!addField(buf, field)) return abbreviateRuleBody(buf);

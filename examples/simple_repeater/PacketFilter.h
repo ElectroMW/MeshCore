@@ -86,6 +86,9 @@
 #define FILTER_CHANFLG_MASK_SET   0x01
 #define FILTER_CHANFLG_HASH_SET   0x02
 
+// match_flags bits
+#define FILTER_MATCH_NOCASE       0x01   // case=any: sender=/text= ignore ASCII capitals
+
 // Interval flags: shared numeric-predicate form (hops, len, snr, rssi)
 #define FILTER_IV_LO_INC  0x01   // lo endpoint inclusive
 #define FILTER_IV_HI_INC  0x02   // hi endpoint inclusive
@@ -172,6 +175,7 @@ struct FilterRule {
                              // condition (fork-store fields 30-32). This build keeps it,
                              // never applies it (the rule never matches), refuses to
                              // create one, and writes it back unchanged.
+  uint8_t  match_flags;      // FILTER_MATCH_* bits; fork-store codec only (id 33)
 };
 
 // The v7 record layout is frozen: the persisted payload (struct bytes 0..187)
@@ -288,6 +292,10 @@ class FilterRules {
   LazySave save_flag;         // needs save, written back by loop()
   bool fork_managed = false;  // ForkConfig owns the save when true
   FilterRuleSource* source = nullptr;   // extra rules from other code; not owned, never saved
+  // Lowered "<sender>\0<text>\0" for case=any rules. A member, not a local in
+  // checkContent(): the receive path is where stack is scarce on nRF52. Both
+  // fields come from one decrypted payload, so together they fit.
+  char folded[MAX_PACKET_PAYLOAD + 2];
 
 public:
   FilterRules();
@@ -452,6 +460,10 @@ private:
   void billEvaluated(uint32_t est_air_ms) { air_evaluated_ms += est_air_ms; }
   void billSaved(uint32_t est_air_ms) { air_saved_ms += est_air_ms; }
   bool regexMatches(const char* pattern, const char* subject);
+  // case=any subjects: sender and text with ASCII A-Z lowered, written into
+  // `folded` on the first case=any rule of a scan and shared by the rest.
+  void foldContent(const char* sender, const char* text, const char*& folded_sender,
+                   const char*& folded_text);
   bool channelMatchesStore(const FilterRule* r, const mesh::GroupChannel& channel) const;
   bool resolveRssi(const mesh::Packet* pkt, int32_t& rssi) const;
   // match gates + commit, shared by checkPacket()/checkContent(): run the prob
