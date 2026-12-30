@@ -44,12 +44,18 @@ MIN_LINES=100000         # a clean trace shorter than this didn't run the driver
 # GATE_SELFTEST=1: also plant faults the gate must NOT count as caught, and check it doesn't (and
 # check the expected-differences reader). Never the gate.
 SELFTEST=${GATE_SELFTEST:-}; SELFBAD=0
-GATE=1; [ "$SANF" = "$SANF_DEF" ] && [ "$ONLY" = "$ONLY_DEF" ] && [ "$FAULTS" = all ] && [ -z "$SELFTEST" ] || GATE=0
+READER_TRACES=${READER_TRACES:-}   # see the next block
+GATE=1; [ "$SANF" = "$SANF_DEF" ] && [ "$ONLY" = "$ONLY_DEF" ] && [ "$FAULTS" = all ] && [ -z "$SELFTEST" ] && [ -z "$READER_TRACES" ] || GATE=0
 NG=; [ $GATE = 1 ] || NG=" (NOT THE GATE)"
 inforce() { echo "=== in force: SANF=\"$SANF\" ONLY=\"$ONLY\" FAULTS=\"$FAULTS\" DRV=$DRV$NG"; }
 # READER_ONLY=1 (with GATE_SELFTEST=1): run only the expected-differences reader's self-test (light:
 # no clone, no build); the six SHAs and DRV are not needed.
 READER_ONLY=${READER_ONLY:-}
+# READER_TRACES=<dir> (card 10a-5e): run only the reader, on a pair of traces already made: <dir>/<tree>-old.txt and
+# <dir>/<tree>-new.txt (tree s01 unless READER_TREE says otherwise), against EXPECT_FILE (default: this checkout's
+# test/repeater/noc_trace/expected-diffs.txt). Nothing is cloned or built. Never the gate (exit 0 reader passed, 1 it
+# didn't, 2 no traces); the result line says so.
+[ -z "$READER_TRACES" ] || READER_ONLY=1
 if [ -n "$READER_ONLY" ]; then for v in S01_OLD S01_NEW S02_OLD S02_NEW BBN_OLD BBN_NEW DRV; do eval ": \${$v:=none}"; done; fi
 for v in S01_OLD S01_NEW S02_OLD S02_NEW BBN_OLD BBN_NEW DRV; do
   [ -n "${!v:-}" ] || { echo "set $v"; exit 2; }
@@ -210,12 +216,12 @@ if cs:
     for side, pos, line in diff: byunit.setdefault(tr[side][0][pos][0], []).append((side, pos))
     def norm(u, t, e, side, differs):
         if differs:   # a line-level difference the list names (the caps) is set aside first: on a differing line, and on its own side
-            for x in es.values():
-                if x['pair'] and (x['re'] if side == '<' else es[x['w']]['re']).search(u + ' ' + t): t = x['pair'].sub('', t)
+            for x in es.values():   # (not the in-units entries: heard is taken off both sides alike below, and judged per line)
+                if x['pair'] and not x['inunits'] and (x['re'] if side == '<' else es[x['w']]['re']).search(u + ' ' + t): t = x['pair'].sub('', t)
         kind = t.split(' ', 1)[0]
         if kind in e['kinds']: return kind + ' #'
         for v in e['values']: t = re.sub(r' ?(?<![\w-])' + re.escape(v) + r'=[^\s\]]*', '', t)
-        return t
+        return re.sub(r' ?(?<![\w-])heard=[^\s\]]*', '', t)   # heard comes off both sides alike (card 10a-5e); how it moved is judged line by line
     for u, where in byunit.items():
         if u == '': continue
         O, N = tr['<'][1].get(u, []), tr['>'][1].get(u, [])
@@ -228,17 +234,29 @@ if cs:
             ok = False; badunits.append(f"{u}: SIGNED PARTS DIFFER (cause {' '.join(sorted(got))})"); taken.add(u); continue
         dp = {sd: {p for s2, p in where if s2 == sd} for sd in '<>'}   # the unit's own lines, by position, that differ
         up = {sd: upos[sd][u] for sd in '<>'}
-        a = [norm(u, t, e, '<', up['<'][i] in dp['<']) for i, t in enumerate(O) if t.split(' ', 1)[0] not in e['free']]
-        b = [norm(u, t, e, '>', up['>'][i] in dp['>']) for i, t in enumerate(N) if t.split(' ', 1)[0] not in e['free']]
+        ko = [i for i, t in enumerate(O) if t.split(' ', 1)[0] not in e['free']]; kn = [i for i, t in enumerate(N) if t.split(' ', 1)[0] not in e['free']]
+        a = [norm(u, O[i], e, '<', up['<'][i] in dp['<']) for i in ko]
+        b = [norm(u, N[i], e, '>', up['>'][i] in dp['>']) for i in kn]
         taken.add(u)
-        if a != b:
-            ok = False; badunits.append(f"{u}: CHANGED BEYOND ITS CAUSE [{e['n']}] (cause {' '.join(sorted(got))})")
+        # heard, line by line (card 10a-5e). Where relayed differs on the line, a heard change comes with the cause.
+        # Where relayed is the same, heard may only go 1 to 0, and that line is counted by the in-units line entries
+        # (OVERLAY); heard 0 to 1, or a 1 to 0 no in-units entry covers, is beyond the cause.
+        tok = lambda t, k: (re.search(r'(?<![\w-])' + k + r'=(\S*)', t) or [None, None])[1]
+        hpairs = []; hbad = 0
+        if a == b:
+            for io, inn in zip(ko, kn):
+                ho, hn = tok(O[io], 'heard'), tok(N[inn], 'heard')
+                if ho == hn or tok(O[io], 'relayed') != tok(N[inn], 'relayed'): continue
+                fo, fn = u + ' ' + O[io], u + ' ' + N[inn]
+                xo = next((x for x in es.values() if x['inunits'] and x['side'] == '<' and x['re'].search(fo)), None)
+                xn = next((x for x in es.values() if x['inunits'] and x['side'] == '>' and x['re'].search(fn)), None)
+                if (ho, hn) == ('1', '0') and xo and xn: hpairs.append((xo, fo, xn, fn))
+                else: hbad += 1
+        if a != b or hbad:
+            ok = False; badunits.append(f"{u}: CHANGED BEYOND ITS CAUSE [{e['n']}] (cause {' '.join(sorted(got))})" + (f"; {hbad} lines with heard moved the wrong way or uncovered, relayed the same" if a == b else ""))
         else:
             e['got_units'] += 1; e['got_lines'] += len(where)
-            for side, pos in where:   # a line entry with in-units = yes counts its own lines inside the unit too (still in the unit's lines)
-                full = u + ' ' + tr[side][0][pos][1]
-                for x in es.values():
-                    if x['inunits'] and x['side'] == side and x['re'].search(full): x['lines'].append(full); break
+            for xo, fo, xn, fn in hpairs: xo['lines'].append(fo); xn['lines'].append(fn)
 
 # Every other differing line: the line entries.
 for side, pos, line in diff:
@@ -282,7 +300,17 @@ if bad:
     for s, p, l in bad[:20]: print('   ', l[:260])
 sys.exit(0 if ok else 1)
 PY
-[ $GATE = 1 ] || echo "=== NOT THE GATE: SANF, ONLY or FAULTS is not at its default, or GATE_SELFTEST is set, so nothing below is the gate's result"
+[ $GATE = 1 ] || echo "=== NOT THE GATE: SANF, ONLY or FAULTS is not at its default, or GATE_SELFTEST or READER_TRACES is set, so nothing below is the gate's result"
+if [ -n "$READER_TRACES" ]; then
+  RT=${READER_TREE:-s01}; RE=${EXPECT_FILE:-$SD/../test/repeater/noc_trace/expected-diffs.txt}
+  [ -s "$READER_TRACES/$RT-old.txt" ] && [ -s "$READER_TRACES/$RT-new.txt" ] && [ -s "$RE" ] || { echo "reader only: no $RT-old.txt, $RT-new.txt or expected-diffs in $READER_TRACES / $RE"; exit 2; }
+  echo "=== reader only, on kept traces: $RT old $(wc -l < $READER_TRACES/$RT-old.txt) lines, new $(wc -l < $READER_TRACES/$RT-new.txt) lines"
+  diff $READER_TRACES/$RT-old.txt $READER_TRACES/$RT-new.txt > $B/reader-$RT.diff
+  if python3 $B/expected.py $RT $RE $READER_TRACES/$RT-old.txt $READER_TRACES/$RT-new.txt < $B/reader-$RT.diff; then
+    if [ -s $B/reader-$RT.diff ]; then echo "READER $RT: ONLY THE LISTED DIFFERENCES (reader only, nothing rebuilt; NOT THE GATE)"; else echo "READER $RT: IDENTICAL (reader only, NOT THE GATE)"; fi
+    [ -n "$SELFTEST" ] || exit 0
+  else echo "READER $RT: FAILED (reader only, NOT THE GATE)"; [ -n "$SELFTEST" ] || exit 1; SELFBAD=1; fi
+fi
 if [ -n "$SELFTEST" ]; then   # the reader, on made-up diffs: <case> <want 0|1> <diff text> <list text>
   rcase() {
     printf '%b' "$4" > $B/st-list.txt; printf '%b' "$3" | python3 $B/expected.py s01 $B/st-list.txt > /dev/null; local got=$?
@@ -388,6 +416,9 @@ elif want == 'signed-differs': n = [x.replace('rec=' + R15, 'rec=' + R15 + '12')
 elif want == 'stored-channel-not-unadded':   # 07 #test with #test stored is no cause
     rec = 'E00831070523746573740'[:-1]
     o = unit('fuzz-000001', rec) + same('fuzz-000002'); n = unit('fuzz-000001', rec, new=True) + same('fuzz-000002')
+elif want in ('relayed-moved-heard0', 'relayed-moved-heard1'):   # relayed moves, heard the same on both sides (card 10a-5e)
+    o = unit('fuzz-000001', R15) + same('fuzz-000002'); n = unit('fuzz-000001', R15, new=True, relayed=1) + same('fuzz-000002')
+    if want == 'relayed-moved-heard1': o = [x.replace('heard=0', 'heard=1') if x.startswith('fuzz-000001 pkt') else x for x in o]; n = [x.replace('heard=0', 'heard=1') if x.startswith('fuzz-000001 pkt') else x for x in n]
 elif want in ('heard-moved', 'heard-and-relayed-moved', 'heard-the-other-way'):   # OVERLAY's shape: heard 1 on the old side, 0 on the new
     o = unit('fuzz-000001', R15) + same('fuzz-000002')
     n = unit('fuzz-000001', R15, new=True, relayed=(1 if want == 'heard-and-relayed-moved' else 0)) + same('fuzz-000002')
@@ -413,7 +444,13 @@ GEN
   ucase heard-moved 0 "$UL15\n$(echo "$OV" | sed 's/COUNT/1/g')"
   ucase heard-moved 1 "$UL15\n$(echo "$OV" | sed 's/COUNT/2/g')"; echo "    (that was: the heard pairs pinned wrong)"
   ucase heard-the-other-way 1 "$UL15\n$(echo "$OV" | sed 's/COUNT/1/g')"; echo "    (that was: heard 0 to 1, the wrong way)"
-  ucase heard-and-relayed-moved 1 "$UL15\n$(echo "$OV" | sed 's/COUNT/1/g')"; echo "    (that was: heard and relayed both moved)"
+  # Card 10a-5e: where relayed moves on the line, heard may move with it (it comes with the cause); it isn't an OVERLAY line, so it is not counted there.
+  ucase heard-and-relayed-moved 0 "$UL15\n$(echo "$OV" | sed 's/COUNT/0/g')"; echo "    (that was: heard and relayed both moved: passes, counted by no overlay entry)"
+  ucase heard-and-relayed-moved 0 "$UL15"; echo "    (that was: the same with no overlay entries)"
+  ucase heard-and-relayed-moved 1 "$UL15\n$(echo "$OV" | sed 's/COUNT/1/g')"; echo "    (that was: the same, but an overlay count pinned for it)"
+  ucase relayed-moved-heard0 0 "$UL15\n$(echo "$OV" | sed 's/COUNT/0/g')"; echo "    (that was: relayed moved, heard 0 on both sides, with the overlay entries)"
+  ucase relayed-moved-heard1 0 "$UL15\n$(echo "$OV" | sed 's/COUNT/0/g')"; echo "    (that was: relayed moved, heard 1 on both sides, with the overlay entries)"
+  ucase relayed-moved-heard0 0 "$UL15"; ucase relayed-moved-heard1 0 "$UL15"
   ucase "real" 1 "$(echo "$UL" | sed 's/CAUSE/15/; s/LINES/6/')"; echo "    (that was: the lines pinned one short)"
   ucase "real" 1 "$(echo "$UL" | sed 's/CAUSE/15/; s/LINES/7/; s/units = 1/units = 2/')"; echo "    (that was: the units pinned wrong)"
   ucase "real" 1 "$(echo "$UL" | sed 's/CAUSE/1E/; s/LINES/7/')"; echo "    (that was: an entry for a cause the unit doesn't hold)"
