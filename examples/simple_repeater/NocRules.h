@@ -162,6 +162,8 @@ public:
   // Highest rule field this build understands; a rule with a higher one is skipped whole.
   static uint8_t lastRuleField();
   uint8_t highestRuleField() const override { return lastRuleField(); }
+  const char* hostName() const override { return _host ? _host->hostName() : nullptr; }
+  uint32_t hostKinds() const override { return _host ? _host->kinds() : 0; }
   // Rules left out of the latest applied update, over all its parts: ones this
   // build doesn't accept, channel-tag rules while chanhash is off, or a record the host
   // leaves out (such as a spam setting while the owner has the spam feed off). Stops at 99.

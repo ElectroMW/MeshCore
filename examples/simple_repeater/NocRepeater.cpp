@@ -1,4 +1,5 @@
 #include "NocRepeater.h"
+#include <stdarg.h>
 #if WITH_NOC_RECEIVER
 #include "CliUtil.h"
 #include "NocBuildTime.h"
@@ -8,6 +9,20 @@
 #include <helpers/ClientACL.h>
 
 namespace {
+
+// Append to a reply that holds `used` bytes and never let it pass CLI_REPLY_MAX (review F9): a
+// snprintf that is cut short returns the length it wanted, so `used` is clamped to what was written.
+__attribute__((format(printf, 3, 4)))
+size_t appendReply(char* reply, size_t used, const char* fmt, ...) {
+  if (used >= CLI_REPLY_MAX - 1) return CLI_REPLY_MAX - 1;
+  va_list args;
+  va_start(args, fmt);
+  const int n = vsnprintf(reply + used, CLI_REPLY_MAX - used, fmt, args);
+  va_end(args);
+  if (n < 0) return used;
+  used += (size_t)n;
+  return used < CLI_REPLY_MAX - 1 ? used : CLI_REPLY_MAX - 1;
+}
 constexpr char ConfigPath[] = "/noc_cfg";
 constexpr size_t CheckSize = 8;
 constexpr uint8_t ClockGateTag = 0xC1;
@@ -200,34 +215,47 @@ bool NocRepeater::handleCommand(const char* command, char* reply, const ClientIn
     return true;
   }
 
+  // The last feed part: its result, revision and age. Kept out of `noc caps` so that host= and kinds= fit.
+  if (strcmp(sub, "caps last") == 0) {
+    if (!_haveLast) {
+      strcpy(reply, "last=none");
+    } else {
+      const char* name = resultName(_lastResult);
+      const unsigned long ago = (uint32_t)(millis() - _lastAtMillis) / 1000;
+      if (_lastRevision) {
+        snprintf(reply, CLI_REPLY_MAX, "last=%s rev=%lu ago=%lus", name, (unsigned long)_lastRevision, ago);
+      } else {
+        snprintf(reply, CLI_REPLY_MAX, "last=%s ago=%lus", name, ago);
+      }
+    }
+    return true;
+  }
+
   if (strcmp(sub, "caps") == 0) {
     const bool schema01 = _receiver.supportsSchema(0x01, 0x01);
     const bool schema02 = _receiver.supportsSchema(0x02, 0x01);
     const char* schemas = schema01 ? (schema02 ? "01,02" : "01") : (schema02 ? "02" : "none");
     const char* spam = schema02 ? (spamFeedEnabled ? "on" : "off") : "unsupported";
-    size_t used = snprintf(reply, CLI_REPLY_MAX, "NOC schemas=%s chanhash=%s spamfeed=%s",
+    // The longest line (a 24-character version, 99 skipped, chanhash=off, schema 01 alone) is
+    // under CLI_REPLY_MAX: the last feed part is in `noc caps last`, so that host= and kinds= fit.
+    size_t used = appendReply(reply, 0, "NOC schemas=%s chanhash=%s spamfeed=%s",
                            schemas, channelHashEnabled() ? "on" : "off", spam);
-    // Appended fields: highest rule field this build understands (a rule carrying a
-    // higher one is skipped whole), the firmware version, and the last feed part.
-    if (filter) used += snprintf(reply + used, CLI_REPLY_MAX - used, " fields=%02X", filter->highestRuleField());
-    used += snprintf(reply + used, CLI_REPLY_MAX - used, " fw=%.24s", NOC_FIRMWARE_VERSION);
-    if (!_haveLast) {
-      used += snprintf(reply + used, CLI_REPLY_MAX - used, " last=none");
-    } else {
-      const char* name = resultName(_lastResult);
-      if (_lastRevision) {
-        used += snprintf(reply + used, CLI_REPLY_MAX - used, " last=%s rev=%lu ago=%lus", name,
-                         (unsigned long)_lastRevision, (unsigned long)((uint32_t)(millis() - _lastAtMillis) / 1000));
-      } else {
-        used += snprintf(reply + used, CLI_REPLY_MAX - used, " last=%s ago=%lus", name,
-                         (unsigned long)((uint32_t)(millis() - _lastAtMillis) / 1000));
+    // Appended fields: highest rule field this build understands (a rule carrying a higher one is
+    // skipped whole), the host and its kinds (NocKind bits the host runs itself), the firmware
+    // version, and how many rules the latest update left out.
+    if (filter) {
+      used = appendReply(reply, used, " fields=%02X", filter->highestRuleField());
+      if (filter->hostName()) {
+        used = appendReply(reply, used, " host=%s kinds=%08lX", filter->hostName(),
+                         (unsigned long)filter->hostKinds());
       }
     }
+    used = appendReply(reply, used, " fw=%.24s", NOC_FIRMWARE_VERSION);
     if (filter && filter->skippedRules()) {
-      used += snprintf(reply + used, CLI_REPLY_MAX - used, " skipped=%u", filter->skippedRules());
+      used = appendReply(reply, used, " skipped=%u", filter->skippedRules());
     }
-    snprintf(reply + used, CLI_REPLY_MAX - used, " clock=%s",
-             !clockGateEnabled() ? "off" : _receiver.clockIsSet() ? "ok" : "unset");
+    appendReply(reply, used, " clock=%s",
+                !clockGateEnabled() ? "off" : _receiver.clockIsSet() ? "ok" : "unset");
     return true;
   }
 
