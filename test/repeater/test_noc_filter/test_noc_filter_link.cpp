@@ -10,6 +10,20 @@
 #include "../test_packet_filter/RegionMapStub.cpp"
 
 static bool filterFirst = false;
+
+#if !NOC_HOST_JH2
+// A feature after the filter that reads #far, as the bot does (card 10a-5c, OVERLAY). It counts the
+// group packets on #far that reach it.
+struct LaterFeature : RepeaterFeature {
+  int heardFar = 0;
+  uint8_t farHash = 0;
+  bool onGroupData(mesh::Packet*, uint8_t, const mesh::GroupChannel& channel, uint8_t*, size_t) override {
+    if (channel.hash[0] == farHash) heardFar++;
+    return true;
+  }
+};
+static LaterFeature& laterFeature() { static LaterFeature f; return f; }
+#endif
 // Stands in for RepeaterFeatureList.cpp. Its order is checked in ../test_noc.
 void addRepeaterFeatures(RepeaterFeatures& features) {
   if (filterFirst) {
@@ -21,6 +35,9 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
     features.add(nocNamesFeature());
     features.add(filterFeature());
   }
+#if !NOC_HOST_JH2
+  features.add(laterFeature());
+#endif
 }
 
 namespace {
@@ -98,6 +115,33 @@ TEST(NocFilterLink, TheOwnersRulesStillApplyToTheFeed) {
   EXPECT_FALSE(r.hear(r.mesh.clock.now));     // not relayed, although it is fresh
   EXPECT_EQ(r.caps("last"), "applied");       // the rules in it still arrived
 }
+
+#if !NOC_HOST_JH2
+// Minimal, OVERLAY's other half (design 1.4, 3.1): a feed block with no channel in it drops a group text on a
+// channel the owner hasn't stored, and the filter stops it there. The old tree (2a549e2a FilterFeature.cpp)
+// left it for the features after the filter; that moved to Plus, whose test is test_filtering_slice.cpp
+// OnlyASourceDropOnAnUnstoredChannelIsLeftForOtherFeatures.
+TEST(NocFilterLink, OnMinimalAFeedDropOnAnUnstoredChannelStopsAtTheFilter) {
+  Joined r;
+  ASSERT_EQ(r.run("filter chan add #test").substr(0, 2), "OK");
+  ASSERT_EQ(r.run("filter chan list").find("#far"), std::string::npos);   // Public and #test are stored, #far is not
+  r.setChannel("#far");
+  LaterFeature& later = laterFeature();
+  later.heardFar = 0;
+  later.farHash = r.channel.hash[0];
+  auto text = makeGroupText("Alice", "hello");
+  auto packet = nocPacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  EXPECT_TRUE(r.receive(packet, std::vector<uint8_t>(text.data, text.data + text.len)));   // before the feed: relayed
+  EXPECT_EQ(later.heardFar, 1);
+  r.setChannel("#noc");
+  ASSERT_TRUE(r.hear(r.mesh.clock.now, {0xE3, 8, 0x03, 8, 2, 0x20, 0, 0x0D, 1, 0x30}));   // type=txt, no channel field
+  ASSERT_EQ(r.caps("last"), "applied");
+  r.setChannel("#far");
+  auto far = nocPacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  EXPECT_FALSE(r.receive(far, std::vector<uint8_t>(text.data, text.data + text.len)));   // not relayed
+  EXPECT_EQ(later.heardFar, 1);                                                          // and the later feature wasn't called
+}
+#endif
 }  // namespace
 
 #else

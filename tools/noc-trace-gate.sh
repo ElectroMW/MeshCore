@@ -78,7 +78,7 @@ def die(m): print("  expected-diffs " + m); sys.exit(1)
 CAUSES = ('15', '1E', '16-mode-03', 'unadded', 'unadded-let-through', 'pause')
 # What a cause entry may name, and nothing else: values whose token may change or come and go,
 # line kinds whose text after the kind may change, and line kinds that may come and go.
-VALUES = ('relayed', 'heard', 'last', 'held', 'skipped')
+VALUES = ('relayed', 'last', 'held', 'skipped')   # not heard: a line entry with in-units = yes names that (card 10a-5c, OVERLAY)
 KINDS = ('filter-stats', 'filter-spam', 'pause')
 FREE = ('rule',)
 es = {}; cs = {}
@@ -88,7 +88,7 @@ for n in c.sections():
     if e.get('cause', '').strip():
         for k in ('trees', 'cause', 'units', 'lines', 'why'):
             if not e.get(k, '').strip(): die(f"[{n}]: no {k}")
-        for k in ('side', 'match', 'count', 'pair', 'with', 'side-only', 'rise', 'filter', 'scorer'):
+        for k in ('side', 'match', 'count', 'pair', 'with', 'side-only', 'rise', 'filter', 'scorer', 'in-units'):
             if k in e: die(f"[{n}]: a cause entry has no {k}")
         if e['cause'].strip() not in CAUSES: die(f"[{n}]: no such cause {e['cause'].strip()} (the reader knows {' '.join(CAUSES)})")
         if not e['units'].strip().isdigit() or not e['lines'].strip().isdigit(): die(f"[{n}]: units and lines must be whole numbers")
@@ -109,9 +109,12 @@ for n in c.sections():
         es[n] = dict(n=n, side=e['side'].strip(), re=re.compile(e['match']), why=e['why'], count=int(e['count']),
                      pair=re.compile(e['pair']) if e.get('pair', '').strip() else None, w=e.get('with', '').strip(),
                      rise=re.compile(e['rise']) if e.get('rise', '').strip() else None,
-                     filt=e.get('filter', '').strip(), scorer=e.get('scorer', '').strip(), lines=[])
+                     filt=e.get('filter', '').strip(), scorer=e.get('scorer', '').strip(), lines=[],
+                     inunits=e.get('in-units', '').strip() == 'yes')
 for e in es.values():
     if e['pair'] and (e['w'] not in es or es[e['w']]['side'] == e['side'] or es[e['w']]['pair']): die(f"[{e['n']}]: with must name an entry for the other side that has no pair of its own")
+for e in es.values():
+    if e['inunits'] and not e['pair'] and not any(x['w'] == e['n'] for x in es.values()): die(f"[{e['n']}]: in-units needs a pair")
 for e in es.values():
     so = c[e['n']].get('side-only', '').strip() == 'yes'; tgt = any(x['w'] == e['n'] for x in es.values())
     if e['pair'] and so: die(f"[{e['n']}]: pair and side-only together")
@@ -200,11 +203,15 @@ bad = []; badunits = []; ok = True
 # Units with a cause first: the whole unit, old against new, may differ only in what its entry names.
 taken = set()
 if cs:
+    upos = {sd: collections.defaultdict(list) for sd in '<>'}   # per side, per unit: the positions of its lines
+    for sd in '<>':
+        for p in range(1, len(tr[sd][0])): upos[sd][tr[sd][0][p][0]].append(p)
     byunit = collections.OrderedDict()
     for side, pos, line in diff: byunit.setdefault(tr[side][0][pos][0], []).append((side, pos))
-    def norm(u, t, e):
-        for x in es.values():   # a line-level difference the list names (the caps) is set aside first
-            if x['pair'] and (x['re'].search(u + ' ' + t) or es[x['w']]['re'].search(u + ' ' + t)): t = x['pair'].sub('', t)
+    def norm(u, t, e, side, differs):
+        if differs:   # a line-level difference the list names (the caps) is set aside first: on a differing line, and on its own side
+            for x in es.values():
+                if x['pair'] and (x['re'] if side == '<' else es[x['w']]['re']).search(u + ' ' + t): t = x['pair'].sub('', t)
         kind = t.split(' ', 1)[0]
         if kind in e['kinds']: return kind + ' #'
         for v in e['values']: t = re.sub(r' ?(?<![\w-])' + re.escape(v) + r'=[^\s\]]*', '', t)
@@ -219,13 +226,19 @@ if cs:
         if not e: continue
         if so != sn:
             ok = False; badunits.append(f"{u}: SIGNED PARTS DIFFER (cause {' '.join(sorted(got))})"); taken.add(u); continue
-        a = [norm(u, t, e) for t in O if t.split(' ', 1)[0] not in e['free']]
-        b = [norm(u, t, e) for t in N if t.split(' ', 1)[0] not in e['free']]
+        dp = {sd: {p for s2, p in where if s2 == sd} for sd in '<>'}   # the unit's own lines, by position, that differ
+        up = {sd: upos[sd][u] for sd in '<>'}
+        a = [norm(u, t, e, '<', up['<'][i] in dp['<']) for i, t in enumerate(O) if t.split(' ', 1)[0] not in e['free']]
+        b = [norm(u, t, e, '>', up['>'][i] in dp['>']) for i, t in enumerate(N) if t.split(' ', 1)[0] not in e['free']]
         taken.add(u)
         if a != b:
             ok = False; badunits.append(f"{u}: CHANGED BEYOND ITS CAUSE [{e['n']}] (cause {' '.join(sorted(got))})")
         else:
             e['got_units'] += 1; e['got_lines'] += len(where)
+            for side, pos in where:   # a line entry with in-units = yes counts its own lines inside the unit too (still in the unit's lines)
+                full = u + ' ' + tr[side][0][pos][1]
+                for x in es.values():
+                    if x['inunits'] and x['side'] == side and x['re'].search(full): x['lines'].append(full); break
 
 # Every other differing line: the line entries.
 for side, pos, line in diff:
@@ -375,10 +388,16 @@ elif want == 'signed-differs': n = [x.replace('rec=' + R15, 'rec=' + R15 + '12')
 elif want == 'stored-channel-not-unadded':   # 07 #test with #test stored is no cause
     rec = 'E00831070523746573740'[:-1]
     o = unit('fuzz-000001', rec) + same('fuzz-000002'); n = unit('fuzz-000001', rec, new=True) + same('fuzz-000002')
+elif want in ('heard-moved', 'heard-and-relayed-moved', 'heard-the-other-way'):   # OVERLAY's shape: heard 1 on the old side, 0 on the new
+    o = unit('fuzz-000001', R15) + same('fuzz-000002')
+    n = unit('fuzz-000001', R15, new=True, relayed=(1 if want == 'heard-and-relayed-moved' else 0)) + same('fuzz-000002')
+    if want == 'heard-the-other-way': n = [x.replace('relayed=0 heard=0', 'relayed=0 heard=1') if x.startswith('fuzz-000001 ') else x for x in n]
+    else: o = [x.replace('relayed=0 heard=0', 'relayed=0 heard=1') if x.startswith('fuzz-000001 ') else x for x in o]
+    if want == 'heard-moved': o = [x.replace('heard=0', 'heard=1') if x.startswith('fuzz-000002 pkt') else x for x in o]; n = [x.replace('heard=0', 'heard=1') if x.startswith('fuzz-000002 pkt') else x for x in n]   # an unchanged heard=1 line beside it
 else: sys.exit('no such case ' + want)
 for name, t in (('old', o), ('new', n)): open(f'ut-{name}.txt', 'w').write(''.join(x + '\n' for x in t))
 GEN
-  UL='[c]\ntrees = s01\ncause = CAUSE\nvalues = relayed heard last held skipped\nkinds = filter-stats\nfree = rule\nunits = 1\nlines = LINES\nwhy = t\n'
+  UL='[c]\ntrees = s01\ncause = CAUSE\nvalues = relayed last held skipped\nkinds = filter-stats\nfree = rule\nunits = 1\nlines = LINES\nwhy = t\n'
   ucase() {   # ucase <case> <want 0|1> [list text]
     printf '%b' "${3:-$(echo "$UL" | sed 's/CAUSE/15/; s/LINES/7/')}" > $B/ut-list.txt
     (cd $B && python3 ut-gen.py $1 && { diff ut-old.txt ut-new.txt > ut.diff; python3 expected.py s01 ut-list.txt ut-old.txt ut-new.txt < ut.diff > ut.out; }); local got=$?
@@ -386,6 +405,15 @@ GEN
   }
   ucase real 0
   for u in cascade no-cause packet-bytes-differ packet-missing line-kind-not-named signed-differs stored-channel-not-unadded; do ucase $u 1; done
+  # OVERLAY (card 10a-5c): heard 1 on the old side and 0 on the new, inside a unit with a cause. Not a value a cause entry may
+  # name: refused without the line entry, passed and counted with it, refused if it is the wrong way, a miscount, or moves relayed too.
+  OV='[o]\ntrees = s01\nside = <\nmatch = ^\\S+ pkt .* relayed=\\d+ heard=1$\nin-units = yes\npair = heard=\\d\nwith = n\ncount = COUNT\nwhy = t\n[n]\ntrees = s01\nside = >\nmatch = ^\\S+ pkt .* relayed=\\d+ heard=0$\nin-units = yes\ncount = COUNT\nwhy = t\n'
+  UL15="$(echo "$UL" | sed 's/CAUSE/15/; s/LINES/7/')"
+  ucase heard-moved 1; echo "    (that was: heard moved inside a cause unit, no line entry for it)"
+  ucase heard-moved 0 "$UL15\n$(echo "$OV" | sed 's/COUNT/1/g')"
+  ucase heard-moved 1 "$UL15\n$(echo "$OV" | sed 's/COUNT/2/g')"; echo "    (that was: the heard pairs pinned wrong)"
+  ucase heard-the-other-way 1 "$UL15\n$(echo "$OV" | sed 's/COUNT/1/g')"; echo "    (that was: heard 0 to 1, the wrong way)"
+  ucase heard-and-relayed-moved 1 "$UL15\n$(echo "$OV" | sed 's/COUNT/1/g')"; echo "    (that was: heard and relayed both moved)"
   ucase "real" 1 "$(echo "$UL" | sed 's/CAUSE/15/; s/LINES/6/')"; echo "    (that was: the lines pinned one short)"
   ucase "real" 1 "$(echo "$UL" | sed 's/CAUSE/15/; s/LINES/7/; s/units = 1/units = 2/')"; echo "    (that was: the units pinned wrong)"
   ucase "real" 1 "$(echo "$UL" | sed 's/CAUSE/1E/; s/LINES/7/')"; echo "    (that was: an entry for a cause the unit doesn't hold)"
