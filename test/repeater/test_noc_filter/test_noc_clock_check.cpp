@@ -39,8 +39,8 @@ struct Boot {
     EXPECT_TRUE(repeater.addHandler(schema));
     repeater.setClock(readTestClock, &clock);
     repeater.begin(&fs, LocalKey);
-    EXPECT_EQ(filter.nocChannelHashEnabled(), NocRepeater().channelHashEnabled());  // before NocFeature links them
-    filter.setNocChannelHashEnabled(repeater.channelHashEnabled());
+    EXPECT_EQ(schema.channelHashEnabled(), NocRepeater().channelHashEnabled());  // before NocFeature links them
+    schema.setChannelHash(repeater.channelHashEnabled());
     filter.setEnabled(true);
   }
 };
@@ -77,13 +77,16 @@ protected:
   std::string run(const std::string& text) {
     char reply[CLI_REPLY_BUFFER_MAX] = {};
     EXPECT_TRUE(node->repeater.handleCommand(text.c_str(), reply, &admin, nullptr, false, &node->schema));
-    node->filter.setNocChannelHashEnabled(node->repeater.channelHashEnabled());  // as NocFeature does
+    node->schema.setChannelHash(node->repeater.channelHashEnabled());  // as NocFeature does
     return reply;
   }
 
   std::string field(const std::string& name) {
-    const std::string caps = run("noc caps") + " ";
-    const size_t at = caps.find(" " + name + "=");
+    // The last feed part (last=, rev=, ago=) is in `noc caps last`.
+    const bool inLast = name == "last" || name == "rev" || name == "ago";
+    const std::string caps = run(inLast ? "noc caps last" : "noc caps") + " ";
+    const size_t at = caps.find(name + "=") == 0 ? 0 : caps.find(" " + name + "=");
+    if (at == 0) return caps.substr(name.size() + 1, caps.find(' ') - name.size() - 1);
     if (at == std::string::npos) return "(none)";
     const size_t from = at + name.size() + 2;
     return caps.substr(from, caps.find(' ', from) - from);
@@ -104,15 +107,10 @@ protected:
     return node->repeater.onGroupData(channel, payload.data(), payload.size());
   }
 
-  // The same steps as NocFeature and the filter. test_noc_filter_link.cpp runs the real ones.
-  bool relayedDuringPause(uint32_t revision, const std::vector<uint8_t>& target = DropAdverts,
-                          uint8_t schema = 1) {
-    EXPECT_TRUE(node->filter.setForwardingPaused(true, millis()));
-    auto packet = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_DATA);
-    if (hear(revision, target, 0, schema)) node->filter.allowAuthenticatedManagementForward(&packet);
-    const bool relayed = node->filter.allowsForwardingDuringPause(&packet, millis());
-    node->filter.setForwardingPaused(false, millis());
-    return relayed;
+  // Is the part fresh: verified and not refused for its age? NocFeature then has the core let it
+  // through every feed rule.
+  bool heardFresh(uint32_t revision, const std::vector<uint8_t>& target = DropAdverts, uint8_t schema = 1) {
+    return hear(revision, target, 0, schema) != 0;
   }
 
   int rules() { return node->schema.ruleCount(node->filter.uptimeMillis(millis())); }
@@ -124,14 +122,14 @@ TEST_F(NocClockCheck, UnsetClockAppliesNothingButStillRelays) {
   EXPECT_EQ(field("last"), "none");
   EXPECT_EQ(field("clock"), "unset");
   EXPECT_NE(run("noc").find("clock NOT set"), std::string::npos);
-  EXPECT_TRUE(relayedDuringPause(real));
+  EXPECT_TRUE(heardFresh(real));
   EXPECT_EQ(field("last"), "noclock");
   EXPECT_EQ(field("rev"), std::to_string(real));
   EXPECT_EQ(rules(), 0);
   // Without a clock an old part can't be told from a current one, so it is relayed too.
-  EXPECT_TRUE(relayedDuringPause(real - 30 * Day));
-  EXPECT_TRUE(relayedDuringPause(real, AnotherNode));
-  EXPECT_TRUE(relayedDuringPause(real, DropAdverts, 3));
+  EXPECT_TRUE(heardFresh(real - 30 * Day));
+  EXPECT_TRUE(heardFresh(real, AnotherNode));
+  EXPECT_TRUE(heardFresh(real, DropAdverts, 3));
   EXPECT_EQ(rules(), 0);
 
   // Setting the clock is enough. The refused parts left nothing behind.
@@ -168,31 +166,31 @@ TEST_F(NocClockCheck, RepeaterWithoutAClockSourceRefusesTheFeed) {
 
 TEST_F(NocClockCheck, OldLimitIsTwoHoursInclusive) {
   EXPECT_EQ(MaxPartAgeSeconds, 2 * Hour);
-  EXPECT_FALSE(relayedDuringPause(real - 2 * Hour - 1));
+  EXPECT_FALSE(heardFresh(real - 2 * Hour - 1));
   EXPECT_EQ(field("last"), "tooold");
   EXPECT_EQ(field("rev"), "(none)");
   EXPECT_EQ(rules(), 0);
-  EXPECT_FALSE(relayedDuringPause(real - 2 * Hour - 1, AnotherNode));
+  EXPECT_FALSE(heardFresh(real - 2 * Hour - 1, AnotherNode));
   EXPECT_EQ(field("last"), "notarget");
-  EXPECT_FALSE(relayedDuringPause(real - 2 * Hour - 1, DropAdverts, 3));
+  EXPECT_FALSE(heardFresh(real - 2 * Hour - 1, DropAdverts, 3));
   EXPECT_EQ(field("last"), "unsupported");
 
-  EXPECT_TRUE(relayedDuringPause(real - 2 * Hour));
+  EXPECT_TRUE(heardFresh(real - 2 * Hour));
   EXPECT_EQ(field("last"), "applied");
   EXPECT_EQ(rules(), 1);
 }
 
 TEST_F(NocClockCheck, NewLimitIsTenMinutesInclusive) {
   EXPECT_EQ(MaxPartAheadSeconds, 600u);
-  EXPECT_FALSE(relayedDuringPause(real + 601));
+  EXPECT_FALSE(heardFresh(real + 601));
   EXPECT_EQ(field("last"), "toonew");
   EXPECT_EQ(field("rev"), "(none)");
   EXPECT_EQ(rules(), 0);
-  EXPECT_FALSE(relayedDuringPause(real + 601, AnotherNode));
-  EXPECT_FALSE(relayedDuringPause(UINT32_MAX));
+  EXPECT_FALSE(heardFresh(real + 601, AnotherNode));
+  EXPECT_FALSE(heardFresh(UINT32_MAX));
   EXPECT_EQ(field("last"), "toonew");
 
-  EXPECT_TRUE(relayedDuringPause(real + 600));
+  EXPECT_TRUE(heardFresh(real + 600));
   EXPECT_EQ(field("last"), "applied");
   // A refused future part never raised the floor, so the hub's next refresh still applies.
   pass(900);
@@ -205,14 +203,6 @@ TEST_F(NocClockCheck, ArithmeticHoldsAtBothEndsOfTheRange) {
   EXPECT_EQ(field("last"), "applied");
   EXPECT_EQ(hear(1), 0u);
   EXPECT_EQ(field("last"), "tooold");
-}
-
-TEST_F(NocClockCheck, RepeatsAreRefusedAndEarnNoPauseExemption) {
-  EXPECT_TRUE(relayedDuringPause(real));
-  EXPECT_FALSE(relayedDuringPause(real));
-  EXPECT_EQ(field("last"), "replay");
-  EXPECT_FALSE(relayedDuringPause(real - 1));
-  EXPECT_EQ(field("last"), "replay");
 }
 
 TEST_F(NocClockCheck, OldRecordingIsRefusedAfterARestart) {
@@ -337,9 +327,9 @@ TEST_F(NocClockCheck, ClockMovedBackDoesNotLetAnOldRecordingApply) {
   EXPECT_EQ(field("last"), "tooold");
 
   now = recorded + 60;  // for example, false adverts with clock mesh on
-  EXPECT_FALSE(relayedDuringPause(recorded, longRule));
+  EXPECT_FALSE(heardFresh(recorded, longRule));
   EXPECT_EQ(field("last"), "replay");
-  EXPECT_FALSE(relayedDuringPause(recorded + 300, longRule));
+  EXPECT_FALSE(heardFresh(recorded + 300, longRule));
   EXPECT_EQ(field("last"), "replay");
   EXPECT_EQ(rules(), 0);
 
@@ -415,9 +405,9 @@ TEST_F(NocClockCheck, TurningTheCheckOffAppliesPartsWhateverTheClock) {
   EXPECT_EQ(field("clock"), "off");
   EXPECT_NE(run("noc").find("clock check off"), std::string::npos);
   now = UnsetClock;
-  EXPECT_TRUE(relayedDuringPause(real - 30 * Day));
+  EXPECT_TRUE(heardFresh(real - 30 * Day));
   EXPECT_EQ(field("last"), "applied");
-  EXPECT_FALSE(relayedDuringPause(real - 30 * Day));
+  EXPECT_FALSE(heardFresh(real - 30 * Day));
   EXPECT_EQ(field("last"), "replay");
   EXPECT_EQ(hear(real + 30 * Day), real + 30 * Day);
 
@@ -628,12 +618,12 @@ TEST_F(NocChannelTag, OnByDefaultOnANewRepeaterAndAfterReset) {
   ASSERT_EQ(run("noc chanhash off"), "OK");
   reboot();
   EXPECT_EQ(field("chanhash"), "off");
-  EXPECT_FALSE(node->filter.nocChannelHashEnabled());
+  EXPECT_FALSE(node->schema.channelHashEnabled());
   ASSERT_EQ(run("noc reset"), "OK");
   EXPECT_EQ(field("chanhash"), "on");
   reboot();
   EXPECT_EQ(field("chanhash"), "on");
-  EXPECT_TRUE(node->filter.nocChannelHashEnabled());
+  EXPECT_TRUE(node->schema.channelHashEnabled());
 }
 
 TEST_F(NocChannelTag, OldFilesWithoutTheSettingGetOnAndASavedValueIsKept) {
@@ -809,11 +799,28 @@ TEST_F(NocClockCheck, LongestStatusLineIsNotCut) {
   now = UnsetClock;
   hear(UINT32_MAX, DropAdverts, 0, 3);
   g_mock_millis += 4294966000u;
+  // The last feed part is its own reply, at the limits of its numbers.
+  EXPECT_EQ(run("noc caps last"), "last=unsupported rev=4294967295 ago=4294966s");
+  // `noc caps` is the longest it gets: host= and kinds=, 99 skipped, and room for chanhash=off and a
+  // 24 character version. With schema 02 the line is shorter: schemas=01,02 adds three characters and
+  // spamfeed=off saves eight. It is whole, and under the reply limit.
   const std::string caps = run("noc caps");
-  EXPECT_NE(caps.find(" last=unsupported rev=4294967295 ago=4294966s skipped=99 clock=unset"), std::string::npos) << caps;
-  // Room for chanhash=off and a 24 character version. With schema 02 the line is shorter:
-  // schemas=01,02 adds three characters and spamfeed=off saves eight.
-  EXPECT_LT(caps.size() + 1 + 24 - strlen(NOC_FIRMWARE_VERSION), size_t(CLI_REPLY_MAX));
+  EXPECT_NE(caps.find(NOC_HOST_JH2 ? " fields=1E host=jh2 kinds=0007FFFF fw=" : " fields=1E host=jh1 kinds=00003F7F fw="),
+            std::string::npos) << caps;
+  EXPECT_NE(caps.find(" skipped=99 clock=unset"), std::string::npos) << caps;
+  EXPECT_EQ(caps.find("last="), std::string::npos) << caps;
+  EXPECT_LT(caps.size() + 3 /* chanhash=off */ + 24 - strlen(NOC_FIRMWARE_VERSION), size_t(CLI_REPLY_MAX));
+}
+
+TEST_F(NocClockCheck, NocCapsLastIsWhatLastWasInNocCaps) {
+  EXPECT_EQ(run("noc caps last"), "last=none");
+  ASSERT_NE(hear(real, DropAdverts, 0, 1), 0u);
+  const std::string last = run("noc caps last");
+  EXPECT_EQ(last.find("last=applied rev=" + std::to_string(real) + " ago="), 0u) << last;
+  const std::string caps = run("noc caps");
+  EXPECT_EQ(caps.find("last="), std::string::npos) << caps;
+  EXPECT_NE(caps.find(NOC_HOST_JH2 ? " host=jh2 kinds=0007FFFF " : " host=jh1 kinds=00003F7F "), std::string::npos) << caps;
+  EXPECT_LT(caps.size(), size_t(CLI_REPLY_MAX)) << caps;
 }
 
 TEST(NocBuildTime, ReadsTheCompilersDateAndRejectsAnUnusableOne) {

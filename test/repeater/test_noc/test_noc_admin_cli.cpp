@@ -104,7 +104,7 @@ TEST_F(NocAdminCli, OtherAclRolesAndCallsWithoutLoginCannotReadOrWrite) {
 
 #if NOC_HAS_FILTER
 TEST_F(NocAdminCli, CapabilitiesReportRegisteredSchemasAndLiveOptIns) {
-  const std::string tail = std::string(" fw=") + NOC_FIRMWARE_VERSION + " last=none clock=unset";
+  const std::string tail = std::string(" fw=") + NOC_FIRMWARE_VERSION + " clock=unset";
   EXPECT_EQ(run("noc caps"), "NOC schemas=none chanhash=on spamfeed=unsupported" + tail);
   FilterRules filter;
   NocFilterSchema schema(filter);
@@ -131,8 +131,11 @@ TEST_F(NocAdminCli, CapabilitiesReportHighestRuleFieldWhenAFilterIsAttached) {
   ASSERT_TRUE(repeater.handleCommand("noc caps", reply, &admin, nullptr, false, &schema));
   const std::string head = schema.supports(2, 1) ? "NOC schemas=01,02 chanhash=on spamfeed=off"
                                                  : "NOC schemas=01 chanhash=on spamfeed=unsupported";
-  EXPECT_EQ(std::string(reply), head + " fields=1D fw=" + NOC_FIRMWARE_VERSION + " last=none clock=unset");
-  EXPECT_EQ(NocFilterSchema::lastRuleField(), 0x1D);
+  // The host and its kinds follow the field. Only a build with a host (Schema 1's jh1) reports them.
+  char host[40] = "";
+  if (schema.hostName()) snprintf(host, sizeof(host), " host=%s kinds=%08lX", schema.hostName(), (unsigned long)schema.hostKinds());
+  EXPECT_EQ(std::string(reply), head + " fields=1E" + host + " fw=" + NOC_FIRMWARE_VERSION + " clock=unset");
+  EXPECT_EQ(NocFilterSchema::lastRuleField(), 0x1E);
 }
 #endif
 
@@ -169,24 +172,30 @@ TEST_F(NocAdminCli, CapabilitiesShowTheLastFeedPartResultAndItsAge) {
     EXPECT_TRUE(repeater.handleCommand("noc caps", reply, &admin, nullptr, false, &schema));
     return std::string(reply);
   };
-  const std::string head = std::string(" fw=") + NOC_FIRMWARE_VERSION;
+  auto last = [&]() {
+    char reply[CLI_REPLY_BUFFER_MAX];
+    EXPECT_TRUE(repeater.handleCommand("noc caps last", reply, &admin, nullptr, false, &schema));
+    return std::string(reply);
+  };
+  EXPECT_EQ(last(), "last=none");
   g_mock_millis = 1000;
   const auto good = part(7, key, secret);
   EXPECT_EQ(repeater.onGroupData(channel, good.data(), good.size()), 7u);
   g_mock_millis = 6000;
-  EXPECT_NE(caps().find(head + " last=applied rev=7 ago=5s"), std::string::npos) << caps();
+  EXPECT_EQ(last(), "last=applied rev=7 ago=5s");
+  EXPECT_EQ(caps().find("last="), std::string::npos) << caps();   // not in `noc caps` any more
   // The same revision and part again is a replay: signed, but not fresh, so no rev.
   g_mock_millis = 7000;
   repeater.onGroupData(channel, good.data(), good.size());
-  EXPECT_NE(caps().find(" last=replay ago=0s"), std::string::npos) << caps();
+  EXPECT_EQ(last(), "last=replay ago=0s");
   // Signed by a key that is not trusted: untrusted, and no verified revision.
   const auto stranger = part(8, otherKey, otherSecret);
   repeater.onGroupData(channel, stranger.data(), stranger.size());
-  EXPECT_NE(caps().find(" last=untrusted ago=0s"), std::string::npos) << caps();
+  EXPECT_EQ(last(), "last=untrusted ago=0s");
   // Not a NOC frame at all.
   const std::vector<uint8_t> junk(16, 0x5A);
   repeater.onGroupData(channel, junk.data(), junk.size());
-  EXPECT_NE(caps().find(" last=invalid ago=0s"), std::string::npos) << caps();
+  EXPECT_EQ(last(), "last=invalid ago=0s");
   EXPECT_LT(caps().size(), size_t(CLI_REPLY_MAX));
 }
 #endif
@@ -291,3 +300,43 @@ TEST_F(NocAdminCli, SignedNocDataCannotRunCliCommands) {
 #endif
 
 }  // namespace
+
+// Review F9: whatever the host reports, `noc caps` stays inside CLI_REPLY_MAX and ends in a
+// terminator (a snprintf that is cut short returns the length it wanted, not what it wrote).
+namespace {
+struct LongHostRules : public NocFeedRules {
+  const char* name;
+  explicit LongHostRules(const char* n) : name(n) {}
+  bool supports(uint8_t, uint8_t) const override { return false; }
+  bool apply(const mesh::noc::Part&) override { return false; }
+  uint8_t highestRuleField() const override { return 0x1E; }
+  const char* hostName() const override { return name; }
+  uint32_t hostKinds() const override { return 0xFFFFFFFFu; }
+  unsigned skippedRules() const override { return 99; }
+  void receiving(bool) override {}
+  void packetRead(const mesh::Packet*) override {}
+  void advertVerified(const mesh::Packet*) override {}
+  void partChecked(const mesh::Packet*, const NocCheckedPart&) override {}
+  void groupText(const mesh::Packet&, const mesh::GroupChannel&, const uint8_t*, size_t) override {}
+  void savedKeysFrom(SavedKeys, const void*) override {}
+  void startNames(mesh::RNG*) override {}
+  void formatRuleStatus(const char*, char*) override {}
+};
+}
+
+TEST_F(NocAdminCli, CapsNeverPassesTheReplyLimitWhateverTheHostReports) {
+  const std::string longName(400, 'h');
+  LongHostRules rules(longName.c_str());
+  char reply[CLI_REPLY_MAX + 1];
+  memset(reply, '!', sizeof reply);
+  ASSERT_TRUE(repeater.handleCommand("noc caps", reply, &admin, nullptr, true, &rules));
+  EXPECT_EQ(reply[CLI_REPLY_MAX], '!');                      // nothing written past the limit
+  EXPECT_LT(strnlen(reply, CLI_REPLY_MAX), size_t(CLI_REPLY_MAX));   // and a terminator inside it
+  EXPECT_EQ(std::string(reply).rfind("NOC schemas=none chanhash=on spamfeed=unsupported fields=1E host=hhh", 0), 0u);
+  // A host that fits leaves the line whole, ending in the clock.
+  LongHostRules fits("jh1");
+  ASSERT_TRUE(repeater.handleCommand("noc caps", reply, &admin, nullptr, false, &fits));
+  const std::string whole(reply);
+  EXPECT_NE(whole.find(" host=jh1 kinds=FFFFFFFF "), std::string::npos);
+  EXPECT_EQ(whole.substr(whole.size() - 22), "skipped=99 clock=unset");
+}

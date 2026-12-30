@@ -8,9 +8,21 @@
 #include "NocFilterLink.h"
 #include "RepeaterFeatures.h"
 #include "NocRepeater.h"
-#include "RelayProtection.h"
 
 #if WITH_NOC_RECEIVER
+// Directly above the filter in the list (see nocNamesFeature() in NocFilterLink.h): every group
+// message that reaches the filter reaches this first, and nothing between them can stop it.
+class NocNamesFeature : public RepeaterFeature {
+public:
+  NocFeedRules* rules = nullptr;
+  bool onGroupData(mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel,
+                   uint8_t* data, size_t len) override {
+    if (rules && type == PAYLOAD_TYPE_GRP_TXT) rules->groupText(*packet, channel, data, len);
+    return true;
+  }
+};
+static NocNamesFeature& theNames() { static NocNamesFeature f; return f; }
+
 class NocFeature : public RepeaterFeature {
   MyMesh* _mesh = nullptr;
   NocRepeater _noc;
@@ -36,13 +48,16 @@ public:
       _rules->startNames(_mesh->getRNG());
       if (_features) _rules->savedKeysFrom(savedKeys, _features);
     }
+    theNames().rules = _rules;
     _noc.setClock(readClock, _mesh);
     _noc.begin(fs, _mesh->self_id.pub_key);
     nocFilterSetChannelHash(_noc.channelHashEnabled());
   }
 
   bool handleCommand(uint32_t, char* command, char* reply, const ClientInfo* client, Stream* usb) override {
-    if (!_noc.handleCommand(command, reply, client, usb, nocFilterSpamFeed(), _rules)) return false;
+    // `noc caps` says whether the owner lets the feed set the spam scorer; only a host can say.
+    const NocHost* host = nocHost();
+    if (!_noc.handleCommand(command, reply, client, usb, host && host->spamFeedAllowed(), _rules)) return false;
     nocFilterSetChannelHash(_noc.channelHashEnabled());
     return true;
   }
@@ -55,19 +70,30 @@ public:
   bool onGroupData(mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel,
                    uint8_t* data, size_t len) override {
     if (type == PAYLOAD_TYPE_GRP_DATA && packet->isRouteFlood()) {
-      if (_noc.onGroupData(channel, data, len)) nocFilterAllowPart(packet);
-      // Checked: application id (2), length (1), then the signed bytes and their signature.
-      // An old recording isn't protected, or someone could use up the allowance with them.
-      if (_noc.lastWasCurrent()) protectRelay(packet, RELAY_NOC, data, 3 + data[2] - mesh::noc::SignatureSize);
+      const bool fresh = _noc.onGroupData(channel, data, len) != 0;
+      // Current: up to date, a repeat of the latest included. A host may protect its relay (an old
+      // recording isn't current, or someone could use up such an allowance with them).
+      const bool current = _noc.lastWasCurrent();
+      // Fresh: the core lets it through every feed rule, and the host's own rules too.
+      // Signed: application id (2), length (1), then the signed bytes and their signature.
+      if ((fresh || current) && _rules) {
+        _rules->partChecked(packet, {data, size_t(3 + data[2] - mesh::noc::SignatureSize), fresh, current});
+      }
     }
     if (_rules) _rules->packetRead(packet);
     return true;
+  }
+  // The mesh has checked the advert's signature: rules on its origin (09, 0A) may use it.
+  void onAdvert(mesh::Packet* packet, const mesh::Identity&, uint32_t) override {
+    if (_rules) _rules->advertVerified(packet);
   }
   void beforeReceive(mesh::Packet*) override { if (_rules) _rules->receiving(true); }
   void afterReceive(mesh::Packet*) override { if (_rules) _rules->receiving(false); }
 };
 #else
 class NocFeature : public RepeaterFeature {};
+static RepeaterFeature& theNames() { static RepeaterFeature f; return f; }
 #endif
 
 RepeaterFeature& nocFeature() { static NocFeature f; return f; }
+RepeaterFeature& nocNamesFeature() { return theNames(); }

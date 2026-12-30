@@ -158,3 +158,13 @@ packets than its owner meant. Keep the rule, but don't apply it.
 
 A build whose settings mean something different must keep its own file. It sets
 the name in one place, `FORK_CFG_FILE`. Neither build then opens the other's.
+
+### Moving to and from noc-schema-01-v1.0.0
+
+That release has seven groups. It accepts a file with any of them missing, and
+gives those features their defaults.
+
+- **Upgrading:** the file loads as it is. Nothing is written until a setting
+  changes, and then the groups of removed features are kept.
+- **Going back:** the older build finds all its groups, including those of
+  features that were removed in between, so they work again as they did before.

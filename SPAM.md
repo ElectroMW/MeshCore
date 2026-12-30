@@ -43,6 +43,10 @@ filter spam threshold 80 # optional, see below
 filter spam drop         # once you are happy with what it flags
 ```
 
+The scorer has its own switch: `filter off` turns off rules only, and the scorer
+goes on scoring, dropping and holding replies as `filter spam` is set. To stop it,
+send `filter spam off`.
+
 ## How a message is scored
 
 The model is a 30-input, 16-hidden-unit network (about 500 weights, stored as

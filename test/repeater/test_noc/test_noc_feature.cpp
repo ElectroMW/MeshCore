@@ -16,7 +16,7 @@ public:
 TEST(NocFeatureWiring, CapsReportNoSchemasWithoutAFilter) {
   NocRig r;
   EXPECT_EQ(r.run("noc caps"), std::string("NOC schemas=none chanhash=on spamfeed=unsupported fw=") +
-            NOC_FIRMWARE_VERSION + " last=none clock=ok");
+            NOC_FIRMWARE_VERSION + " clock=ok");
   EXPECT_EQ(std::string(NOC_FIRMWARE_VERSION).find("v1.0.0"), std::string::npos);
   EXPECT_NE(r.run("noc").find("schemas 0;"), std::string::npos);
   EXPECT_EQ(r.run("noc rules").substr(0, 13), "Err - use noc");
@@ -96,7 +96,6 @@ TEST(NocFeatureWiring, SettingsAreWrittenBeforeTheReplyToTheirOwnFile) {
   const auto saved = r.fs.files;
   ASSERT_EQ(saved.count("/noc_cfg"), 1u);
   EXPECT_EQ(saved.count(FORK_CFG_FILE), 0u);
-  EXPECT_EQ(r.run("settings"), "> saved");
   // Neither time passing nor a reboot command writes anything more.
   g_mock_millis += 60000;
   r.features.loop(&r.fs);
@@ -193,7 +192,7 @@ struct NocClock : public testing::Test {
     const auto data = publisher.part(revision);
     return noc.onGroupData(channel, data.data(), data.size()) != 0;
   }
-  bool last(const char* result) { return run("noc caps").find(std::string(" last=") + result + " ") != std::string::npos; }
+  bool last(const char* result) { return (run("noc caps last") + " ").find(std::string("last=") + result + " ") != std::string::npos; }
 };
 
 TEST_F(NocClock, OnlyPartsNearTheClockApply) {

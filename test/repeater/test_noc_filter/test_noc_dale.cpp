@@ -120,6 +120,24 @@ TEST(RelayProtection, ANocPartIsRelayedOnTimeWhileAirtimeControlIsAtItsLimit) {
   }
 }
 
+// NocSchema2Adapter::passVerified(): a current part's relay is protected (relayProtected()), so
+// with spam9 dropping, the flow guard holding and airtime control at its limit, it is neither
+// scored nor held and goes out at once. A stranger's part of the same shape is held. (Spam9 reads
+// only group text, so no NOC part is scored either way; how it leaves a protected message alone is
+// in Dale's suites, test_dale_filtering and test_dale_wiring.)
+TEST(RelayProtection, PassVerifiedKeepsAPartFromSpam9AndTheFlowGuard) {
+  Busy r;
+  ASSERT_EQ(r.run("filter spam drop").substr(0, 2), "OK");
+  r.fillTheAir();
+  const uint32_t scored = r.filter.getSpamScored();
+  auto part = r.relay(r.next());
+  EXPECT_TRUE(part.accepted);
+  EXPECT_EQ(part.delay_factor, 1);
+  EXPECT_TRUE(part.sent);
+  EXPECT_EQ(r.filter.getSpamScored(), scored);
+  EXPECT_FALSE(r.relay(NocSigner(10).part(r.revision)).sent);
+}
+
 TEST(RelayProtection, OnlyAGenuineFreshPartGetsIt) {
   Busy r;
   r.fillTheAir();
@@ -133,6 +151,15 @@ TEST(RelayProtection, OnlyAGenuineFreshPartGetsIt) {
   EXPECT_TRUE(r.relay(part).sent);
   EXPECT_FALSE(r.relay(part).sent);                                   // again: a replay
   EXPECT_NE(r.run("relay protection").find("over limit 0"), std::string::npos);
+}
+
+// A part that is current but not fresh (behind the newest, within the lag) has its relay
+// protected too. Plus has no forwarding pause (BBN Brew only), so nothing else is opened.
+TEST(RelayProtection, ACurrentPartIsProtectedEvenWhenNotFresh) {
+  Busy r;
+  const Bytes older = r.next(), newer = r.next();
+  EXPECT_TRUE(r.isProtected(newer));
+  EXPECT_TRUE(r.isProtected(older));   // current, not fresh
 }
 
 TEST(RelayProtection, AsManyWaitTogetherAsTheAllowanceLetsIn) {
@@ -469,6 +496,11 @@ TEST(NocSchema02, SixteenRulesFit) {
   for (uint8_t id = 1; id <= 16; ++id) EXPECT_EQ(noc(r, {0xE0, 4, id, 6, 1, id}), "applied") << (int)id;
   EXPECT_NE(r.run("noc rules").find("1/16 "), std::string::npos) << r.run("noc rules");
   EXPECT_EQ(noc(r, {0xE0, 4, 17, 6, 1, 17}), "rejected");
+}
+TEST(NocSchema02, TheHostIsJh2) {
+  Busy r;
+  ASSERT_NE(nocHost(), nullptr);
+  EXPECT_STREQ(nocHost()->hostName(), "jh2");
 }
 }  // namespace
 #endif

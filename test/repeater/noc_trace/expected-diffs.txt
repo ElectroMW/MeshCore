@@ -1,0 +1,163 @@
+# Expected trace differences, old against new, for the stage this driver gates (design 6.3 step 4).
+# tools/noc-trace-gate.sh reads this file from the driver commit (DRV). A pair passes only if every
+# line of `diff old new` is covered by an entry for that tree, and every entry for that tree covers
+# exactly its pinned count. With no entries, the traces must be identical.
+#
+# Two kinds of entry (the reader is expected.py in the gate):
+#
+# A line entry: one side of one kind of line.
+#   [short name]
+#   trees = s01 s02 bbn        the trees it applies to
+#   side = <                   one side per entry: < old only, > new only
+#   match = <Python regex>     re.search on the line, its unit's name included
+#   count = <number>           exactly this many lines (a different number fails the pair)
+#   why = <the reason, in a sentence>
+#   and one of:
+#     side-only = yes          a line with no partner on the other side is expected
+#     pair = <regex>           (old side) the line, with this regex's matches taken out, must have an
+#     with = <new entry>       identical partner line in the named new-side entry, and the other way round
+#     rise = <regex, 1 group>  (optional, with pair) the new side's number must be higher than the old's
+#   Optional: filter = on|off, scorer = <mode>: the filter and scorer state at that line of the trace.
+#   Optional: in-units = yes: the entry also counts its lines inside the units a cause entry takes (those
+#   lines stay in the unit's own line count too). Inside a cause unit the reader takes heard off both sides
+#   alike and compares the two sides line by line (card 10a-5e): where relayed differs on a line, a heard
+#   change comes with the cause and is not counted here; where relayed is the same, heard may only go 1 to 0,
+#   and that line is counted by the in-units entries (old line by the old entry, new line by the new one);
+#   heard 0 to 1 with relayed the same, or a 1 to 0 no in-units entry covers, is beyond the cause.
+#
+# A cause entry (card 10a-5c): whole units, for a build that changes behaviour on purpose.
+#   [short name]
+#   trees = s01
+#   cause = <one of the reader's causes>   checked by the reader from the parts the unit signed
+#   values = <names>   tokens name=value that may change or come and go (only relayed last held skipped; not heard)
+#   kinds = <kinds>    line kinds whose text may change (only filter-stats filter-spam pause)
+#   free = rule        rule lines may come and go
+#   units = <number>   exactly this many units, and
+#   lines = <number>   exactly this many differing lines in them
+#   why = <the reason, with the equivalence label (/mnt/media/meshcore-firmware-tmp/10a-5/equivalence.txt)>
+# A differing unit is taken by the first cause entry whose cause it holds. Old and new must then be
+# the same unit line for line, apart from what the entry names; the line entries' pairs (the caps
+# below) are taken out first. Packet lines, signed parts and part lines can't be named.
+#
+# Card 10a-3c's #71 entries were for s01's step to Jason's filter; both s01 trees here have it. They
+# are kept in expected-diffs-10a-3b.txt for the gate's self-test.
+#
+# Stage C, Minimal (card 10a-5c): s01 old is tmp/10a-e-s01 2a549e2a, new is tmp/c/schema-01. s02 and
+# BBN are gated against card 10a-3c's pins, so they must stay identical: no entries for them.
+# COUNTS: pinned from node5's discovery run of this driver (job 10a-5c-gate, DRV at the commit before this
+# one; its s01 WRONG COUNT lines). Each cause entry pins the units and lines of that run. The heard
+# tokens are no longer a value a cause entry may change: the OVERLAY entries below name them, 15 pairs
+# (14 inside cause units, 1 in fuzz-083071), so a heard-only change anywhere else is refused. Card 10a-5e: the
+# counts are the same as in 10a-5c's phase 1; the reader, not the pins, was wrong in 10a-5c's phase 2 (it took heard
+# off one side only, so a line where relayed moved and heard stayed put, or moved with it, counted wrongly).
+
+[driver]
+injected = s02 bbn
+why = the s02 and BBN new trees are card 10a-3c's pins, older than this driver: they get DRV's driver as an old tree does
+
+# Every `noc caps` line (the driver writes the tokens sorted): the build's fields (1D to 1E), its
+# version, host= and kinds=, and `noc caps last`, which the old tree doesn't have.
+
+[caps-old]
+trees = s01
+side = <
+match = ^\S+ state [a-z ]+ caps=\[NOC .*\bcaps-last=Err .*\bfields=1D fw=schema-01-v1\.1\.0-rc\.3
+pair = caps-last=Err | fields=1D fw=schema-01-v1\.1\.0-rc\.3| fields=1E fw=schema-01-v2\.0\.0-dev\.1 host=jh1 kinds=00003F7F
+with = caps-new
+count = 2223
+why = old side of every caps line: fields=1D, fw=schema-01-v1.1.0-rc.3, and no `noc caps last`. S32 (field 1E), VER (NocVersion), S4 (design 4: host=, kinds=, and last= in `noc caps last`, noc_schema1 7f1568e2)
+
+[caps-new]
+trees = s01
+side = >
+match = ^\S+ state [a-z ]+ caps=\[NOC (?!.*caps-last).*\bfields=1E fw=schema-01-v2\.0\.0-dev\.1 host=jh1 kinds=00003F7F
+count = 2223
+why = new side: fields=1E, fw=schema-01-v2.0.0-dev.1, host=jh1 kinds=00003F7F, and last= from `noc caps last`; everything else the same
+
+# The units. Each is a unit whose signed parts hold the cause; in it a part's outcome (last, held,
+# skipped), the rules it holds, what packets do (relayed, heard), and the filter and scorer
+# counters that follow from that may differ. Nothing else.
+
+[unadded-let-through]
+trees = s01
+cause = unadded-let-through
+values = relayed last held skipped
+kinds = filter-stats filter-spam
+free = rule
+units = 517
+lines = 2069
+why = S31 (design 3.1): a let-through (0C = 1) on a #name the owner hasn't added refuses its whole part (last=rejected); the old tree read the channel with a derived key and honoured it
+
+[unadded]
+trees = s01
+cause = unadded
+values = relayed last held skipped
+kinds = filter-stats filter-spam
+free = rule
+units = 1575
+lines = 4620
+why = S31 and OVERLAY's Minimal side (design 3.1): a block or slow-down on a #name the owner hasn't added is accepted but matches nothing (channel=not-added); the old tree read the channel with a derived key
+
+[field-15]
+trees = s01
+cause = 15
+values = relayed last held skipped
+kinds = filter-stats filter-spam
+free = rule
+units = 453
+lines = 1700
+why = S31 and OVERLAY's Minimal side (design 3.1): field 15 is left out (skipped); the old tree ran it
+
+[field-1E]
+trees = s01
+cause = 1E
+values = relayed last held skipped
+kinds = filter-stats filter-spam
+free = rule
+units = 756
+lines = 3135
+why = S32 (design 3.2, 9b): field 1E is new (fields=1E); the old tree didn't know it, so a rule holding it was left out, or with 0C = 1 refused its part
+
+[field-16-mode-03]
+trees = s01
+cause = 16-mode-03
+values = relayed last held skipped
+kinds = filter-stats filter-spam
+free = rule
+units = 98
+lines = 411
+why = S32 (NocRules.cpp, LiteralText): field 16 mode 03 (exactly) is new; the old tree left such a rule out
+
+[pause]
+trees = s01
+cause = pause
+values = relayed last
+kinds = pause filter-stats
+units = 4
+lines = 82
+why = PAUSE (design 5.2): the owner's forwarding pause moved to BBN only, so `filter pause` is an unknown command (Err - usage) and parts are relayed as with the pause off
+
+# OVERLAY (design 1.4, 3.1: the other half of the planned change; b7f73dab, patch/filter-overlay-channels, moved to Plus on
+# jhubert_custom). Old s01 (2a549e2a FilterFeature.cpp:29-33, its overlay-only drop flag): a feed-only drop on a channel the
+# owner hasn't stored still reached the later features, so the trace listener heard the packet (heard=1). New Minimal
+# stops it at the filter (heard=0). Everything else on the pkt line is the same: only lines where relayed is the same on both
+# sides count here (a line where relayed moved too is part of its cause, card 10a-5e). 15 pairs: 14 inside units with a cause (pause 1 unit, 8 pairs; unadded and
+# unadded-let-through 3 units, 6 pairs) and 1 in fuzz-083071, which has no cause of its own.
+
+[overlay-old]
+trees = s01
+side = <
+match = ^\S+ pkt .* relayed=\d+ heard=1$
+in-units = yes
+pair = heard=\d
+with = overlay-new
+count = 15
+why = OVERLAY's other half (design 1.4/3.1; b7f73dab moved to Plus, patch/filter-overlay-channels to jhubert_custom): old s01 let a feed-only drop on an unstored channel go on to the later features (heard=1)
+
+[overlay-new]
+trees = s01
+side = >
+match = ^\S+ pkt .* relayed=\d+ heard=0$
+in-units = yes
+count = 15
+why = new Minimal stops that packet at the filter (heard=0); Plus keeps the old behaviour

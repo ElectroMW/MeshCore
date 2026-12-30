@@ -4,6 +4,8 @@
 
 #if NOC_HAS_FILTER
 #include "FilterFeature.h"
+#include "NocRules.h"
+#include "NocFilterSchema.h"   // NOC_HOST_JH2, used below
 #include "FilterTestHelpers.h"
 #include "KeyedChannel.h"
 #include "../test_packet_filter/RegionMapStub.cpp"
@@ -12,13 +14,36 @@ RepeaterFeature& relayProtection();
 RepeaterFeature& trafficFeature();
 static bool filterFirst = false;
 bool withDale = false;   // test_noc_dale.cpp
+
+#if !NOC_HOST_JH2
+// A feature after the filter that reads #far, as the bot does (card 10a-5c, OVERLAY). It counts the
+// group packets on #far that reach it.
+struct LaterFeature : RepeaterFeature {
+  int heardFar = 0;
+  uint8_t farSecret[sizeof(mesh::GroupChannel::secret)] = {};
+  bool onGroupData(mesh::Packet*, uint8_t, const mesh::GroupChannel& channel, uint8_t*, size_t) override {
+    if (memcmp(channel.secret, farSecret, sizeof(farSecret)) == 0) heardFar++;
+    return true;
+  }
+};
+static LaterFeature& laterFeature() { static LaterFeature f; return f; }
+#endif
 // Stands in for RepeaterFeatureList.cpp. Its order is checked in ../test_noc.
 void addRepeaterFeatures(RepeaterFeatures& features) {
-  if (filterFirst) features.add(filterFeature());
+  if (filterFirst) {
+    features.add(nocNamesFeature());
+    features.add(filterFeature());
+  }
   features.add(nocFeature());
   if (withDale) features.add(relayProtection());
-  if (!filterFirst) features.add(filterFeature());
+  if (!filterFirst) {
+    features.add(nocNamesFeature());
+    features.add(filterFeature());
+  }
   if (withDale) features.add(trafficFeature());
+#if !NOC_HOST_JH2
+  features.add(laterFeature());
+#endif
 }
 
 namespace {
@@ -50,7 +75,7 @@ TEST(NocFilterLink, CapsReportSchema01AndItsFields) {
   Joined r;
   const std::string caps = r.run("noc caps");
   EXPECT_EQ(caps.find("NOC schemas=01"), 0u) << caps;
-  EXPECT_EQ(r.caps("fields"), "1D");
+  EXPECT_EQ(r.caps("fields"), "1E");
   EXPECT_EQ(r.caps("fw"), NOC_FIRMWARE_VERSION);
   EXPECT_NE(r.run("noc").find("schemas 1;"), std::string::npos);
   EXPECT_EQ(r.run("noc rules"), "NOC has no active rules");
@@ -72,79 +97,7 @@ TEST(NocFilterLink, FeedRulesActInTheRepeatersOwnFilterInEitherOrder) {
   filterFirst = false;
 }
 
-TEST(NocFilterLink, AFreshPartPassesThePauseAndNothingElseDoes) {
-  Joined r;
-  const uint32_t now = r.mesh.clock.now;
-  ASSERT_EQ(r.run("filter pause on"), "OK - forwarding pause on");
-  auto chat = nocPacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
-  EXPECT_FALSE(r.features.allowForward(&chat));
-  EXPECT_TRUE(r.hear(now));
-  EXPECT_FALSE(r.hear(now));                                         // a replay
-  EXPECT_EQ(r.caps("last"), "replay");
-  EXPECT_FALSE(r.hear(now - mesh::noc::MaxPartAgeSeconds - 1));      // too old
-  EXPECT_FALSE(r.hear(now + mesh::noc::MaxPartAheadSeconds + 1));    // too new
-  auto stranger = nocPacket();
-  EXPECT_FALSE(r.receive(stranger, NocSigner(10).part(now + 1)));    // not trusted
-  EXPECT_TRUE(r.hear(now + 1, {3, 1, 0xC3, 0xB2, 0xA1, 0x13}));      // for another node: carried
-  EXPECT_EQ(r.caps("last"), "notarget");
-}
-
-TEST(NocFilterLink, ThePauseExemptionEndsWithThePacket) {
-  Joined r;
-  r.run("filter pause on");
-  auto part = nocPacket();
-  auto data = r.publisher.part(r.mesh.clock.now);
-  auto other = nocPacket();
-  // Cleared after a packet. The pool reuses packet objects, so the address may come back.
-  r.features.beforeReceive(&part);
-  r.features.onGroupData(&part, PAYLOAD_TYPE_GRP_DATA, r.channel, data.data(), data.size());
-  EXPECT_TRUE(r.features.allowForward(&part));
-  EXPECT_FALSE(r.features.allowForward(&other));
-  r.features.afterReceive(&part);
-  EXPECT_FALSE(r.features.allowForward(&part));
-  // And before one.
-  data = r.publisher.part(r.mesh.clock.now + 1);
-  r.features.onGroupData(&part, PAYLOAD_TYPE_GRP_DATA, r.channel, data.data(), data.size());
-  EXPECT_TRUE(r.features.allowForward(&part));
-  r.features.beforeReceive(&part);
-  EXPECT_FALSE(r.features.allowForward(&part));
-  r.features.afterReceive(&part);
-}
-
-TEST(NocFilterLink, WithTheClockUnsetTheFeedPassesThePauseAndAppliesNothing) {
-  Joined r;
-  const uint32_t revision = r.mesh.clock.now;
-  r.mesh.clock.now = 1715770351;
-  r.run("filter pause on");
-  EXPECT_TRUE(r.hear(revision));
-  EXPECT_EQ(r.caps("last"), "noclock");
-  EXPECT_EQ(r.run("noc rules"), "NOC has no active rules");
-}
-
-TEST(NocFilterLink, TheNocKeyComesFirstWhetherPausedOrNot) {
-  Joined r;
-  // Another channel with the NOC channel's tag byte.
-  char spec[65];
-  uint8_t secret[32], length, tag;
-  bool found_key = false;
-  for (unsigned i = 1; i < 0x10000 && !found_key; ++i) {
-    snprintf(spec, sizeof(spec), "%04x%028x", i, 1u);
-    ASSERT_TRUE(parseChannelSpec(spec, secret, &length, &tag));
-    found_key = tag == r.channel.hash[0];
-  }
-  ASSERT_TRUE(found_key);
-  ASSERT_EQ(r.run(std::string("filter chan add same ") + spec).substr(0, 2), "OK");
-  for (const char* pause : {"filter pause off", "filter pause on"}) {
-    r.run(pause);
-    mesh::GroupChannel found[4];
-    ASSERT_EQ(r.channelsFor(found), 2) << pause;
-    EXPECT_EQ(memcmp(found[0].secret, r.channel.secret, 32), 0) << pause;
-    EXPECT_EQ(memcmp(found[1].secret, secret, 32), 0) << pause;
-  }
-  EXPECT_EQ(r.run("filter chan del same").substr(0, 2), "OK");
-}
-
-TEST(NocFilterLink, ChanhashReachesTheFilterAtStartAndFromTheCommand) {
+TEST(NocFilterLink, ChanhashReachesTheCoreAtStartAndFromTheCommand) {
   auto settings = v100Settings(NocSigner(9).key);
   settings.resize(436);
   settings[419] = 0;   // v1.0.0's default: off
@@ -152,13 +105,14 @@ TEST(NocFilterLink, ChanhashReachesTheFilterAtStartAndFromTheCommand) {
   mesh::Utils::sha256(check, sizeof(check), settings.data(), settings.size());
   settings.insert(settings.end(), check, check + sizeof(check));
   Joined r(settings);
-  EXPECT_FALSE(r.filter.nocChannelHashEnabled());
+  const NocRules& core = *static_cast<NocRules*>(nocFilterAttach());   // the core keeps and applies it
+  EXPECT_FALSE(core.channelHashEnabled());
   EXPECT_EQ(r.run("noc chanhash on"), "OK");
-  EXPECT_TRUE(r.filter.nocChannelHashEnabled());
+  EXPECT_TRUE(core.channelHashEnabled());
   EXPECT_EQ(r.run("noc chanhash off"), "OK");
-  EXPECT_FALSE(r.filter.nocChannelHashEnabled());
+  EXPECT_FALSE(core.channelHashEnabled());
   EXPECT_EQ(r.run("noc reset"), "OK");
-  EXPECT_TRUE(r.filter.nocChannelHashEnabled());
+  EXPECT_TRUE(core.channelHashEnabled());
 }
 
 TEST(NocFilterLink, TheOwnersRulesStillApplyToTheFeed) {
@@ -167,6 +121,33 @@ TEST(NocFilterLink, TheOwnersRulesStillApplyToTheFeed) {
   EXPECT_FALSE(r.hear(r.mesh.clock.now));     // not relayed, although it is fresh
   EXPECT_EQ(r.caps("last"), "applied");       // the rules in it still arrived
 }
+
+#if !NOC_HOST_JH2
+// Minimal, OVERLAY's other half (design 1.4, 3.1): a feed block with no channel in it (type=txt) drops a group text on a
+// channel the owner hasn't stored, and the filter stops it there. The old tree (2a549e2a FilterFeature.cpp)
+// left it for the features after the filter; that moved to Plus, whose test is test_filtering_slice.cpp
+// OnlyASourceDropOnAnUnstoredChannelIsLeftForOtherFeatures.
+TEST(NocFilterLink, OnMinimalAFeedDropOnAnUnstoredChannelStopsAtTheFilter) {
+  Joined r;
+  ASSERT_EQ(r.run("filter chan add #test").substr(0, 2), "OK");
+  ASSERT_EQ(r.run("filter chan list").find("#far"), std::string::npos);   // Public and #test are stored, #far is not
+  r.setChannel("#far");
+  LaterFeature& later = laterFeature();
+  later.heardFar = 0;
+  memcpy(later.farSecret, r.channel.secret, sizeof(later.farSecret));
+  auto text = makeGroupText("Alice", "hello");
+  auto packet = nocPacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  EXPECT_TRUE(r.receive(packet, std::vector<uint8_t>(text.data, text.data + text.len)));   // before the feed: relayed
+  EXPECT_EQ(later.heardFar, 1);
+  r.setChannel("#noc");
+  ASSERT_TRUE(r.hear(r.mesh.clock.now, {0, 10, 0xE3, 8, 0x03, 8, 2, 0x20, 0, 0x0D, 1, 0x30}));   // type=txt, no channel field
+  ASSERT_EQ(r.caps("last"), "applied");
+  r.setChannel("#far");
+  auto far = nocPacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  EXPECT_FALSE(r.receive(far, std::vector<uint8_t>(text.data, text.data + text.len)));   // not relayed
+  EXPECT_EQ(later.heardFar, 1);                                                          // and the later feature wasn't called
+}
+#endif
 }  // namespace
 
 #else

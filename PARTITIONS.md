@@ -32,6 +32,18 @@ On some ESP32 boards, 0.3.2 and 0.3.3 put on over USB used a different layout. *
 this firmware or standard MeshCore, loses the identity and settings, so save the key and settings first if you must use it.
 <!-- bbn-0.3.x:end -->
 
+## Board notes
+
+- **Station G2 and Station G3 (ESP32) repeaters** are built with `-fno-exceptions` and
+  `-mno-target-align`, and the whole Station G2 and G3 range with `NO_RGB_LED`, which
+  leaves out the framework's driver for an RGB LED these boards don't have
+  ([`NoRgbLed.cpp`](src/helpers/NoRgbLed.cpp)). Nothing is dropped: nothing here uses C++
+  exceptions, and the boards have no RGB LED. Measured on the Station G2 logging ESP-NOW
+  bridge: about 94 KB smaller in all (Minimal build), of which about 13 KB is from
+  `-mno-target-align` and `NO_RGB_LED`. On the core alone, without the filter, these
+  settings make that build about 85 KB smaller (-85,436 bytes). That keeps the Wi-Fi update inside stock's 1,310,720-byte firmware
+  area. All three builds (BBN Brew, Plus and Minimal) have it.
+
 ## For people who build their own
 
 - The smallest firmware area is 1,310,720 bytes (`default.csv`), with the settings at

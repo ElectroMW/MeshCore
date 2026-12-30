@@ -1,23 +1,10 @@
 #include "NocFilterLink.h"
 
-#if NOC_HAS_FILTER
-#include "FilterFeature.h"
-#include "NocFilterSchema.h"
-
-NocFeedRules* nocFilterAttach() {
-  static NocFilterSchema schema(filterRules());
-  schema.begin();
-  return &schema;
-}
-bool nocFilterSpamFeed() { return filterRules().spamFeedEnabled(); }
-void nocFilterSetChannelHash(bool on) { filterRules().setNocChannelHashEnabled(on); }
-void nocFilterAllowPart(const mesh::Packet* packet) { filterRules().allowAuthenticatedManagementForward(packet); }
-
-#else
+// In a build with the packet filter, its adapter defines these (NocFilterSchema.cpp, on
+// noc_schema1). Without one, there is no host: the feed is still relayed and no rule applies.
+#if !NOC_HAS_FILTER
 
 NocFeedRules* nocFilterAttach() { return nullptr; }
-bool nocFilterSpamFeed() { return false; }
 void nocFilterSetChannelHash(bool) {}
-void nocFilterAllowPart(const mesh::Packet*) {}
 
 #endif

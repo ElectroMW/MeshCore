@@ -30,6 +30,7 @@ struct Probe : public RepeaterFeature {
   X(powerFeature) \
   X(deadPairFeature) \
   X(relayProtection)   /* before anything that saves airtime */ \
+  X(nocNamesFeature)   /* the NOC's: directly above the filter, hears every group text it reads */ \
   X(filterFeature)     /* decides before airtime control counts */ \
   X(trafficFeature) \
   X(clockFeature) \

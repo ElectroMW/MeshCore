@@ -569,10 +569,23 @@ TEST_F(FilterTest, SpamExplicitForwardRuleWins) {
   EXPECT_EQ(filter.getSpamScored(), 20u);   // still observed, so history stays complete
 }
 
-TEST_F(FilterTest, SpamFilterOffSkipsScoring) {
+// Jason's #71, Sam's "ii" (card 10a-6b): `filter off` stops the owner's rules and a source's
+// (the NOC's) only. The scorer follows its own switch. Was SpamFilterOffSkipsScoring.
+TEST_F(FilterTest, SpamFilterOffStillScoresAndDrops) {
+  warmSpam(filter, fs);
   cli(filter, "spam drop");
   filter.setEnabled(false);
-  spamBurst(filter, FILTER_ACT_ALLOW);
+  EXPECT_GT(spamBurst(filter, FILTER_ACT_DROP), 0);
+  EXPECT_EQ(filter.getSpamScored(), 20u);
+  EXPECT_GT(filter.getSpamDrops(), 0u);
+}
+
+// ...and its own switch is what stops it, filter on or off.
+TEST_F(FilterTest, SpamOffStopsTheScorerWithTheFilterOff) {
+  warmSpam(filter, fs);
+  cli(filter, "spam off");
+  filter.setEnabled(false);
+  EXPECT_EQ(spamBurst(filter, FILTER_ACT_ALLOW), 0);
   EXPECT_EQ(filter.getSpamScored(), 0u);
 }
 
@@ -800,11 +813,73 @@ TEST_F(FilterTest, FlowExplicitForwardRuleAndAllowlistWin) {
   EXPECT_EQ(flowFlood(filter, 26u * 3600u * 1000u + 1200000), 0);
 }
 
-TEST_F(FilterTest, FlowFilterOffObservesNothing) {
+// #71 "ii" (card 10a-6b): the flow guard keeps its own switch when the filter is off.
+// Was FlowFilterOffObservesNothing.
+TEST_F(FilterTest, FlowFilterOffStillHolds) {
   cli(filter, "flow hold");
+  filter.setEnabled(false);
+  EXPECT_GT(flowFlood(filter, 27u * 3600u * 1000u), 200);
+  EXPECT_GT(filter.flowGuard().flowCount(), 0);
+}
+
+TEST_F(FilterTest, FlowOffStopsTheGuardWithTheFilterOff) {
+  cli(filter, "flow off");
   filter.setEnabled(false);
   EXPECT_EQ(flowFlood(filter, 27u * 3600u * 1000u), 0);
   EXPECT_EQ(filter.flowGuard().flowCount(), 0);
+}
+
+// The store still offers its keys while the guard or the scorer runs, so a group
+// packet is read as it is with the filter on, not judged as unreadable.
+TEST_F(FilterTest, FilterOffStillOffersKeysToTheScorerAndTheGuard) {
+  const uint8_t hash = filter.getChannel(storeIdx(filter, "Public"))->hash;
+  mesh::GroupChannel found[4];
+  filter.setEnabled(false);
+  cli(filter, "spam off");
+  cli(filter, "flow off");
+  EXPECT_EQ(filter.searchChannelsByHash(&hash, found, 4), 0);   // all off: as stock
+  cli(filter, "flow flag");
+  EXPECT_EQ(filter.searchChannelsByHash(&hash, found, 4), 1);
+  cli(filter, "flow off");
+  cli(filter, "spam shadow");
+  EXPECT_EQ(filter.searchChannelsByHash(&hash, found, 4), 1);
+}
+
+namespace {
+// A source (the NOC's place) with one rule that drops everything.
+struct DropEverything : FilterRuleSource {
+  FilterRule rule;
+  int passes = 0;
+  DropEverything() { memset(&rule, 0, sizeof(rule)); rule.enabled = true; rule.action = FILTER_ACT_DROP; }
+  int count(uint64_t) override { passes++; return 1; }
+  FilterRule* at(int) override { return &rule; }
+  bool alsoMatches(int, PacketHashCache&, const FilterMessage*, uint64_t) override { return true; }
+};
+}  // namespace
+
+// #71 "ii": what `filter off` does stop. The owner's rules and a source's, in both passes,
+// while the scorer and the guard run on.
+TEST_F(FilterTest, FilterOffStopsTheOwnersAndASourcesRulesOnly) {
+  cli(filter, "flow hold");
+  cli(filter, "spam shadow");
+  expectOk(filter, "add type=advert");
+  expectOk(filter, "add chan=Public text=hello");
+  DropEverything noc;
+  filter.setRuleSource(&noc);
+  auto advert = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT, 40);
+  auto req = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ);
+  EXPECT_EQ(filter.checkPacket(&advert, 0, nullptr), FILTER_ACT_DROP);   // the owner's rule
+  EXPECT_EQ(filter.checkPacket(&req, 0, nullptr), FILTER_ACT_DROP);      // the source's
+  EXPECT_EQ(spamMsg(filter, "Alice", "hello all", 1000000, 1), FILTER_ACT_DROP);
+  filter.setEnabled(false);
+  noc.passes = 0;
+  const uint32_t scored = filter.getSpamScored();
+  EXPECT_EQ(filter.checkPacket(&advert, 0, nullptr), FILTER_ACT_ALLOW);
+  EXPECT_EQ(filter.checkPacket(&req, 0, nullptr), FILTER_ACT_ALLOW);
+  EXPECT_EQ(spamMsg(filter, "Alice", "hello all", 1020000, 2), FILTER_ACT_ALLOW);
+  EXPECT_EQ(noc.passes, 0);                               // the source is not even asked
+  EXPECT_EQ(filter.getSpamScored(), scored + 1);          // the scorer still read it
+  filter.setRuleSource(nullptr);
 }
 
 TEST_F(FilterTest, SrcMatchesTheSourceHashOfDatagrams) {
@@ -951,6 +1026,30 @@ TEST_F(FilterTest, SrcNameIsExactAndCaseSensitive) {
   expectOk(filter, "replace 0 srcname=^S.*$");
   EXPECT_EQ(contentCheck(filter, pkt, "Public", "^S.*$", "x"), FILTER_ACT_DROP);
   EXPECT_EQ(contentCheck(filter, pkt, "Public", "Spam", "x"), FILTER_ACT_ALLOW);
+}
+
+// case=any: srcname= ignores capitals as sender= and text= patterns do (card 10a-6c), after the
+// look-alike folding, against a name written in lowercase. It is the rule's sender condition.
+TEST_F(FilterTest, SrcNameWithCaseAnyIgnoresCapitals) {
+  expectOk(filter, "add chan=Public srcname=spam case=any");
+  EXPECT_EQ(cli(filter, "list"), "0: drop chan=Public srcname=spam case=any");
+  mesh::Packet pkt;
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "spam", "buy"), FILTER_ACT_DROP);
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "SPAM", "buy"), FILTER_ACT_DROP);
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "Sp\xD0\x90M", "buy"), FILTER_ACT_DROP);   // Cyrillic A, then a capital
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "\xEF\xBC\xB3pam", "buy"), FILTER_ACT_DROP);   // fullwidth S
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "Spammer", "buy"), FILTER_ACT_ALLOW);   // still the whole name
+  EXPECT_EQ(filter.getRule(0)->hits, 4u);
+  // As with patterns: the name is written in lowercase, and srcname= alone is enough.
+  EXPECT_EQ(cli(filter, "add srcname=Spam case=any"), "Err - value: case=any patterns must be lowercase");
+  EXPECT_EQ(cli(filter, "add srcname=Sp\xD0\x90m case=any"), "Err - value: case=any patterns must be lowercase");
+  expectOk(filter, "add srcname=bot case=any text=^ad");
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "BOT", "ad 1"), FILTER_ACT_DROP);
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "BOT", "AD 1"), FILTER_ACT_DROP);
+  // Without case=any it stays exact.
+  expectOk(filter, "replace 0 chan=Public srcname=spam");
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "SPAM", "buy"), FILTER_ACT_ALLOW);
+  EXPECT_EQ(contentCheck(filter, pkt, "Public", "spam", "buy"), FILTER_ACT_DROP);
 }
 
 // The spam scorer's look-alike folding, applied to the name on both sides.
@@ -1314,4 +1413,30 @@ TEST_F(FilterTest, AllowlistRecipeEndToEnd) {
   EXPECT_EQ(check(rebooted, makeAnonReq(B, KEY_S)), FILTER_ACT_FORWARD);
   EXPECT_EQ(check(rebooted, makeDatagram(FLOOD, PAYLOAD_TYPE_TXT_MSG, B, 0x77)), FILTER_ACT_DROP);
   EXPECT_EQ(check(rebooted, makePacket(DIRECT, PAYLOAD_TYPE_ACK, 6, 1, 1)), FILTER_ACT_FORWARD);
+}
+
+// Review F12 (10a-5/6 review): a protected packet (setAdminPacket: a verified NOC or fleet
+// message) is neither scored nor held with `filter off`, while the scorer drops and the guard holds.
+TEST_F(FilterTest, ProtectedPacketIsNeitherScoredNorHeldWithTheFilterOff) {
+  warmSpam(filter, fs);
+  cli(filter, "spam drop");
+  cli(filter, "flow hold");
+  filter.setEnabled(false);
+  ASSERT_GT(flowFlood(filter, 27u * 3600u * 1000u), 200);      // the guard holds with the filter off
+  const uint32_t held = filter.flowGuard().heldPackets();
+  filter.setAdminPacket(true);
+  EXPECT_EQ(flowPkt(filter, g_mock_millis + 1000, 0xF1, 0x22, 6, 3, true), FILTER_ACT_ALLOW);
+  filter.setAdminPacket(true);
+  EXPECT_EQ(flowPkt(filter, g_mock_millis + 1000, 0xF1, 0x22, 6, 5, false), FILTER_ACT_ALLOW);   // unread too
+  EXPECT_EQ(filter.flowGuard().heldPackets(), held);
+  filter.endReceive();
+  EXPECT_EQ(flowPkt(filter, g_mock_millis + 1000, 0xF1, 0x22, 6, 4, true), FILTER_ACT_DROP);       // unprotected: held
+  filter.endReceive();
+  cli(filter, "flow off");
+  const uint32_t scored = filter.getSpamScored();
+  filter.setAdminPacket(true);
+  EXPECT_EQ(spamBurst(filter, FILTER_ACT_ALLOW, g_mock_millis + 100000), 0);
+  EXPECT_EQ(filter.getSpamScored(), scored);
+  filter.endReceive();
+  EXPECT_GT(spamBurst(filter, FILTER_ACT_DROP, g_mock_millis + 1000000, 3), 0);                     // unprotected: scored
 }

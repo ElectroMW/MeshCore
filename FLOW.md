@@ -10,7 +10,8 @@ It sits beside the [spam scorer](./SPAM.md), which judges how a single message
 is sent. The scorer catches a campaign from its first messages; the flow guard
 catches volume that the scorer cannot read or does not recognise. It is part
 of the [packet filter](./FILTER.md): commands live under `filter flow`, and
-the filter must be on for the guard to run.
+the guard has its own switch: `filter off` turns off rules only, and the guard
+goes on flagging or holding as `filter flow` is set. Send `filter flow off` to stop it.
 
 ---
 

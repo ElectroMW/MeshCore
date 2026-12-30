@@ -19,15 +19,13 @@ namespace {
 typedef std::vector<uint8_t> Bytes;
 
 // Stands in for the NOC: asks for a spam policy, as an E1 record would.
-struct FakeOverlay : FilterRuleOverlay {
+// It has no rules of its own, and is set as the rule source too, as the NOC is.
+struct FakeOverlay : FilterRuleSource, FilterPolicySource {
   uint8_t mode = SPAM_MODE_OFF, threshold = 0;
   int cleared = 0;
-  int ruleCount(uint64_t) override { return 0; }
-  FilterRule* ruleAt(int) override { return nullptr; }
-  uint16_t publisherBit(int) const override { return 0; }
-  bool matchesChannel(int, const mesh::GroupChannel&) override { return false; }
-  bool matchesVerifiedOrigin(int, const uint8_t*) const override { return false; }
-  bool admitsAdvert(int, const uint8_t*, uint64_t) override { return false; }
+  int count(uint64_t) override { return 0; }
+  FilterRule* at(int) override { return nullptr; }
+  bool alsoMatches(int, PacketHashCache&, const FilterMessage*, uint64_t) override { return false; }
   void applySpamPolicy(uint64_t, uint8_t& m, uint8_t& t) const override {
     if (mode) m = mode;
     if (threshold) t = threshold;
@@ -57,7 +55,7 @@ struct Node {
   RepeaterFeature& filter_f = filterFeature();
   RepeaterFeature& traffic_f = trafficFeature();
   FilterRules& filter = filterRules();
-  Node() { g_mock_millis = 1000; filter.setForwardingPaused(false, 1000); start(); }
+  Node() { g_mock_millis = 1000; start(); }   // card 10a-6b: no forwarding pause in this build (BBN only)
   ~Node() { wipe(); }
   void wipe() {   // the features are single instances, so put back what a test changed
     for (const char* c : { "qos off", "req off", "req threshold 90", "req budget 30", "filter clear", "filter spam default",
@@ -66,7 +64,7 @@ struct Node {
     start();
   }
   void start() {
-    filter.setRuleOverlay(nobody);
+    filter.setRuleSource(&nobody); filter.setPolicySource(&nobody);
     store.reset(new ForkConfig);
     filter_f.setup(mesh, *store);
     traffic_f.setup(mesh, *store);
@@ -77,7 +75,9 @@ struct Node {
   void restart() { settle(); start(); }
   void settle() {
     for (int i = 0; i < 20; i++) { g_mock_millis += 1000; loop(); }
+#if FORK_HAS_SAVE_REPORT   // card 10a-6b: savePending() comes with fix/settings-damage (BBN)
     EXPECT_FALSE(store->savePending());
+#endif
   }
   void loop() { store->loop(&fs); filter_f.loop(&fs); traffic_f.loop(&fs); }
   std::string cmd(const char* c) {
@@ -123,7 +123,7 @@ Bytes group(NativeFS& fs, uint16_t id) { return fields(fs.files[FORK_CFG_FILE], 
 
 TEST(SpamOwner, NothingChangesUntilTheOwnerLetsTheFeedIn) {
   FilterRules f; FakeOverlay noc;
-  f.setRuleOverlay(noc);
+  f.setRuleSource(&noc); f.setPolicySource(&noc);
   noc.mode = SPAM_MODE_DROP; noc.threshold = 60;
   EXPECT_FALSE(f.spamFeedEnabled());
   EXPECT_POLICY(f, SPAM_MODE_OFF, 90);
@@ -146,7 +146,7 @@ TEST(SpamOwner, EveryChoiceOfModeBeatsEveryNocPolicyInEitherOrder) {
         for (bool noc_first : { false, true }) {
           SCOPED_TRACE(testing::Message() << words[own] << " noc " << noc_mode << "/" << noc_threshold << " first " << noc_first);
           FilterRules f; FakeOverlay noc;
-          f.setRuleOverlay(noc);
+          f.setRuleSource(&noc); f.setPolicySource(&noc);
           cli(f, "spam feed on");
           if (noc_first) { noc.mode = noc_mode; noc.threshold = noc_threshold; f.loop(&scratch_fs); }
           cli(f, (std::string("spam ") + words[own]).c_str());
@@ -163,7 +163,7 @@ TEST(SpamOwner, EveryChoiceOfModeBeatsEveryNocPolicyInEitherOrder) {
 TEST(SpamOwner, AThresholdChosenAloneHoldsWhenTheNocTurnsTheScorerOn) {
   for (bool noc_first : { false, true }) {
     FilterRules f; FakeOverlay noc;
-    f.setRuleOverlay(noc);
+    f.setRuleSource(&noc); f.setPolicySource(&noc);
     cli(f, "spam feed on");
     if (noc_first) { noc.mode = SPAM_MODE_DROP; noc.threshold = 40; EXPECT_POLICY(f, SPAM_MODE_DROP, 40); }
     cli(f, "spam threshold 95");
@@ -175,7 +175,7 @@ TEST(SpamOwner, AThresholdChosenAloneHoldsWhenTheNocTurnsTheScorerOn) {
 
 TEST(SpamOwner, WhenThePolicyEndsTheOwnersSettingsAreBack) {
   FilterRules f; FakeOverlay noc;
-  f.setRuleOverlay(noc);
+  f.setRuleSource(&noc); f.setPolicySource(&noc);
   cli(f, "spam feed on");
   noc.mode = SPAM_MODE_SHADOW; noc.threshold = 40;
   EXPECT_POLICY(f, SPAM_MODE_SHADOW, 40);
@@ -187,7 +187,7 @@ TEST(SpamOwner, WhenThePolicyEndsTheOwnersSettingsAreBack) {
 
 TEST(SpamOwner, AnOverlayCannotAnswerNonsense) {
   FilterRules f; FakeOverlay noc;
-  f.setRuleOverlay(noc);
+  f.setRuleSource(&noc); f.setPolicySource(&noc);
   cli(f, "spam feed on");
   noc.mode = 7; noc.threshold = 101;
   EXPECT_POLICY(f, SPAM_MODE_OFF, 90);
@@ -199,18 +199,18 @@ TEST(SpamOwner, TheChoiceSurvivesARestartAndCanBeGivenUp) {
   n.cmd("filter spam feed on");
   n.cmd("filter spam off");             // chosen, though it is also the default
   n.restart();
-  n.filter.setRuleOverlay(noc);
+  n.filter.setRuleSource(&noc); n.filter.setPolicySource(&noc);
   EXPECT_TRUE(n.filter.spamFeedEnabled());
   EXPECT_POLICY(n.filter, SPAM_MODE_OFF, 90);
   EXPECT_EQ(n.cmd("filter spam feed"), "spam feed on; effective off; threshold 90; you set the mode, so the feed changes nothing");
   EXPECT_EQ(n.cmd("filter spam default"), "OK - spam off; threshold 90; not set by you");
   EXPECT_POLICY(n.filter, SPAM_MODE_DROP, 40);
   n.restart();
-  n.filter.setRuleOverlay(noc);
+  n.filter.setRuleSource(&noc); n.filter.setPolicySource(&noc);
   EXPECT_POLICY(n.filter, SPAM_MODE_DROP, 40);   // still not chosen
   n.cmd("filter spam threshold 88");
   n.restart();
-  n.filter.setRuleOverlay(noc);
+  n.filter.setRuleSource(&noc); n.filter.setPolicySource(&noc);
   EXPECT_POLICY(n.filter, SPAM_MODE_DROP, 88);
 }
 
@@ -282,6 +282,31 @@ TEST(Traffic, ABudgetIsEnforcedOnlyInDropModeAndNeverOnProtectedOrDirectPackets)
   EXPECT_EQ(refused(direct), 0);
   n.mesh.protect = true;
   EXPECT_EQ(refused(req), 0);
+}
+
+// #71 "ii" (card 10a-6b): request limits and airtime control keep their own switches when
+// the owner turns the filter off, and each switch still turns its own off.
+TEST(Traffic, FilterOffLeavesRequestLimitsAndAirtimeControlOnTheirOwnSwitches) {
+  Node n;
+  EXPECT_EQ(n.cmd("filter off"), "OK - filter off");
+  auto req = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_REQ);
+  req.payload[0] = 0x42; req.payload[1] = 0x77;
+  auto refused = [&]() { int k = 0; for (int i = 0; i < 12; i++) k += !n.forwards(req); return k; };
+  n.cmd("req budget 2"); n.cmd("req threshold 100"); n.cmd("req drop");
+  EXPECT_GE(refused(), 8);
+  n.cmd("req reset"); n.cmd("req off");
+  EXPECT_EQ(refused(), 0);
+
+  n.cmd("qos active");
+  n.busy(60, 900);
+  ASSERT_NE(n.cmd("qos").find("L2 busy"), std::string::npos) << n.cmd("qos");
+  auto relay = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT, 32, 1, 21);
+  relay.path[20] = n.mesh.self_id.pub_key[0];
+  EXPECT_EQ(n.traffic_f.relayDelayFactor(&relay), QOS_DELAY_MULT);
+  n.cmd("qos off");
+  EXPECT_EQ(n.traffic_f.relayDelayFactor(&relay), 1);
+  EXPECT_TRUE(n.traffic_f.beforeTransmit(&relay));
+  n.cmd("filter on");
 }
 
 // How many of 30 requests from one sender pass, on a channel busy enough for level 2.
@@ -428,7 +453,7 @@ TEST(SettingsFiles, OneFromTodaysSchema02LoadsWithoutLoss) {
   EXPECT_EQ(n.cmd("filter").substr(0, 42), "on; rules 6/32; chans 2/32; ratelimit adve");
   EXPECT_EQ(f.getAdvertRatelimit(), 36);
   EXPECT_NE(f.findChannel("#ops"), nullptr);
-  EXPECT_EQ(f.forwardingKeyCount(), 1);
+  // card 10a-6b: the file's forwarding key is the pause's (BBN only); this build skips it
   EXPECT_EQ(f.getSpamMode(), SPAM_MODE_SHADOW);
   EXPECT_EQ(f.getSpamThreshold(), 70);
   EXPECT_TRUE(f.spamFeedEnabled());
@@ -458,7 +483,9 @@ TEST(SettingsFiles, OneFromTodaysSchema02LoadsWithoutLoss) {
     EXPECT_EQ(it->second, g.second) << "group " << g.first;
   }
   auto fa = fields(before.find(1)->second), fb = fields(after.find(1)->second);
-  for (uint16_t id : { 1, 3, 5, 6, 7, 0x8000, 0x8001 }) {
+  // card 10a-6b: 0x8000 (the pause's forwarding key) is BBN's; this build doesn't keep it
+  EXPECT_EQ(fb.count(0x8000), 0u);
+  for (uint16_t id : { 1, 3, 5, 6, 7, 0x8001 }) {
     ASSERT_EQ(fa.count(id), fb.count(id)) << id;
     for (auto a = fa.lower_bound(id), b = fb.lower_bound(id); a != fa.upper_bound(id); ++a, ++b) EXPECT_EQ(a->second, b->second) << id;
   }
@@ -524,6 +551,9 @@ TEST(LearnedFiles, RoomIsKeptForTheSettings) {
   EXPECT_TRUE(learnedFits(need - 28, 0, 8208, 28, 1584));        // the settings' own blocks are reused by a save
 }
 
+// card 10a-6b: only a build whose settings store reports failed saves (fix/settings-damage,
+// BBN) makes room this way (design 10a §5.4).
+#if FORK_HAS_SAVE_REPORT
 TEST(LearnedFiles, NamesAreRemovedWhenTheSettingsCannotBeSaved) {
   Node n;
   n.cmd("filter spam shadow");
@@ -539,6 +569,16 @@ TEST(LearnedFiles, NamesAreRemovedWhenTheSettingsCannotBeSaved) {
   EXPECT_FALSE(n.store->savePending());
   EXPECT_GE(n.filter.spamNamesNextSaveS(), 3600u);   // and it stays away for a good while
 }
+#else
+// Review F13: on a build without a save report these two checks cannot run. Say so in
+// the suite's own count (as skipped) instead of leaving them silently out.
+TEST(LearnedFiles, NamesAreRemovedWhenTheSettingsCannotBeSaved) {
+  GTEST_SKIP() << "FORK_HAS_SAVE_REPORT is 0: this build's settings store reports no failed saves";
+}
+TEST(LearnedFiles, EverySettleChecksNoSaveIsPending) {
+  GTEST_SKIP() << "FORK_HAS_SAVE_REPORT is 0: savePending() does not exist, so settle() cannot check it";
+}
+#endif
 
 // Counts the times the name memory's file is written, by watching what is in it.
 struct NameWrites {
@@ -553,7 +593,7 @@ struct NameWrites {
 
 TEST(LearnedFiles, ASpamLeaseThatKeepsLapsingDoesNotKeepWritingTheNames) {
   Node n; FakeOverlay noc;
-  n.filter.setRuleOverlay(noc);
+  n.filter.setRuleSource(&noc); n.filter.setPolicySource(&noc);
   n.cmd("filter spam feed on");
   NameWrites w{ n, {} };
   mesh::GroupChannel chan;

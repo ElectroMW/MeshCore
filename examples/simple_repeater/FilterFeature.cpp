@@ -14,20 +14,33 @@ public:
   FilterRules _filter;
 private:
   MyMesh* _mesh = NULL;
+#if FORK_HAS_SAVE_REPORT
   ForkConfig* _store = NULL;
   int _failed_saves = 0;
-  uint32_t airtime(const mesh::Packet* p) { return _filter.isEnabled() ? _mesh->getEstAirtimeFor(p) : 0; }
+#endif
+  // Whatever can bill airtime: with the rules off the scorer and the flow guard may still act.
+  uint32_t airtime(const mesh::Packet* p) { return _filter.needsAirtime() ? _mesh->getEstAirtimeFor(p) : 0; }
 public:
-  void setup(MyMesh& mesh, ForkConfig& store) override { _mesh = &mesh; _store = &store; store.addFeature(FORK_FIELD_FILTER, _filter); }
+  void setup(MyMesh& mesh, ForkConfig& store) override {
+    _mesh = &mesh;
+#if FORK_HAS_SAVE_REPORT
+    _store = &store;
+#endif
+    store.addFeature(FORK_FIELD_FILTER, _filter);
+  }
   void begin(FILESYSTEM* fs) override {
     _filter.setStorageProbe([](void* ctx, const char* file, uint32_t bytes) { return learnedFileFits((FILESYSTEM*)ctx, file, bytes); }, fs);
     _filter.loadLearned(fs);
   }
   void loop(FILESYSTEM* fs) override {
     _filter.loop(fs);
+#if FORK_HAS_SAVE_REPORT
     // Settings come before what the scorer has learned: if they can't be saved, make room.
-    if (_store->failedSaves() > _failed_saves) _filter.dropLearned(fs);
-    _failed_saves = _store->failedSaves();
+    // Only a build whose settings store reports failed saves (fix/settings-damage) can tell.
+    const int failed = _store->failedSaves();
+    if (failed > _failed_saves) _filter.dropLearned(fs);
+    _failed_saves = failed;
+#endif
   }
   bool handleCommand(uint32_t, char* command, char* reply, const ClientInfo*, Stream*) override {
     const char* sub = cliCommandValue(command, "filter");

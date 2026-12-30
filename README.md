@@ -71,6 +71,14 @@ Guide: **[MESHCLOCK.md](./MESHCLOCK.md)**.
 - **Out of Hours adverts**: [OUT_OF_HOURS.md](./OUT_OF_HOURS.md).
 - **MQTT observer** builds, for boards with Wi-Fi.
 
+**Board notes**
+
+- **Station G2:** BBN Brew leaves out the VL53L0X distance-sensor driver on every Station G2 build, to make room
+  (`-UENV_INCLUDE_VL53L0X` in `variants/station_g2/platformio.ini`). A VL53L0X on its I2C port doesn't report.
+  Plus and Minimal keep it.
+- **Station G2 and G3 (ESP32):** built with `-fno-exceptions`, `-mno-target-align` and `NO_RGB_LED`. Nothing is
+  dropped. See [PARTITIONS.md](./PARTITIONS.md#board-notes).
+
 Everything here is off until you turn it on, with two exceptions:
 
 - **The `any` region** lets scoped messages of unknown regions through unless you deny it.

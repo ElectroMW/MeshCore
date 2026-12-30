@@ -13,6 +13,9 @@
 #include "KeyedChannel.h"
 #include "NocFilterSchema.h"
 #include "vectors.h"
+#include "nocase_corpus.h"
+#include "NocSchema1Adapter.h"
+#include "PatternMatch.h"
 #include "../test_packet_filter/RegionMapStub.cpp"
 
 #ifdef FILTER_EXT_PEER   // Dale's filtering has two features of its own
@@ -46,6 +49,7 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
 #ifdef FILTER_EXT_PEER
   features.add(relayProtection());
 #endif
+  features.add(nocNamesFeature());   // directly above the filter, as in RepeaterFeatureList.cpp
   features.add(filterFeature());
 #ifdef FILTER_EXT_PEER
   features.add(trafficFeature());
@@ -372,6 +376,7 @@ TEST(NocTargeting, EveryLengthAndValueIsAcceptedOrLeftOutAsTheTableSays) {
   }
 }
 
+#if NOC_HOST_JH2   // Schema 2 reads a # channel the owner hasn't added, with the name's key
 TEST(NocTargeting, ANamedChannelWithOnlyCountOnlyIsAcceptedAndWithoutItIsNot) {
   Node r;
   for (const Bytes& channel : {field(7, str("#far")), field(1, {1})}) {
@@ -383,6 +388,22 @@ TEST(NocTargeting, ANamedChannelWithOnlyCountOnlyIsAcceptedAndWithoutItIsNot) {
   EXPECT_TRUE(r.relays(Node::text("#other", "Ann", "hello")));
   EXPECT_EQ(r.count(), 1);
 }
+#else
+TEST(NocTargeting, ANamedChannelWithOnlyCountOnlyIsAcceptedAndWithoutItIsNot) {
+  Node r;
+  for (const Bytes& channel : {field(7, str("#far")), field(1, {1})}) {
+    EXPECT_TRUE(r.accepts(record(0xE0, 1, channel + CountOnly)));
+    EXPECT_FALSE(r.accepts(record(0xE0, 1, channel)));
+  }
+  ASSERT_TRUE(r.accepts(record(0xE0, 1, field(7, str("#far")) + CountOnly)));
+  EXPECT_TRUE(r.relays(Node::text("#far", "Ann", "hello")));
+  EXPECT_EQ(r.count(), 0);   // Schema 1: a channel the owner hasn't added matches nothing
+  r.add("#far");
+  EXPECT_TRUE(r.relays(Node::text("#far", "Ann", "hello")));
+  EXPECT_TRUE(r.relays(Node::text("#other", "Ann", "hello")));
+  EXPECT_EQ(r.count(), 1);
+}
+#endif
 
 Bytes fromHex(const char* hex) {
   Bytes bytes(strlen(hex) / 2);
@@ -421,6 +442,7 @@ TEST(NocTargeting, TheAgreedExamplesComeOutAsAgreed) {
 
 // ---------------------------------------------------------------- 07: names of up to 31 bytes
 
+#if NOC_HOST_JH2   // Schema 2 reads a # channel the owner hasn't added, with the name's key
 TEST(NocTargeting, ALongChannelNameWorksIfItStartsWithAHash) {
   Node r;
   const std::string longest = "#" + std::string(29, 'b') + "c";
@@ -447,6 +469,31 @@ TEST(NocTargeting, ALongChannelNameWorksIfItStartsWithAHash) {
   EXPECT_TRUE(r.relays(Node::text("#a,b", "Spammer", "hello")));
   EXPECT_TRUE(r.relays(Node::text("#a", "Spammer", "hello")));
 }
+#else
+TEST(NocTargeting, ALongChannelNameWorksIfItStartsWithAHash) {
+  Node r;
+  const std::string longest = "#" + std::string(29, 'b') + "c";
+  const Bytes spam = field(2, str("^Spam"));
+  for (size_t n = 2; n <= 40; n++) {
+    const std::string name = "#" + std::string(n - 1, 'b');
+    EXPECT_EQ(r.accepts(record(0xE0, 1, field(7, str(name)) + spam)), n <= 31) << n;
+    EXPECT_EQ(r.accepts(record(0xE0, 1, field(7, str(std::string(n, 'b'))) + spam)), n <= 15) << n;
+  }
+  // Schema 1 reads no channel the owner hasn't added, and the owner can add no name this long:
+  // the rule is kept, and matches nothing.
+  ASSERT_EQ(r.feed(record(0xE0, 1, field(7, str(longest)) + spam)), "applied");
+  EXPECT_TRUE(r.relays(Node::text(longest, "Spammer", "hello")));
+  EXPECT_NE(r.rule().find("not-added"), std::string::npos);
+  EXPECT_EQ(r.count(), 0);
+  // The exact bytes are the name: a capital counts. (The owner can't add a name with a comma.)
+  ASSERT_EQ(r.feed(record(0xE0, 1, field(7, str("#aB")) + spam)), "applied");
+  EXPECT_TRUE(r.relays(Node::text("#aB", "Spammer", "hello")));   // not added yet
+  r.add("#aB");
+  EXPECT_FALSE(r.relays(Node::text("#aB", "Spammer", "hello")));
+  EXPECT_TRUE(r.relays(Node::text("#ab", "Spammer", "hello")));
+  EXPECT_TRUE(r.relays(Node::text("#a", "Spammer", "hello")));
+}
+#endif
 
 // ---------------------------------------------------------------- 19: repeated blocks
 
@@ -582,6 +629,7 @@ TEST(NocTargeting, UnreadableNamesFollowTheTable) {
   EXPECT_FALSE(byRepeater(Bytes{1, 31} + str("#" + std::string(30, 'a')) + Bytes{31} + str("#" + std::string(30, 'b'))));   // 65
 }
 
+#if NOC_HOST_JH2   // Schema 2 reads a # channel the owner hasn't added, with the name's key
 TEST(NocTargeting, AStoredChannelIsSparedPastTheFourKeysCoreTriesAndNoKeyIsTriedTwice) {
   Node r;
   const auto own = sameTag("#far", 8);
@@ -606,6 +654,34 @@ TEST(NocTargeting, AStoredChannelIsSparedPastTheFourKeysCoreTriesAndNoKeyIsTried
   EXPECT_FALSE(r.relays(far));
   EXPECT_EQ(hmacCount(), then);
 }
+#else
+TEST(NocTargeting, AStoredChannelIsSparedPastTheFourKeysCoreTriesAndNoKeyIsTriedTwice) {
+  Node r;
+  const auto own = sameTag("#far", 8);
+  const uint8_t t = tagOf("#far");
+  for (int i = 0; i < 6; i++) r.add(own[i]);
+  r.reads = 0;
+  ASSERT_EQ(r.feed(record(0xE0, 1, tag(t) + spare({own[0], own[5], own[6]}))), "applied");
+  r.reads = 0;
+  for (int i = 0; i < 6; i++) EXPECT_TRUE(r.relays(Node::text(own[i], "Ann", "hello"))) << i;
+  EXPECT_EQ(r.reads, 4);
+  EXPECT_TRUE(r.relays(Node::text(own[6], "Ann", "hello")));
+  EXPECT_EQ(r.count(), 0);
+  const auto stranger = Node::text(own[7], "Ann", "hello");
+  const uint32_t before = hmacCount();
+  EXPECT_FALSE(r.relays(stranger));
+  // The four core tried, the six stored again (Schema 1 has no record of which core tried: that
+  // is patch/filter-overlay-channels), and the one only the rule names.
+  EXPECT_EQ(hmacCount() - before, 11u);
+
+  // A tag that fits none of the names costs nothing.
+  ASSERT_EQ(r.feed(record(0xE3, 1, GroupKinds + field(0x0B, {0x10}) + spare({"#one", "#two", "#three"}))), "applied");
+  const auto far = Node::text("#a-far-away-one", "Ann", "hello");
+  const uint32_t then = hmacCount();
+  EXPECT_FALSE(r.relays(far));
+  EXPECT_EQ(hmacCount(), then);
+}
+#endif
 
 TEST(NocTargeting, ChanhashOffTurnsOffUnreadableRulesWithAndWithoutATag) {
   Node r;
@@ -866,6 +942,28 @@ TEST(NocTargeting, NoNameIsLearnedWhileTheFilterIsOff) {
   pauseFor(130);
   EXPECT_TRUE(speaks(r, "Zed"));
   EXPECT_FALSE(speaks(r, "Ann"));        // never learned
+}
+
+// Jason's #71 (72694598): `filter off` turns off the owner's rules and the feed's together, and
+// `filter on` brings both back; the spam scorer keeps to its own setting and still reads.
+TEST(NocTargeting, FilterOffStopsTheOwnersAndTheFeedsRulesButNotTheScorer) {
+  Node r;
+  r.add("#far");
+  ASSERT_EQ(r.feed(record(0xE0, 1, field(7, str("#far")) + field(3, str("feedword")))), "applied");
+  ASSERT_EQ(r.run("filter add text=ownerword").substr(0, 2), "OK");
+  ASSERT_EQ(r.run("filter spam shadow").substr(0, 2), "OK");
+  EXPECT_FALSE(r.relays(Node::text("#far", "Ann", "a feedword here")));
+  EXPECT_FALSE(r.relays(Node::text("#far", "Ann", "an ownerword here")));
+  const long feedDrops = r.count();
+  ASSERT_EQ(r.run("filter off").substr(0, 2), "OK");
+  const uint32_t scored = r.filter.getSpamScored();
+  EXPECT_TRUE(r.relays(Node::text("#far", "Ann", "a feedword again")));
+  EXPECT_TRUE(r.relays(Node::text("#far", "Ann", "an ownerword again")));
+  EXPECT_EQ(r.count(), feedDrops);                      // the feed's rule didn't act
+  EXPECT_EQ(r.filter.getSpamScored(), scored + 2);      // the scorer read both
+  ASSERT_EQ(r.run("filter on").substr(0, 2), "OK");
+  EXPECT_FALSE(r.relays(Node::text("#far", "Ann", "a feedword once more")));
+  EXPECT_FALSE(r.relays(Node::text("#far", "Ann", "an ownerword once more")));
 }
 
 // Time comes from the filter's 64-bit uptime, so the 49.7-day wrap of millis() changes nothing.
@@ -1325,31 +1423,6 @@ TEST(NocTargeting, TheOwnersFiltersScorerAndCountersNeverNotice) {
 #endif
 }
 
-TEST(NocTargeting, AFeedRuleStopsTheRelayButNotTheBotOnAChannelTheOwnerDoesNotStore) {
-  const auto packet = Node::text("#bots", "Ann", "the same words again and again");
-  const uint8_t t = tagOf("#bots");
-  const Bytes block(packet.payload + 19, packet.payload + 23);
-  struct { Bytes rule; bool relayed; } cases[] = {
-    {record(0xE0, 1, tag(t) + field(0x19, Bytes{4} + block)), false},
-    {record(0xE3, 1, GroupKinds + tag(t) + field(0x19, Bytes{4} + block)), false},
-    {record(0xE0, 1, field(7, str("#bots")) + field(2, str("Ann"))), false},
-    {record(0xE0, 1, tag(t) + Slow + allow(0, 1, 1)), false},
-    {record(0xE0, 1, tag(t) + CountOnly), true},
-    {record(0xE0, 1, tag(t) + spare({})), true},                       // the bot's key reads it
-    {record(0xE3, 1, GroupKinds + field(0x0B, {0x10}) + spare({})), true},
-  };
-  for (const auto& c : cases) {
-    Node r;
-    listener.name = "#bots";
-    ASSERT_EQ(r.feed(c.rule), "applied");
-    if (c.rule[6] == 4) r.relays(packet);                              // the one the allowance lets through
-    listener.heard = 0;
-    EXPECT_EQ(r.relays(packet), c.relayed) << (&c - cases);
-    EXPECT_EQ(listener.heard, 1) << (&c - cases);
-    listener.name = "";
-  }
-}
-
 // A key the owner has saved for any feature counts, whether that feature is on or off.
 TEST(NocTargeting, AKeyAFeatureHasSavedSparesItsChannelWhileTheFeatureIsOff) {
   const uint8_t t = tagOf("#bots");
@@ -1437,6 +1510,7 @@ TEST(NocTargeting, AFeedPartTooOldForTheClockIsNotExempt) {
 }
 
 // `noc rules` says when a rule that learns names has no channel the owner stores to learn on.
+#if NOC_HOST_JH2   // Schema 2 reads a # channel the owner hasn't added, with the name's key
 TEST(NocTargeting, ARuleThatLearnsNamesSaysItsChannelIsNotAdded) {
   for (const Bytes& what : {Slow + allow(1, 0, 2), field(0x15, {})}) {
     Node r;
@@ -1449,6 +1523,21 @@ TEST(NocTargeting, ARuleThatLearnsNamesSaysItsChannelIsNotAdded) {
   ASSERT_EQ(r.feed(record(0xE0, 1, field(7, str("#far")) + Slow + allow(0, 0, 2))), "applied");
   EXPECT_EQ(r.rule().find("not-added"), std::string::npos) << r.rule();   // it acts there all the same
 }
+#else
+TEST(NocTargeting, ARuleThatLearnsNamesSaysItsChannelIsNotAdded) {
+  for (const Bytes& what : {Slow + allow(1, 0, 2)}) {
+    Node r;
+    ASSERT_EQ(r.feed(record(0xE0, 1, field(7, str("#far")) + what)), "applied");
+    EXPECT_NE(r.rule().find(" channel=not-added"), std::string::npos) << r.rule();
+    r.add("#far");
+    EXPECT_EQ(r.rule().find("not-added"), std::string::npos) << r.rule();
+  }
+  Node r;
+  ASSERT_EQ(r.feed(record(0xE0, 1, field(7, str("#far")) + Slow + allow(0, 0, 2))), "applied");
+  // Schema 1: it doesn't act on a channel the owner hasn't added, whatever it does.
+  EXPECT_NE(r.rule().find(" channel=not-added"), std::string::npos) << r.rule();
+}
+#endif
 
 // ---------------------------------------------------------------- 13: sender or recipient
 
@@ -1578,6 +1667,363 @@ mesh::Identity::Identity() { memset(pub_key, 0, sizeof(pub_key)); }
 bool mesh::Identity::verify(const uint8_t* signature, const uint8_t* message, int length) const {
   return ed25519_verify(signature, message, length, pub_key) != 0;
 }
+
+// ---------------------------------------------------------------- Schema 1 (design 10a §3.1, §3.2)
+
+const Bytes LetThrough = field(0x0C, {1});
+const Bytes IgnoreCaps = field(0x1E, {});
+
+#if !NOC_HOST_JH2   // jh1 only: noc_schema2 has its own below
+// A let-through on a # channel the owner hasn't added would match nothing, while the blocks
+// beside it go on: the whole part is refused. Added, it applies.
+TEST(NocSchema1, ALetThroughOnAnUnaddedChannelRefusesItsWholePart) {
+  const Bytes rule = record(0xE0, 1, field(7, str("#vec-one")) + field(2, str("^Ann")) + LetThrough);
+  Node r;
+  EXPECT_EQ(r.outcome(rule), 'r');
+  EXPECT_EQ(r.caps("last"), "rejected");
+  EXPECT_EQ(r.held(), 0);
+  EXPECT_TRUE(r.relays(Node::text("#vec-one", "Ann", "hello")));
+  r.add("#vec-one");
+  EXPECT_EQ(r.outcome(rule), 'a');
+  // A block or slow-down there is kept, and matches nothing until the channel is added.
+  Node s;
+  const Bytes block = record(0xE0, 1, field(7, str("#vec-one")) + field(2, str("^Ann")));
+  EXPECT_EQ(s.outcome(block), 'a');
+  EXPECT_NE(s.rule().find(" channel=not-added"), std::string::npos) << s.rule();
+  EXPECT_TRUE(s.relays(Node::text("#vec-one", "Ann", "hello")));
+  s.add("#vec-one");
+  EXPECT_FALSE(s.relays(Node::text("#vec-one", "Ann", "hello")));
+  // A name without # was never read unadded: a let-through there is kept, matching nothing.
+  Node u;
+  EXPECT_EQ(u.outcome(record(0xE0, 1, field(7, str("Local")) + field(2, str("^Ann")) + LetThrough)), 'a');
+}
+#endif
+
+#if !NOC_HOST_JH2   // jh1 only: noc_schema2 has its own below
+// The owner removes the channel a live let-through names: every rule of that part ends, and
+// `noc rules` no longer lists them. Rules from other parts stay.
+TEST(NocSchema1, RemovingTheChannelOfALiveLetThroughEndsItsPart) {
+  Node r;
+  r.add("#far");
+  r.add("#near");
+  ASSERT_EQ(r.feed(record(0xE0, 1, field(7, str("#far")) + field(2, str("^Ann")) + LetThrough) + Bytes{0x13}), "applied");
+  ASSERT_EQ(r.held(), 2);
+  EXPECT_FALSE(r.relays(makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT)));
+  EXPECT_TRUE(r.relays(Node::text("#far", "Ann", "hello")));
+  // Removing another channel changes nothing.
+  ASSERT_EQ(r.run("filter chan del #near").substr(0, 2), "OK");
+  EXPECT_TRUE(r.relays(Node::text("#far", "Bob", "hello")));
+  EXPECT_EQ(r.held(), 2);
+  ASSERT_EQ(r.run("filter chan del #far").substr(0, 2), "OK");
+  EXPECT_TRUE(r.relays(Node::text("#far", "Bob", "hello")));   // the filter's next pass
+  EXPECT_EQ(r.held(), 0);
+  EXPECT_EQ(r.run("noc rules"), "NOC has no active rules");
+  EXPECT_TRUE(r.relays(makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT)));   // the block went with it
+
+  // A block on a stored channel isn't watched: removing the channel keeps it (matching nothing).
+  Node b;
+  b.add("#far");
+  ASSERT_EQ(b.feed(record(0xE0, 1, field(7, str("#far")) + field(2, str("^Ann"))) + Bytes{0x13}), "applied");
+  ASSERT_EQ(b.run("filter chan del #far").substr(0, 2), "OK");
+  EXPECT_TRUE(b.relays(Node::text("#far", "Ann", "hello")));
+  EXPECT_EQ(b.held(), 2);
+}
+#endif
+
+#if !NOC_HOST_JH2   // jh1 only: noc_schema2 has its own below
+// 15 needs Jason's scorer to know unfamiliar names, which it doesn't: the rule is left out.
+TEST(NocSchema1, FieldFifteenIsLeftOut) {
+  Node r;
+  r.add("#far");
+  EXPECT_EQ(r.outcome(record(0xE0, 1, field(7, str("#far")) + field(0x15, {}))), 'l');
+  EXPECT_EQ(r.outcome(record(0xE0, 1, tag(tagOf("#far")) + field(0x15, {}))), 'l');
+  EXPECT_EQ(r.outcome(record(0xE0, 1, field(7, str("#far")) + field(0x15, {}) + LetThrough)), 'r');
+}
+#endif
+
+TEST(NocSchema1, FoldExpandsEachLowercaseLetterAndCopiesTheRest) {
+  char out[64];
+  ASSERT_TRUE(foldPatternForJason(out, sizeof(out), "ab1"));
+  EXPECT_STREQ(out, "[aA][bB]1");
+  ASSERT_TRUE(foldPatternForJason(out, sizeof(out), "\\\\w"));     // \\w: a backslash, then w
+  EXPECT_STREQ(out, "\\\\[wW]");
+  ASSERT_TRUE(foldPatternForJason(out, sizeof(out), "\\\\\\w"));   // \\\w: a backslash, then \w
+  EXPECT_STREQ(out, "\\\\\\w");
+  ASSERT_TRUE(foldPatternForJason(out, sizeof(out), "^x\\d+\\S|y.*$"));
+  EXPECT_STREQ(out, "^[xX]\\d+\\S|[yY].*$");
+  ASSERT_TRUE(foldPatternForJason(out, 32, "abcdefg"));
+  EXPECT_STREQ(out, "[aA][bB][cC][dD][eE][fF][gG]");
+  strcpy(out, "spam");
+  ASSERT_TRUE(foldPatternForJason(out, sizeof(out), out));          // in place
+  EXPECT_STREQ(out, "[sS][pP][aA][mM]");
+}
+
+TEST(NocSchema1, FoldSkipsEachCaseItCannotRewrite) {
+  char out[64] = "unchanged";
+  for (const char* skip : {"[a]", "x[0-9]", "\\A", "\\b", "\\x", "a\\Q", "Spam", "spaM"}) {
+    EXPECT_FALSE(foldPatternForJason(out, sizeof(out), skip)) << skip;
+  }
+  EXPECT_FALSE(foldPatternForJason(out, 32, "abcdefgh"));              // 33 bytes with the zero
+  EXPECT_FALSE(foldPatternForJason(out, sizeof(out), "abcdefghijklmnop"));   // 65
+  // 14 letters fit 64 bytes (56) but not TinyRegex's 40-byte class buffer: patternValid() on the result.
+  EXPECT_TRUE(foldPatternForJason(out, sizeof(out), "abcdefghijklm"));
+  EXPECT_FALSE(foldPatternForJason(out, sizeof(out), "abcdefghijklmn"));
+  char reason[PATTERN_ERR_MAX];
+  EXPECT_TRUE(patternValid("abcdefghijklmn", reason, sizeof(reason)));   // the original is valid
+}
+
+std::string lowerAscii(std::string text) {
+  for (char& c : text) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+  return text;
+}
+
+// The Schema 1 side of the equivalence test (§3.2). Its Schema 2 side waits for card 10a-6.
+TEST(NocSchema1, TheFoldMatchesWhatTheLowercasePatternMatchesInLowercaseText) {
+  int pairs = 0;
+  for (const NocaseCase& c : NocaseCorpus) {
+    char out[64];
+    const bool folded = foldPatternForJason(out, c.field == 2 ? FILTER_SENDER_PATTERN_LEN : FILTER_TEXT_PATTERN_LEN, c.pattern);
+    ASSERT_EQ(folded, c.accepted) << c.pattern << " " << c.why;
+    if (!folded) continue;
+    for (const char* text : NocaseTexts) {
+      EXPECT_EQ(patternMatches(out, text), patternMatches(c.pattern, lowerAscii(text).c_str()))
+          << c.pattern << " on \"" << text << "\"";
+      pairs++;
+    }
+  }
+  EXPECT_GT(pairs, 400);
+}
+
+#if !NOC_HOST_JH2   // jh1 only: noc_schema2 has its own below
+// Through the feed: 1E with 02 or 03 runs, and a let-through whose fold is skipped refuses its part.
+TEST(NocSchema1, IgnoreCapsOnPatternsRunsThroughTheFold) {
+  Node r;
+  r.add("#far");
+  const Bytes text = record(0xE0, 1, tag(tagOf("#far")) + field(3, str("buy now")) + IgnoreCaps);
+  ASSERT_EQ(r.outcome(text), 'a');
+  EXPECT_FALSE(r.relays(Node::text("#far", "Ann", "BUY NOW")));
+  EXPECT_FALSE(r.relays(Node::text("#far", "Ann", "please Buy Now")));
+  EXPECT_TRUE(r.relays(Node::text("#far", "Ann", "buy later")));
+  ASSERT_EQ(r.outcome(record(0xE0, 1, tag(tagOf("#far")) + field(2, str("^bot")) + IgnoreCaps)), 'a');
+  EXPECT_FALSE(r.relays(Node::text("#far", "BOT-7", "hi")));
+  EXPECT_TRUE(r.relays(Node::text("#far", "Robot", "hi")));
+  for (const char* skipped : {"[a-z]uy", "\\Abuy", "abcdefghijklmnop"}) {
+    const Bytes block = record(0xE0, 1, tag(tagOf("#far")) + field(3, str(skipped)) + IgnoreCaps);
+    EXPECT_EQ(r.outcome(block), 'l') << skipped;
+  }
+}
+#endif
+
+#if !NOC_HOST_JH2   // jh1 only: noc_schema2 has its own below
+TEST(NocSchema1, ASkippedIgnoreCapsLetThroughRefusesItsPart) {
+  Node r;
+  r.add("#far");
+  for (const char* skipped : {"[a-z]uy", "\\Abuy", "abcdefghijklmnop"}) {
+    EXPECT_EQ(r.outcome(record(0xE0, 1, tag(tagOf("#far")) + field(3, str(skipped)) + IgnoreCaps + LetThrough)), 'r')
+        << skipped;
+    EXPECT_EQ(r.caps("last"), "rejected");
+  }
+  EXPECT_EQ(r.outcome(record(0xE0, 1, tag(tagOf("#far")) + field(3, str("buy")) + IgnoreCaps + LetThrough)), 'a');
+}
+#endif
+
+#if !NOC_HOST_JH2   // jh1 only: noc_schema2 has its own below
+// `noc caps` names the host and the condition kinds it runs itself (design 10a §4), and each kind's bit
+// agrees with what the host does with one rule of that kind: a kind in the mask is accepted, one
+// outside it leaves the rule out (a let-through or a spam record refuses its part). Kinds the core runs for any host
+// (NK_NODE_LIST_NATIVE, NK_LOOKALIKE_NAME) have no rule of their own to probe here.
+TEST(NocSchema1, CapsNamesTheHostAndEachKindBitAgreesWithOneRuleOfThatKind) {
+  Node r;
+  r.add("#far");
+  EXPECT_EQ(r.caps("host"), "jh1");
+  EXPECT_EQ(r.caps("kinds"), "00003F7F");
+  EXPECT_EQ(r.caps("fields"), "1E");
+  EXPECT_EQ(r.caps("schemas"), "01");   // no NK_SCHEMA2
+  const uint32_t kinds = strtoul(r.caps("kinds").c_str(), nullptr, 16);
+  const Bytes far = tag(tagOf("#far"));
+  const Bytes path = field(0x0E, {0, 1, 0x10});
+  struct Probe { NocKind kind; Bytes rule; char outcome; };   // the outcome when the bit is clear
+  const std::vector<Probe> probes = {
+      {NK_TYPES, record(0xE3, 1, far + GroupKinds), 'l'},
+      {NK_ROUTE_FLOOD, record(0xE3, 1, path + GroupKinds + field(0x1C, {1})), 'l'},
+      {NK_ROUTE_DIRECT, record(0xE3, 1, field(8, {4, 0}) + Slow + field(0x1C, {2})), 'l'},
+      {NK_HOPS, record(0xE0, 1, far + field(5, {1, 3})), 'l'},
+      {NK_LEN, record(0xE0, 1, far + field(0x0F, {1, 80})), 'l'},
+      {NK_CHAN_TAG, record(0xE0, 1, far), 'l'},
+      {NK_CHAN_STORED, record(0xE0, 1, field(7, str("#far")) + field(2, str("^Ann"))), 'l'},
+      {NK_CHAN_UNSTORED, record(0xE0, 1, field(7, str("#vec-one")) + field(2, str("^Ann")) + LetThrough), 'r'},
+      {NK_SENDER_PATTERN, record(0xE0, 1, far + field(2, str("^Ann"))), 'l'},
+      {NK_TEXT_PATTERN, record(0xE0, 1, far + field(3, str("buy"))), 'l'},
+      {NK_PATTERN_NOCASE, record(0xE0, 1, far + field(3, str("buy")) + IgnoreCaps), 'l'},
+      {NK_FIRST_REPEATER, record(0xE3, 1, path + GroupKinds), 'l'},
+      {NK_THROTTLE, record(0xE0, 1, far + Slow), 'l'},
+      {NK_LET_THROUGH, record(0xE0, 1, far + field(2, str("^Ann")) + LetThrough), 'r'},
+      {NK_UNFAMILIAR, record(0xE0, 1, far + field(0x15, {})), 'l'},
+      {NK_SPAM_POLICY, record(0xE1, 1, field(1, {1})), 'r'},
+  };
+  for (const Probe& probe : probes) {
+    const bool set = kinds >> probe.kind & 1;
+    const char outcome = r.outcome(probe.rule);
+    if (set) EXPECT_EQ(outcome, 'a') << "kind " << int(probe.kind);
+    else EXPECT_EQ(outcome, probe.outcome) << "kind " << int(probe.kind);
+  }
+  EXPECT_FALSE(kinds >> NK_SCHEMA2 & 1);
+  EXPECT_FALSE(kinds >> NK_NODE_LIST_NATIVE & 1);
+  EXPECT_FALSE(kinds >> NK_LOOKALIKE_NAME & 1);
+}
+#endif
+
+// ---------------------------------------------------------------- Schema 2 (design 10a §3.1 to §3.3)
+#if NOC_HOST_JH2
+// §3.1: a Schema 1 part applies here as on Schema 1, and the one Schema 1 refuses, a let-through on
+// #vec-one which the owner hasn't added, is applied: the channel is read with its name's key.
+TEST(NocSchema2, TheLetThroughPartSchema1RefusesIsAppliedHere) {
+  Node r;
+  const Bytes letThrough = record(0xE0, 1, field(7, str("#vec-one")) + field(2, str("^Ann")) + LetThrough);
+  EXPECT_EQ(r.outcome(letThrough), 'a');
+  // It exempts its own publisher's block beside it, and only for what it matches.
+  ASSERT_EQ(r.feed(letThrough + record(0xE0, 2, field(7, str("#vec-one")) + field(3, str("hello")))), "applied");
+  EXPECT_TRUE(r.relays(Node::text("#vec-one", "Ann", "hello")));
+  EXPECT_FALSE(r.relays(Node::text("#vec-one", "Bob", "hello")));
+  // A block there acts at once, as before the split.
+  Node s;
+  EXPECT_EQ(s.outcome(record(0xE0, 1, field(7, str("#vec-one")) + field(2, str("^Ann")))), 'a');
+  EXPECT_FALSE(s.relays(Node::text("#vec-one", "Ann", "hello")));
+}
+
+// The owner removes the channel of a live let-through. A # channel is still read with its name's
+// key, so its part stays. A channel without # can't be, so, as on Schema 1, its part ends.
+TEST(NocSchema2, RemovingTheChannelOfALiveLetThroughEndsItsPartOnlyWithoutAHash) {
+  Node r;
+  r.add("#far");
+  ASSERT_EQ(r.feed(record(0xE0, 1, field(7, str("#far")) + field(2, str("^Ann")) + LetThrough) + Bytes{0x13}), "applied");
+  ASSERT_EQ(r.held(), 2);
+  ASSERT_EQ(r.run("filter chan del #far").substr(0, 2), "OK");
+  EXPECT_TRUE(r.relays(Node::text("#far", "Bob", "hello")));   // the filter's next pass
+  EXPECT_EQ(r.held(), 2);
+  EXPECT_FALSE(r.relays(makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT)));
+
+  Node u;
+  ASSERT_EQ(u.run("filter chan add mine 00112233445566778899aabbccddeeff").substr(0, 2), "OK");
+  ASSERT_EQ(u.feed(record(0xE0, 1, field(7, str("mine")) + field(2, str("^Ann")) + LetThrough) + Bytes{0x13}), "applied");
+  ASSERT_EQ(u.held(), 2);
+  ASSERT_EQ(u.run("filter chan del mine").substr(0, 2), "OK");
+  EXPECT_TRUE(u.relays(Node::text("#far", "Bob", "hello")));
+  EXPECT_EQ(u.held(), 0);
+  EXPECT_TRUE(u.relays(makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT)));
+}
+
+// 15 runs through the scorer's unfamiliar names (jhubert_custom).
+TEST(NocSchema2, FieldFifteenRuns) {
+  Node r;
+  r.add("#far");
+  EXPECT_EQ(r.outcome(record(0xE0, 1, field(7, str("#far")) + field(0x15, {}))), 'a');
+  EXPECT_EQ(r.outcome(record(0xE0, 1, tag(tagOf("#far")) + field(0x15, {}))), 'a');
+}
+
+// 1E with 02 or 03 runs through 9b's case=any: classes and long patterns too. A capital in the
+// pattern could never match, so that rule is left out, as the command line refuses it.
+TEST(NocSchema2, IgnoreCapsOnPatternsRunsThroughCaseAny) {
+  Node r;
+  r.add("#far");
+  ASSERT_EQ(r.outcome(record(0xE0, 1, tag(tagOf("#far")) + field(3, str("buy now")) + IgnoreCaps)), 'a');
+  EXPECT_FALSE(r.relays(Node::text("#far", "Ann", "please Buy Now")));
+  EXPECT_TRUE(r.relays(Node::text("#far", "Ann", "buy later")));
+  ASSERT_EQ(r.outcome(record(0xE0, 1, tag(tagOf("#far")) + field(2, str("^bot")) + IgnoreCaps)), 'a');
+  EXPECT_FALSE(r.relays(Node::text("#far", "BOT-7", "hi")));
+  EXPECT_TRUE(r.relays(Node::text("#far", "Robot", "hi")));
+  ASSERT_EQ(r.outcome(record(0xE0, 1, tag(tagOf("#far")) + field(3, str("[a-z]uy")) + IgnoreCaps)), 'a');
+  EXPECT_FALSE(r.relays(Node::text("#far", "Ann", "BUY")));
+  ASSERT_EQ(r.outcome(record(0xE0, 1, tag(tagOf("#far")) + field(3, str("abcdefghijklmnop")) + IgnoreCaps)), 'a');
+  EXPECT_FALSE(r.relays(Node::text("#far", "Ann", "ABCDEFGHIJKLMNOP")));
+  EXPECT_EQ(r.outcome(record(0xE0, 1, tag(tagOf("#far")) + field(3, str("Buy")) + IgnoreCaps)), 'l');
+  EXPECT_EQ(r.outcome(record(0xE0, 1, tag(tagOf("#far")) + field(2, str("^Bot")) + IgnoreCaps)), 'l');
+}
+
+// §3.2: a let-through whose expansion Schema 1 skips (so refuses its part) is applied here.
+TEST(NocSchema2, AnIgnoreCapsLetThroughSchema1SkipsIsApplied) {
+  Node r;
+  r.add("#far");
+  for (const char* pattern : {"[a-z]uy", "abcdefghijklmnop"}) {
+    EXPECT_EQ(r.outcome(record(0xE0, 1, tag(tagOf("#far")) + field(3, str(pattern)) + IgnoreCaps + LetThrough)), 'a')
+        << pattern;
+  }
+}
+
+// §3.2, the Schema 2 side of the equivalence test, on the corpus Schema 1 uses. For every pattern
+// Schema 1 accepts, Jason's matcher on its expansion agrees with 9b's patternMatches(pattern,
+// patternFold(text)) on every text; every pattern it refuses is one of §3.2's Skip cases. And
+// through the feed on this build (1E as case=any), the rule drops exactly what 9b's matcher matches.
+TEST(NocSchema2, TheEquivalenceCorpusAgreesWithNineBsMatcher) {
+  const std::set<std::string> skipCases = {
+      "longer than the field", "over TinyRegex's 40-byte class buffer (patternValid on the result)", "a class",
+      "an escaped letter other than s S w W d D", "a capital"};
+  int pairs = 0, fed = 0;
+  for (const NocaseCase& c : NocaseCorpus) {
+    SCOPED_TRACE(c.pattern);
+    const size_t size = c.field == 2 ? FILTER_SENDER_PATTERN_LEN : FILTER_TEXT_PATTERN_LEN;
+    char out[64];
+    const bool folded = foldPatternForJason(out, size, c.pattern);
+    ASSERT_EQ(folded, c.accepted);
+    if (!folded) EXPECT_EQ(skipCases.count(c.why), 1u) << c.why;
+    Node r;
+    r.add("#far");
+    ASSERT_EQ(r.feed(record(0xE0, 1, tag(tagOf("#far")) + field(c.field, str(c.pattern)) + IgnoreCaps)), "applied");
+    const bool runs = strlen(c.pattern) < size && patternLowercase(c.pattern);
+    ASSERT_EQ(r.held(), runs ? 1 : 0);
+    for (const char* text : NocaseTexts) {
+      char lowered[64];
+      patternFold(lowered, sizeof(lowered), text);
+      const bool nineB = patternMatches(c.pattern, lowered);
+      if (folded) {
+        EXPECT_EQ(patternMatches(out, text), nineB) << "Schema 1 on \"" << text << "\"";
+        pairs++;
+      }
+      if (!runs || (c.field == 2 && !text[0])) continue;   // a message always has a sender
+      const auto message = c.field == 2 ? Node::text("#far", text, "hello") : Node::text("#far", "Ann", text);
+      EXPECT_EQ(!r.relays(message), nineB) << "Schema 2 on \"" << text << "\"";
+      fed++;
+    }
+  }
+  EXPECT_GT(pairs, 400);
+  EXPECT_GT(fed, 700);
+}
+
+// `noc caps` names jh2 and its kinds, and each kind's bit agrees with one rule of that kind. E1
+// comes only in a schema 02 part: test_noc_filter's NocSpamPolicy tests.
+TEST(NocSchema2, CapsNamesTheHostAndEachKindBitAgreesWithOneRuleOfThatKind) {
+  Node r;
+  r.add("#far");
+  EXPECT_EQ(r.caps("host"), "jh2");
+  EXPECT_EQ(r.caps("kinds"), "0007FFFF");
+  EXPECT_EQ(r.caps("fields"), "1E");
+  EXPECT_EQ(r.caps("schemas"), "01,02");
+  const uint32_t kinds = strtoul(r.caps("kinds").c_str(), nullptr, 16);
+  EXPECT_EQ(kinds, (1u << NK_COUNT) - 1);
+  const Bytes far = tag(tagOf("#far"));
+  const Bytes path = field(0x0E, {0, 1, 0x10});
+  const std::vector<std::pair<NocKind, Bytes>> probes = {
+      {NK_TYPES, record(0xE3, 1, far + GroupKinds)},
+      {NK_ROUTE_FLOOD, record(0xE3, 1, path + GroupKinds + field(0x1C, {1}))},
+      {NK_ROUTE_DIRECT, record(0xE3, 1, field(8, {4, 0}) + Slow + field(0x1C, {2}))},
+      {NK_HOPS, record(0xE0, 1, far + field(5, {1, 3}))},
+      {NK_LEN, record(0xE0, 1, far + field(0x0F, {1, 80}))},
+      {NK_CHAN_TAG, record(0xE0, 1, far)},
+      {NK_CHAN_STORED, record(0xE0, 1, field(7, str("#far")) + field(2, str("^Ann")))},
+      {NK_CHAN_UNSTORED, record(0xE0, 1, field(7, str("#vec-one")) + field(2, str("^Ann")) + LetThrough)},
+      {NK_SENDER_PATTERN, record(0xE0, 1, far + field(2, str("^Ann")))},
+      {NK_TEXT_PATTERN, record(0xE0, 1, far + field(3, str("buy")))},
+      {NK_PATTERN_NOCASE, record(0xE0, 1, far + field(3, str("[a-z]uy")) + IgnoreCaps)},
+      {NK_FIRST_REPEATER, record(0xE3, 1, path + GroupKinds)},
+      {NK_THROTTLE, record(0xE0, 1, far + Slow)},
+      {NK_LET_THROUGH, record(0xE0, 1, far + field(2, str("^Ann")) + LetThrough)},
+      {NK_NODE_LIST_NATIVE, record(0xE3, 1, field(8, {1, 0}) + field(0x13, {1, 2, 0xA1, 0xB2}))},
+      {NK_LOOKALIKE_NAME, record(0xE0, 1, far + field(0x12, str("Bob")))},
+      {NK_UNFAMILIAR, record(0xE0, 1, far + field(0x15, {}))},
+  };
+  for (const auto& probe : probes) EXPECT_EQ(r.outcome(probe.second), 'a') << "kind " << int(probe.first);
+}
+#endif  // NOC_HOST_JH2
 
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);

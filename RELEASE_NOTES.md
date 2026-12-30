@@ -23,6 +23,48 @@ airtime control, request limits, clock sync and NOC receiver are the same as in
 A power cut while settings are being saved is now far less likely to lose them. When a save fails, the reply
 says `NOT SAVED`.
 
+## What's new in 0.8.0
+
+**What owners will notice**
+
+- **The packet filter is now jhuebert's latest,** with Dale Ruane's filtering on top, as in Plus (NOC schema 02)
+  2.0.0. Your rules, channels, spam settings, forwarding-pause keys, dead-pair switch and `rssi=` rules are kept.
+- **`filter off` turns off rules only** (jhuebert's change #71): yours and the feed's. The spam scorer, the flow
+  guard, airtime control, request limits and the advert limiter keep running on their own settings. To switch
+  everything off as before, also send `filter spam off`, `filter flow off`, `qos off`, `req off` and
+  `filter ratelimit advert 0`.
+  - With `filter off`, the spam scorer still scores, drops and holds replies, as `filter spam` is set.
+  - With `filter off`, the flow guard still flags or holds, as `filter flow` is set. It starts in flag mode, so
+    the repeater still reads its stored channels while the filter is off, unless you send `filter flow off`.
+  - Dead-pair backoff and the forwarding pause still stop with `filter off`, as before.
+  - While the rules are off, your forward rules don't protect anyone from the spam scorer.
+- **A NOC spam setting still applies with `filter off`.** If you let a NOC you trust set your spam scorer
+  (`filter spam feed on`), its setting keeps working while the filter is off; the NOC's other rules stop. This
+  will change in a later version, so that the spam setting stops with the other NOC rules.
+- **New `case=any` for filter rules:** `sender=`, `text=` and `srcname=` then ignore capitals, so `text=free` also
+  matches `FREE`. Write the pattern in lowercase; with `case=any` a pattern with a capital is refused.
+- **The NOC's rules on the built-in channels (Public, `#test`, `#wardriving`, `#ping`, `#bot`, `#testing`,
+  `#weather`) work even if you deleted the channel.** Their keys are known. Your own rules, the spam scorer and
+  the flow guard still can't read those messages, and a channel you do store is used as before.
+- **"Ignore capitals" from the NOC now works on sender and text patterns,** in full. A NOC pattern with a capital
+  is left out.
+- **Deleting a channel that isn't a `#` channel while a NOC let-through on it is active ends every rule from that
+  update.** A `#` channel goes on with the key worked out from its name, as before.
+- **`noc caps` also shows `host=jh2 kinds=...`:** the filter that applies the rules, and which kinds of condition
+  it runs itself. **It no longer shows the last update; use `noc caps last`.**
+
+**Fixes from the main MeshCore project**
+
+- **SX1262 radios:** the fix for the receiver getting stuck after strong interference is now the main project's
+  own version, for every board with this radio, and it is applied again each time the receiver is reset. We keep
+  our own addition to it: if the radio can't be read, its setting is left alone instead of being overwritten.
+- **Sensors:** the BME680 air-quality driver claims an address only if a BME680 or BME688 answers; the INA219 driver no longer takes another TI
+  chip for its own; INA chips' maker IDs are read in a fixed order.
+
+**Station G2: no VL53L0X distance sensor.** To make room, BBN Brew's Station G2 builds leave out the driver for
+the VL53L0X distance sensor. A VL53L0X on a Station G2's I2C port no longer reports. Other boards keep it, and so
+do Plus and Minimal on the Station G2.
+
 ## If you have BBN Brew 0.3.2 or 0.3.3
 
 **Your settings come with you:** the identity, name, radio, passwords, regions, Out of Hours, filter rules, spam mode and

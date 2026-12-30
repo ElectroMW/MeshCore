@@ -139,3 +139,57 @@ TEST(FilterFeatureWiring, LoopSavesNothingByItselfWhenTheStoreOwnsTheSave) {
   r.feature.loop(&r.fs);   // the filter's own save path must stay off
   EXPECT_FALSE(r.fs.exists("/filter_cfg"));
 }
+
+// Review F2 (10a-5/6 review, #71 sibling): with `filter off` the scorer and the
+// advert limiter still act, so their drops must still be billed their airtime.
+TEST(FilterFeatureWiring, LimiterDropWithTheFilterOffIsBilledItsAirtime) {
+  Rig r;
+  r.mesh.airtime_ms = 250;
+  r.cmd("filter ratelimit advert 1");
+  r.cmd("filter off");
+  ASSERT_FALSE(r.filter.isEnabled());
+  const uint8_t key[4] = { 1, 2, 3, 4 };
+  auto a = makeAdvert(key);
+  EXPECT_TRUE(r.feature.allowForward(&a));
+  EXPECT_TRUE(r.feature.confirmForward(&a));
+  const uint64_t before = r.filter.getAirSavedMs();
+  EXPECT_FALSE(r.feature.allowForward(&a));     // the limiter drops it, rules off
+  EXPECT_EQ(r.filter.getAirSavedMs() - before, 250u);
+}
+
+TEST(FilterFeatureWiring, ScorerDropWithTheFilterOffIsBilledItsAirtime) {
+  Rig r;
+  r.mesh.airtime_ms = 250;
+  {   // a node that rebooted with a saved name memory: no warm-up, drops allowed (as warmSpam() in test_dale_filtering.cpp)
+    FilterRules donor;
+    donor.setSpamMode(SPAM_MODE_SHADOW);
+    const uint32_t saved_ms = g_mock_millis;
+    donor.spamScorer().score(donor.uptimeSeconds(), 0x21, 0x11, 3, 51, "Donor", 5, "hello", 5);
+    g_mock_millis += SPAM_WARMUP_S * 1000;
+    ASSERT_TRUE(donor.saveSpamNames(&r.fs));
+    g_mock_millis = saved_ms;
+    r.filter.setSpamMode(SPAM_MODE_SHADOW);
+    r.filter.loadSpamState(&r.fs);
+    ASSERT_TRUE(r.filter.spamNamesLoaded());
+  }
+  r.cmd("filter spam drop");
+  r.cmd("filter flow off");
+  r.cmd("filter off");
+  ASSERT_FALSE(r.filter.isEnabled());
+  auto chan = channelFromStore(r.filter, 0);
+  int drops = 0;
+  const uint64_t before = r.filter.getAirSavedMs();
+  for (int i = 0; i < 20; i++) {
+    char name[9];
+    for (int c = 0; c < 8; c++) name[c] = "ABCDEFGHJKLMNPQRSTUVWXYZ0123456789%*<>(+=$"[(i * 7 + c * 13) % 42];
+    name[8] = 0;
+    g_mock_millis = 1000000u + i * 20000u;
+    auto payload = makeGroupText(name, "Join the new mesh at example dot invalid now.");
+    auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, payload.len);
+    r.feature.beforeReceive(&pkt);
+    if (!r.feature.onGroupData(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, payload.data, payload.len)) drops++;
+    r.feature.afterReceive(&pkt);
+  }
+  ASSERT_GT(drops, 0);
+  EXPECT_EQ(r.filter.getAirSavedMs() - before, 250u * drops);
+}

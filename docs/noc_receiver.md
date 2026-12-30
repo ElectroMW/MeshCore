@@ -9,7 +9,7 @@ the receiver.
 
 The filter rules need the packet filter. In a build without it, the repeater
 applies no rules, but still relays the feed. `noc caps` shows `schemas=none` and
-has no `fields`, a trusted part reads `last=unsupported`, and there is no
+has no `fields`, a trusted part reads `last=unsupported` in `noc caps last`, and there is no
 `noc rules` command.
 
 ## Setting up a repeater
@@ -18,14 +18,13 @@ The repeater applies NOC rules only while its clock is right. Set the clock when
 trust the NOC:
 
 1. `noc trust <public-key>`, with the key the NOC publishes.
-2. Set the clock with the clock sync button in the MeshCore app. Over USB, send
-   `time <UTC Unix seconds>` instead. Check it with `clock`, which shows UTC.
+2. Set the clock: use your app's clock sync, or `time <UTC Unix seconds>`. Check it with
+   `clock`. The time is UTC.
 3. `noc caps`. It should show `clock=ok`. Rules arrive with the NOC's next update, which
-   may take 15 minutes or more. Then `last=applied` appears and `noc rules` lists them.
+   may take 15 minutes or more. Then `noc caps last` says `last=applied` and `noc rules` lists them.
 
 **Set the clock again after a restart** unless the board has a clock chip or a GPS fix.
-nRF52 and RP2040 boards without a clock chip lose the time at every restart, including the one
-after a firmware update. ESP32 boards keep it
+nRF52 and RP2040 boards without a clock chip lose the time at every restart. ESP32 boards keep it
 over a reboot and lose it in a power cut. Until the clock is set, the repeater relays the
 feed to others and applies none of it.
 
@@ -34,14 +33,15 @@ In a build with mesh clock sync, `clock mesh on` lets the repeater set its own c
 default mode, `mesh`, one person with many keys can move your clock. Setting the clock this way can
 take a long time after a restart, so set the time yourself as well when you turn it on.
 
-The app's clock sync and `time` can't move a clock backwards. If the clock was set too far ahead,
-send `clkreboot`, wait a minute, then set the time again.
+`time` and clock sync can't move a clock backwards. If the clock was set too far ahead,
+use `clkreboot`, then set the time again.
 
 | Command | Effect |
 | --- | --- |
 | `noc` | Show the channel, key and group counts, channel-tag setting, schema handler count and whether the clock is set. USB also lists the keys and groups |
 | `noc rules [n]` | Show one active feed rule, with its schema, ID, publisher, seconds left and drop, forward or shadow count. `channel=not-added` at the end means it does nothing until you add its channel |
-| `noc caps` | Report the supported filter schema IDs, the channel-tag and spam-feed settings, the firmware version, what happened to the last feed part, how many rules were skipped, and whether the clock is set |
+| `noc caps` | Report the supported filter schema IDs, the channel-tag and spam-feed settings, the host and its condition kinds, the firmware version, how many rules were skipped, and whether the clock is set |
+| `noc caps last` | Report what happened to the last feed part: its result, its signed revision if it has one, and its age |
 | `noc keys [n]` | Read one full public key with its index and total |
 | `noc groups [n]` | Read one full group name with its index and total |
 | `noc trust <public-key>` | Enroll a publisher by full 64-digit hexadecimal public key |
@@ -53,10 +53,24 @@ send `clkreboot`, wait a minute, then set the time again.
 | `noc reset` | Clear all publisher and group enrollment, restore `#noc`, and turn on channel-tag rules and the clock check |
 
 `noc caps` returns one line, for example
-`NOC schemas=01,02 chanhash=on spamfeed=off fields=1D fw=bbn-brew-v0.7.0 last=applied rev=1798333323 ago=34s clock=ok`.
+`NOC schemas=01,02 chanhash=on spamfeed=off fields=1E host=jh2 kinds=0007FFFF fw=schema-02-v2.0.0 clock=ok`
+(schema-02 firmware; BBN Brew shows the same with `fw=bbn-brew-v0.8.0`), or
+`NOC schemas=01 chanhash=on spamfeed=unsupported fields=1E host=jh1 kinds=00003F7F fw=schema-01-v2.0.0 clock=ok`
+(schema-01 firmware).
+**`noc caps` no longer shows the last update; use `noc caps last`,** which replies for example `last=applied rev=1798333323 ago=34s`.
 `fields` is the highest rule field the build understands, as two hex digits. A rule that carries a
 higher field is skipped whole, so a publisher can use it to decide whether to send a fallback rule.
-`fw` is the NOC firmware version. `last` is the result of the most recent
+`host` names the packet filter the rules are applied through (`jh1` is Jason's filter, as in Schema 1;
+`jh2` is ours with Dale's filtering, as in Schema 2 and BBN Brew),
+and `kinds` is eight hex digits, one bit for each condition kind that filter runs itself (bit 0 is the
+lowest digit's lowest bit; the order is `NocKind` in NocHost.h). A kind outside the mask is one the filter
+can't run, so a rule that needs it is left out. `jh1` has bits 0 to 6 and 8 to 13 (`00003F7F`): packet types, both
+routes, hops, length, channel tag, stored channel, sender and text patterns, ignore capitals (in part, see `1E`),
+first repeater, throttle and let-through. It has no unadded-channel reading, no unfamiliar names (`15`), no
+spam policy and no schema 02. `jh2` has every bit, 0 to 18 (`0007FFFF`): `jh1`'s, ignore
+capitals in full, channels you haven't added, node lists (`13`) and exact sender names (`12`) in its own filter,
+unfamiliar names (`15`), the spam setting (`E1`) and schema 02. A build with no filter shows neither token. With a filter, both are always there.
+`fw` is the NOC firmware version (v1.0.0 has no `noc caps` command). `noc caps last` replies with `last`, the result of the most recent
 feed part received on the NOC channel: `applied`, `replay`, `rejected`, `untrusted`, `unsupported`,
 `notarget` (valid but addressed to someone else), `invalid`, `noclock`, `tooold`, `toonew`, or `none`
 since boot. The clock check section explains the last three. `rev` is the signed
@@ -93,6 +107,8 @@ Known schema IDs accept any nonzero schema version. A newer version may
 add fields or records while keeping the existing encodings and meanings.
 The receiver applies the rules it understands from that part and skips
 unsupported rules. An incompatible format requires a new schema ID.
+Firmware with the earlier exact-version check requires this update once
+before it can accept newer versions.
 
 Publish strictly increasing, nonzero revisions per publisher, in UTC Unix seconds. A part
 can apply only once in the current revision. A newer refresh renews the rules
@@ -135,7 +151,7 @@ the clock says.
 
 ## Channels by name
 
-A rule can name a channel (field `07`) that you haven't added with `filter chan add`.
+In schema-02 firmware, a rule can name a channel (field `07`) that you haven't added with `filter chan add`.
 
 - **A public `#` channel works anyway.** The repeater works out its key from the name, as
   `filter chan add #name` does, and holds it in RAM for as long as the rule runs. It isn't added to
@@ -156,9 +172,33 @@ A rule can name a channel (field `07`) that you haven't added with `filter chan 
 - **Your own entry comes first.** If you add the channel, before or during the rule, your entry is used and your
   own filters see its messages.
 - **Any other name needs you to add it.** A private channel's key can't be worked out from its name. Until
-  you add it the rule does nothing, and `noc rules` ends with `channel=not-added`. The same goes for the
-  built-in channel numbers (field `01`), `#test` and the rest included: a feed that wants those to work
-  everywhere names them with field `07`.
+  you add it the rule does nothing, and `noc rules` ends with `channel=not-added`. The built-in channel
+  numbers (field `01`: Public, `#test` and the rest) are the exception on builds that read channels you
+  haven't added (Plus and BBN Brew): their keys are known, so a rule on one works with or without your entry,
+  and `noc rules` doesn't say `not-added`. Your own entry still comes first, and your own filters, the spam
+  scorer and the flow guard still treat such a message as unread. On Minimal they do nothing until you
+  add the channel; a feed that wants them to work everywhere there names them with field `07`.
+- **Removing a channel under a live let-through.** A `#` channel's let-through goes on with the key
+  worked out from its name. One on a channel without `#` can't, so, as in schema-01 firmware, every rule
+  that came in the same part, from that publisher, ends at once.
+
+Schema-01 firmware matches a channel named in a rule (field `07`) by name, against the channels you
+have added with `filter chan add`.
+
+- **A channel you haven't added matches nothing.** A block or slow-down rule on it is kept, and starts
+  acting once you add the channel. Until then `noc rules` ends the rule with `channel=not-added`. That goes
+  for `#` channels as well: schema-01 firmware doesn't work out their keys from the name.
+- **A let-through on a `#` channel you haven't added is refused, with its whole part.** It would match
+  nothing, and the blocks signed beside it would then stop what it was meant to let through. `noc caps last`
+  shows `last=rejected`, and the rules from before stay until they run out. Add the channel and the next
+  update applies.
+- **Removing a channel under a live let-through ends its part.** If you `filter chan del` a channel that a
+  feed let-through names, every rule that came in the same part, from that publisher, ends at the next packet the
+  filter checks, and `noc rules` then no longer lists them (with `filter off`, at the first packet after `filter on`). They come back with the publisher's next update, if you add the
+  channel again.
+- **The exact bytes are the name**, so capitals count. `filter chan add` takes names of up to 15 bytes, so a
+  longer name in a rule never matches here.
+- The built-in channel numbers (field `01`) are the same: each needs its channel added.
 
 ## Channel-tag rules
 
@@ -170,6 +210,17 @@ and applies the rest of the part. `noc caps` counts the skipped rules. It turns 
 
 After `noc chanhash on`, skipped rules arrive with the publisher's next update. The update the
 repeater already holds isn't applied again, even if it's repeated.
+
+## Upgrading from v1.0.0, and going back
+
+- **Channel-tag rules are now on by default.** A repeater with NOC settings saved by v1.0.0 keeps
+  its saved value, which is off unless you turned it on. Run `noc chanhash on` if you want these rules.
+- **The clock must be set**, or no rules apply. See "Setting up a repeater".
+- v1.0.0 rejected a whole part if it held a channel-tag rule while the setting was off. Now only
+  that rule is skipped.
+
+Going back to v1.0.0 keeps the keys, groups, channel and channel-tag setting. v1.0.0 has no clock
+check and ignores that setting.
 
 ## Schema 01 rules
 
@@ -196,9 +247,9 @@ region and path width. Rules can set an order and a lease of 15 minutes to
 24 hours. E0 still needs a channel selector and E3 still needs a payload-type
 mask. A rule this build doesn't accept is left out, and its previous version
 from the same publisher and schema is cleared.
-Exact sender name (`12`) rules apply here. A build without `srcname=` in its filter skips them, although its
-`noc caps` also reports `fields=1D`. Node (`13`) rules work in every build, for ordinary packets by the first
-byte of a node's key, and for adverts and anonymous requests by up to four.
+Exact sender name (`12`) rules apply in schema-02 firmware. A build whose own filters have no look-alike names
+skips them, even though `noc caps` reports `fields=1E`. Schema-01 firmware is one. Node (`13`) rules work in every build, for ordinary
+packets by the first byte of a node's key, and for adverts and anonymous requests by up to four.
 
 **What is refused and what is left out**
 
@@ -226,7 +277,7 @@ rules never edit the saved local rule table.
 See the [schema reference](https://github.com/ElectroMW/meshcore-noc-protocol/blob/main/docs/filter-schemas-v1.md)
 for the exact records.
 
-During a forwarding pause, a fresh NOC part with a valid signature from a publisher
+During a forwarding pause (BBN Brew only), a fresh NOC part with a valid signature from a publisher
 trusted by that repeater permits the packet to pass the pause, even if it targets another
 node. Fresh means it passes the replay check: a revision and part this repeater already
 holds, or an older revision, is a replay and gets no exemption, even though its signature
@@ -242,6 +293,9 @@ Disable the firmware receiver with `-DWITH_NOC_RECEIVER=0`.
 
 
 ## Schema 02: the spam setting
+
+Schema-02 firmware only.
+
 
 Schema 02 has every schema 01 record, and `E1 02 <mode> <threshold>` for the repeater's own spam
 scorer. Mode `01` asks for shadow and `02` for drop; the threshold is 1 to 100. `00` withdraws that
@@ -262,8 +316,11 @@ The feed can't change `filter flow`, `qos` or `req`.
 
 ## Relays of NOC parts
 
+Schema-02 firmware only (relay protection). Spam9 reads only group text, so it never scores a NOC part.
+
+
 Airtime control (`qos`), the flow guard (`filter flow`) and request limits (`req`) never delay, drop
-or cancel the relay of a fresh part signed by a publisher you trust, whether or not the part is for this
+or cancel the relay of an up-to-date part signed by a publisher you trust, whether or not the part is for this
 repeater. Your own filter rules, the hop limits and the duty cycle still apply to it.
 
 This isn't a way round those limits. Each signed part gets it once, and there's an allowance: 16 parts
@@ -284,7 +341,8 @@ publisher, and a part more than 10 minutes older gets no protection. It's still 
 
 ### Additive filter rules
 
-Schema version `02` adds shadow-only unfamiliar sender names (`15`),
+Schema version `02` adds shadow-only unfamiliar sender names (`15`; schema-01 firmware leaves such a
+rule out, because Jason's filter doesn't keep the names it needs),
 literal text (`16`), exact display name lists (`17`), and bounded
 self-renewal after a drop (`18`). Normal signed asserts and clears still
 apply, and local filter rules still run first. Use `noc rules [n]` over
@@ -329,6 +387,24 @@ Fields `19` to `1D` aim rules at spam that the repeater can't read, and limit wh
   whichever comes first. Sent again while remembered, it counts once.
 - **Count only (`1D`).** Counts what the rule would have stopped, as `shadow` in `noc rules`, and stops nothing. Later
   rules still decide.
+- **Ignore capitals (`1E`, no value).** Makes the rule's text conditions match in any capitals, so `FREE BTC`,
+  `free btc` and `Free Btc` are one rule. Only the ASCII letters fold: `A` to `Z` equal `a` to `z`, and every other
+  byte, UTF-8 included, must still match exactly (an accented capital doesn't equal its small letter). It always
+  covers literal text (`16`) and exact names (`17`). It covers sender and text patterns (`02`, `03`) only where the
+  build's filter can fold them (see `noc caps`); elsewhere such a rule is left out. Schema-02 firmware folds them in
+full, classes and long patterns included, as the filter's own `case=any` does, and leaves a pattern with a capital
+out (it could never match). Schema-01 firmware folds them in
+  part: it rewrites each small letter `x` as `[xX]` for its filter, and leaves the rule out if the pattern has a
+  class (`[`), a capital, an escaped letter other than `\s \S \w \W \d \D`, or is too long once rewritten.
+  Each small letter becomes 4 bytes, so the rewritten pattern may be at most 63 bytes in a text pattern and 31 in a
+  sender pattern, and no single `|` alternative may hold more than about 13 letters. A text pattern therefore
+  takes about 15 letters in all and a sender pattern about 7, so `free offer|click here` (19 letters, none more
+  than 13 in a row) is left out. `\\` is a backslash, so in `\\w` the `w`
+  is a letter. Literal text (`16`) takes mode `01`
+  contains, `02` starts with, or `03` the whole text exactly. A rule is left out if `1E` has a value, appears without
+  `02`, `03`, `16` or `17`, appears beside exact sender (`12`), or is in a packet rule. A build that has no `1E`
+  (`noc caps` shows `fields=1D` or lower) or no mode `03` leaves the whole rule out, so it never matches more than was
+  signed.
 
 Rules and all their counts are in RAM only. A restart clears them.
 
@@ -341,7 +417,10 @@ All of it is in `examples/simple_repeater`, except the receiver itself
 | --- | --- |
 | `NocFeature.cpp` | Connects the NOC to the repeater's hooks |
 | `NocRepeater.*` | The `noc` commands, the channel and the saved settings, `/noc_cfg` |
-| `NocFilterSchema.*` | Reads schema 01 and 02 rules. Compiled only in a build with the packet filter |
+| `NocFilterSchema.*` | Joins the rules to the build's one host. Compiled only in a build with the packet filter |
+| `NocSchema1Adapter.*` | The host for Jason's filter (`jh1`), schema 01 |
+| `NocSchema2Adapter.*` | Schema-02 firmware: the host for ours with Dale's filtering (`jh2`), schema 01 and 02 |
+| `NocSpamLeases.*` | Schema-02 firmware: the spam setting (`E1`) and its leases |
 | `NocFilterLink.*` | The only code that calls the packet filter |
 | `NocFeedRules.h` | What the `noc` commands ask of the rules |
 

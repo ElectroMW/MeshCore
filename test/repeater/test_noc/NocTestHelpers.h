@@ -105,7 +105,9 @@ struct NocRig {
   }
   std::string run(const std::string& text) { return runAs(text, &admin); }
   std::string caps(const std::string& name) {
-    const std::string line = run("noc caps") + " ";
+    const bool inLast = name == "last" || name == "rev" || name == "ago";   // `noc caps last`
+    const std::string line = run(inLast ? "noc caps last" : "noc caps") + " ";
+    if (line.find(name + "=") == 0) return line.substr(name.size() + 1, line.find(' ') - name.size() - 1);
     const size_t at = line.find(" " + name + "=");
     if (at == std::string::npos) return "(none)";
     const size_t from = at + name.size() + 2;

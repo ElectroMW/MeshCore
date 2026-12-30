@@ -5,8 +5,9 @@ add, inspect, and remove filter rules over the repeater CLI: locally via serial,
 or remotely over the mesh as an authenticated admin. No rebuild or physical
 access to the repeater is required.
 
-> This guide is for the NOC schema 02 build (`noc-schema-02-v1.1.0` and later), built
-> on [jhuebert's](https://github.com/jhuebert/MeshCore) packet filter and Dale Ruane's additions to it. Prebuilt firmware
+> This guide is for BBN Brew (0.8.0 and later), built on [jhuebert's](https://github.com/jhuebert/MeshCore)
+> packet filter (his latest, 72694598) and Dale Ruane's additions to it. The forwarding pause, dead-pair
+> backoff and `rssi=` rules are BBN Brew's own. Prebuilt firmware
 > is on this repository's [Releases page](https://github.com/ElectroMW/MeshCore/releases).
 > To install it, follow [RELEASE_NOTES.md](./RELEASE_NOTES.md). The spam
 > scorer has its own guide, [SPAM.md](./SPAM.md), and the mesh clock has
@@ -142,6 +143,7 @@ by spaces. Values containing spaces go in double quotes: `text="^RX in place"`.
 | `region` | region name(s), `unscoped` (comma-combine) | Flood region the packet arrived in (direct packets never match) |
 | `sender` | pattern | Sender name in group text, e.g. `SpamBot` from `SpamBot: hello` |
 | `text` | pattern | Message text in group text |
+| `case` | `any` or `exact` (the default) | `case=any`: `sender=`, `text=` and `srcname=` ignore capitals, so `text=free` also matches `FREE` and `Free`. Write the pattern in lowercase: with `case=any` a pattern with a capital is refused |
 | `prob` | `1..100` | Match probability: the rule decides only that percentage of the packets its conditions match (see [prob examples](#prob)) |
 | `throttle` | seconds, `1..65535` | Rate gate: the rule decides only the matches that exceed one per N seconds; one per N seconds slips past (see [throttle examples](#throttle)) |
 | `action` | `drop` (default) or `forward` | What to do on a match: `drop` discards the packet, `forward` stops the rule list and lets it through (see [shadow mode](#trying-a-rule-before-enforcing-it-shadow-mode)). Rules saved by firmware that called this `logonly` read as `forward` |
@@ -372,7 +374,7 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | Command | Effect |
 |---|---|
 | `filter` | Status line, e.g. `on; rules 1/32; chans 2/32; ratelimit advert 0h; cache 0; limiter 0; aborted 0`: filter on/off, rules used out of 32, channels stored out of 32, advert rate-limit window and live admission count, limiter and regex-abort counters |
-| `filter on` / `filter off` | Enable/disable the whole filter (rules are kept) |
+| `filter on` / `filter off` | Turn the **rules** on or off: yours and the feed's (NOC) together. The rules are kept. The spam scorer, flow guard, airtime control, request limits and advert limiter keep their own settings (see [`filter off` and the other switches](#filter-off-and-the-other-switches)) |
 | `filter add <cond>=<val> ...` | Add a rule (space-separated conditions, see [What you can match on](#what-you-can-match-on)) |
 | `filter insert <idx> <cond>=<val> ...` | Insert a new rule at index `<idx>` (0 to the current rule count); rules at and after `<idx>` shift up one index and keep their counters and rate state |
 | `filter replace <idx> <cond>=<val> ...` | Overwrite rule `<idx>` in place with a freshly parsed rule (old conditions are gone; the new rule is enabled with zeroed counters and rate state) |
@@ -395,7 +397,7 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter pause add <public-key>` / `filter pause del <public-key>` | Add or remove an exact 64-digit hexadecimal public key |
 | `filter pause get <index>` | Show the full key at a zero-based whitelist index |
 | `filter spam` | Spam scorer status: mode, threshold, scored/flagged/dropped totals, then more while the scorer is on (see [SPAM.md](./SPAM.md)) |
-| `filter spam off` / `shadow` / `drop` | Set the spam scorer mode (saved; off by default). Subject to `filter on` |
+| `filter spam off` / `shadow` / `drop` | Set the spam scorer mode (saved; off by default). It has its own switch: `filter off` doesn't stop it |
 | `filter spam threshold <1-100>` | Set the flag/drop threshold (saved; default 90) |
 | `filter spam default` | Give up your own mode and threshold: back to the defaults, which a NOC may then change if the feed is on |
 | `filter spam feed` / `feed on` / `feed off` | Show or set whether a NOC you trust may set what you haven't (saved; default off) |
@@ -458,6 +460,27 @@ Notes:
   `<idx><e|d><D|F><digest>` listing and the `r0 en`/`r0 dis` prefix are gone,
   and a rule's digest is no longer printed anywhere. Rule indexes are unchanged,
   so anything that only passes an index keeps working.
+
+## `filter off` and the other switches
+
+Since 0.8.0 (jhuebert's change #71), `filter off` turns off filter **rules** only: yours and the
+feed's (NOC). These keep running on their own settings:
+
+- the spam scorer (`filter spam`): it goes on scoring, dropping and holding replies;
+- the flow guard (`filter flow`): it goes on flagging or holding. It starts in flag mode, so the
+  repeater still reads its stored channels while the filter is off, unless you send `filter flow off`;
+- airtime control (`qos`) and request limits (`req`);
+- the advert limiter (`filter ratelimit advert`).
+
+To switch everything off as before, also send `filter spam off`, `filter flow off`, `qos off`,
+`req off` and `filter ratelimit advert 0`.
+
+Still stopped by `filter off`, as before: dead-pair backoff and the forwarding pause.
+
+A spam setting from a NOC you trust (`filter spam feed on`) still sets the scorer while the filter is
+off. This will change in a later version, so that it stops with the other NOC rules.
+
+While the rules are off, your forward rules don't protect anyone from the spam scorer.
 
 ## Temporary forwarding pause
 
