@@ -1150,7 +1150,9 @@ this section if you write firmware.
 - **The source's own say.** `alsoMatches()` is asked last, after every
   condition the filter knows has matched and before the `prob=` roll and the
   `throttle=` gate. It gets the sender, text and channel in the content pass,
-  and null in the packet pass. `applied()` reports the rule that decided.
+  and null in the packet pass, and the packet itself through the hash cache
+  (`packet()`), for conditions of its own on the packet's bytes. `applied()`
+  reports the rule that decided.
 - **RAM only.** Source rules are never saved, listed or edited by `filter`
   commands, and they go when the source is removed. Their hits and rate
   state live in the source's own rules. `rssi=` in a source rule sees a
