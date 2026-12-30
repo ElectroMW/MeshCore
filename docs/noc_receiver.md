@@ -235,8 +235,8 @@ show the rule fields, aliases and target encodings.
 
 The channel alias bytes are `01` Public, `02` #test, `03` #wardriving,
 `04` #ping, `05` #bot, `06` #testing and `07` #weather. Public is the built-in
-channel, separate from the `#public` hashtag. On Minimal each alias requires a matching
-local filter channel key; on Plus and BBN Brew an alias you haven't stored is read with its known key.
+channel, separate from the `#public` hashtag. Each alias requires a matching
+local filter channel key.
 Extended group text rules can instead select one channel by its exact name (see "Channels by name") or,
 unless `noc chanhash` is off, one channel tag. An E3 rule selects flooded packet types
 and can also set hop limits or a throttle. E3 advert rules can use a verified

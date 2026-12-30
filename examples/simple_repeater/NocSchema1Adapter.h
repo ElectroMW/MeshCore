@@ -60,7 +60,7 @@ private:
     }
   };
 
-  // The part each rule came from (5 bytes a slot). A let-through on a channel the owner stores
+  // The part each rule came from (8 bytes a slot with padding: 128 B for 16 slots, plus 8 for `_part`). A let-through on a channel the owner stores
   // by name (07) is watched: if the owner removes the channel, the let-through can't match, and
   // the blocks signed beside it would then stop what it lets through. So the whole part ends.
   struct Part {

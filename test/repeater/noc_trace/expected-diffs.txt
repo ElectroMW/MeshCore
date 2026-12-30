@@ -1,83 +1,158 @@
 # Expected trace differences, old against new, for the stage this driver gates (design 6.3 step 4).
 # tools/noc-trace-gate.sh reads this file from the driver commit (DRV). A pair passes only if every
 # line of `diff old new` is covered by an entry for that tree, and every entry for that tree covers
-# at least one line. Lines are matched without their "< " or "> ". The first entry that covers a
-# line takes it. With no entries, the traces must be identical.
+# exactly its pinned count. With no entries, the traces must be identical.
 #
-# [short name]
-# trees = s01 s02 bbn        the trees it applies to
-# side = <                   one side per entry: < old only, > new only
-# match = <Python regex>     re.search on the line
-# count = <number>           exactly this many lines (a different number fails the pair)
-# why = <the reason, in a sentence>
-# and one of:
-#   side-only = yes          a line with no partner on the other side is expected
-#   pair = <regex>           (old side) the line, with this regex's matches replaced, must have an
-#   with = <new entry>       identical partner line in the named new-side entry, and the other way round
-#   rise = <regex, 1 group>  (optional, with pair) the new side's number must be higher than the old's
-# Optional: filter = on|off, scorer = <mode>: the filter and scorer state at that line of the trace.
+# Two kinds of entry (the reader is expected.py in the gate):
 #
-# Stage A and card 10a-1c: none. Old and new were byte-identical.
+# A line entry: one side of one kind of line.
+#   [short name]
+#   trees = s01 s02 bbn        the trees it applies to
+#   side = <                   one side per entry: < old only, > new only
+#   match = <Python regex>     re.search on the line, its unit's name included
+#   count = <number>           exactly this many lines (a different number fails the pair)
+#   why = <the reason, in a sentence>
+#   and one of:
+#     side-only = yes          a line with no partner on the other side is expected
+#     pair = <regex>           (old side) the line, with this regex's matches taken out, must have an
+#     with = <new entry>       identical partner line in the named new-side entry, and the other way round
+#     rise = <regex, 1 group>  (optional, with pair) the new side's number must be higher than the old's
+#   Optional: filter = on|off, scorer = <mode>: the filter and scorer state at that line of the trace.
+#   Optional: in-units = yes: the entry also counts its lines inside the units a cause entry takes (those
+#   lines stay in the unit's own line count too), and a cause unit's old and new lines are then taken as
+#   the same only on the entry's own side: old lines by the old entry, new lines by the new one.
 #
-# Card 10a-3b (s01 moves to Jason's filter at 72694598): Jason's #71 only. With `filter off`, the
-# spam scorer and the advert limiter follow their own switches, and the channel store still gives
-# keys while the scorer is on. In the trace that is two kinds of line, and nothing else. s02 and BBN
-# stay on the old filter until 10a-6, so these entries are for s01 only.
+# A cause entry (card 10a-5c): whole units, for a build that changes behaviour on purpose.
+#   [short name]
+#   trees = s01
+#   cause = <one of the reader's causes>   checked by the reader from the parts the unit signed
+#   values = <names>   tokens name=value that may change or come and go (only relayed last held skipped; not heard)
+#   kinds = <kinds>    line kinds whose text may change (only filter-stats filter-spam pause)
+#   free = rule        rule lines may come and go
+#   units = <number>   exactly this many units, and
+#   lines = <number>   exactly this many differing lines in them
+#   why = <the reason, with the equivalence label (/mnt/media/meshcore-firmware-tmp/10a-5/equivalence.txt)>
+# A differing unit is taken by the first cause entry whose cause it holds. Old and new must then be
+# the same unit line for line, apart from what the entry names; the line entries' pairs (the caps
+# below) are taken out first. Packet lines, signed parts and part lines can't be named.
+#
+# Card 10a-3c's #71 entries were for s01's step to Jason's filter; both s01 trees here have it. They
+# are kept in expected-diffs-10a-3b.txt for the gate's self-test.
+#
+# Stage C, Minimal (card 10a-5c): s01 old is tmp/10a-e-s01 2a549e2a, new is tmp/c/schema-01. s02 and
+# BBN are gated against card 10a-3c's pins, so they must stay identical: no entries for them.
+# COUNTS: pinned from node5's discovery run of this driver (job 10a-5c-gate, DRV at the commit before this
+# one; its s01 WRONG COUNT lines). Each cause entry pins the units and lines of that run. The heard
+# tokens are no longer a value a cause entry may change: the OVERLAY entries below name them, 15 pairs
+# (14 inside cause units, 1 in fuzz-083071), so a heard change anywhere else is refused.
 
-[71-group-text-unheard-before]
+[driver]
+injected = s02 bbn
+why = the s02 and BBN new trees are card 10a-3c's pins, older than this driver: they get DRV's driver as an old tree does
+
+# Every `noc caps` line (the driver writes the tokens sorted): the build's fields (1D to 1E), its
+# version, host= and kinds=, and `noc caps last`, which the old tree doesn't have.
+
+[caps-old]
 trees = s01
 side = <
-match = ^\d+ pkt fuzz 15[0-9A-F]+ relayed=1 heard=0$
-filter = off
-scorer = shadow
+match = ^\S+ state [a-z ]+ caps=\[NOC .*\bcaps-last=Err .*\bfields=1D fw=schema-01-v1\.1\.0-rc\.3
+pair = caps-last=Err | fields=1D fw=schema-01-v1\.1\.0-rc\.3| fields=1E fw=schema-01-v2\.0\.0-dev\.1 host=jh1 kinds=00003F7F
+with = caps-new
+count = 2223
+why = old side of every caps line: fields=1D, fw=schema-01-v1.1.0-rc.3, and no `noc caps last`. S32 (field 1E), VER (NocVersion), S4 (design 4: host=, kinds=, and last= in `noc caps last`, noc_schema1 7f1568e2)
+
+[caps-new]
+trees = s01
+side = >
+match = ^\S+ state [a-z ]+ caps=\[NOC (?!.*caps-last).*\bfields=1E fw=schema-01-v2\.0\.0-dev\.1 host=jh1 kinds=00003F7F
+count = 2223
+why = new side: fields=1E, fw=schema-01-v2.0.0-dev.1, host=jh1 kinds=00003F7F, and last= from `noc caps last`; everything else the same
+
+# The units. Each is a unit whose signed parts hold the cause; in it a part's outcome (last, held,
+# skipped), the rules it holds, what packets do (relayed, heard), and the filter and scorer
+# counters that follow from that may differ. Nothing else.
+
+[unadded-let-through]
+trees = s01
+cause = unadded-let-through
+values = relayed last held skipped
+kinds = filter-stats filter-spam
+free = rule
+units = 517
+lines = 2069
+why = S31 (design 3.1): a let-through (0C = 1) on a #name the owner hasn't added refuses its whole part (last=rejected); the old tree read the channel with a derived key and honoured it
+
+[unadded]
+trees = s01
+cause = unadded
+values = relayed last held skipped
+kinds = filter-stats filter-spam
+free = rule
+units = 1575
+lines = 4620
+why = S31 and OVERLAY's Minimal side (design 3.1): a block or slow-down on a #name the owner hasn't added is accepted but matches nothing (channel=not-added); the old tree read the channel with a derived key
+
+[field-15]
+trees = s01
+cause = 15
+values = relayed last held skipped
+kinds = filter-stats filter-spam
+free = rule
+units = 453
+lines = 1700
+why = S31 and OVERLAY's Minimal side (design 3.1): field 15 is left out (skipped); the old tree ran it
+
+[field-1E]
+trees = s01
+cause = 1E
+values = relayed last held skipped
+kinds = filter-stats filter-spam
+free = rule
+units = 756
+lines = 3135
+why = S32 (design 3.2, 9b): field 1E is new (fields=1E); the old tree didn't know it, so a rule holding it was left out, or with 0C = 1 refused its part
+
+[field-16-mode-03]
+trees = s01
+cause = 16-mode-03
+values = relayed last held skipped
+kinds = filter-stats filter-spam
+free = rule
+units = 98
+lines = 411
+why = S32 (NocRules.cpp, LiteralText): field 16 mode 03 (exactly) is new; the old tree left such a rule out
+
+[pause]
+trees = s01
+cause = pause
+values = relayed last
+kinds = pause filter-stats
+units = 4
+lines = 82
+why = PAUSE (design 5.2): the owner's forwarding pause moved to BBN only, so `filter pause` is an unknown command (Err - usage) and parts are relayed as with the pause off
+
+# OVERLAY (design 1.4, 3.1: the other half of the planned change; b7f73dab, patch/filter-overlay-channels, moved to Plus on
+# jhubert_custom). Old s01 (2a549e2a FilterFeature.cpp:29-33, droppedForOverlayOnly): a feed-only drop on a channel the
+# owner hasn't stored still reached the later features, so the trace listener heard the packet (heard=1). New Minimal
+# stops it at the filter (heard=0). Everything else on the pkt line is the same: the pair names only the heard token, so the
+# relayed value has to match too. 15 pairs: 14 inside units with a cause (pause 1 unit, 8 pairs; unadded and
+# unadded-let-through 3 units, 6 pairs) and 1 in fuzz-083071, which has no cause of its own.
+
+[overlay-old]
+trees = s01
+side = <
+match = ^\S+ pkt .* relayed=\d+ heard=1$
+in-units = yes
 pair = heard=\d
-with = 71-group-text-heard-now
-count = 84
-why = #71, old side: with filter off the old filter read no flood group text, so features didn't hear it. 84 packets, all inside the fuzz part's filter off windows, with the scorer in shadow.
+with = overlay-new
+count = 15
+why = OVERLAY's other half (design 1.4/3.1; b7f73dab moved to Plus, patch/filter-overlay-channels to jhubert_custom): old s01 let a feed-only drop on an unstored channel go on to the later features (heard=1)
 
-[71-group-text-heard-now]
+[overlay-new]
 trees = s01
 side = >
-match = ^\d+ pkt fuzz 15[0-9A-F]+ relayed=1 heard=1$
-filter = off
-scorer = shadow
-count = 84
-why = #71, new side: the same 84 packets (same sequence number and bytes) are decrypted for the scorer with filter off, so features hear them. They are relayed either way.
-
-# The scorer status lines: the scored count is higher on the new side (the scorer keeps scoring while
-# filter is off), everything else is the same, including the mode and the warm-up tail. Flagged and
-# dropped stay 0. 310 lines with the scorer off and 644 in shadow, each side.
-
-[71-scorer-off-old]
-trees = s01
-side = <
-match = ^\d+ filter-spam spam off; threshold 80; scored \d+; flagged 0; dropped 0$
-pair = scored \d+
-rise = scored (\d+)
-with = 71-scorer-off-new
-count = 310
-why = #71, old side: the scorer is off; the status line's scored count is lower than the new side's.
-
-[71-scorer-off-new]
-trees = s01
-side = >
-match = ^\d+ filter-spam spam off; threshold 80; scored \d+; flagged 0; dropped 0$
-count = 310
-why = #71, new side: the scorer is off; the same lines with a higher scored count.
-
-[71-scorer-shadow-old]
-trees = s01
-side = <
-match = ^\d+ filter-spam spam shadow; threshold 80; scored \d+; flagged 0; dropped 0(; warmed up|; warming up \dh)$
-pair = scored \d+
-rise = scored (\d+)
-with = 71-scorer-shadow-new
-count = 644
-why = #71, old side: the scorer is in shadow; the status line's scored count is lower than the new side's.
-
-[71-scorer-shadow-new]
-trees = s01
-side = >
-match = ^\d+ filter-spam spam shadow; threshold 80; scored \d+; flagged 0; dropped 0(; warmed up|; warming up \dh)$
-count = 644
-why = #71, new side: the scorer is in shadow; the same lines with a higher scored count.
+match = ^\S+ pkt .* relayed=\d+ heard=0$
+in-units = yes
+count = 15
+why = new Minimal stops that packet at the filter (heard=0); Plus keeps the old behaviour
