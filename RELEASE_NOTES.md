@@ -56,7 +56,7 @@ says `NOT SAVED`.
 **Fixes from the main MeshCore project**
 
 - **SX1262 radios:** the fix for the receiver getting stuck after strong interference is now the main project's
-  own version, for every board with this radio, and it is applied again each time the receiver is reset. We keep
+  own version, for every board with this radio, and it is applied again each time the radio's gain control is reset. We keep
   our own addition to it: if the radio can't be read, its setting is left alone instead of being overwritten.
 - **Sensors:** the BME680 air-quality driver claims an address only if a BME680 or BME688 answers; the INA219 driver no longer takes another TI
   chip for its own; INA chips' maker IDs are read in a fixed order.
