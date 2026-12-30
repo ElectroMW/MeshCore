@@ -300,3 +300,43 @@ TEST_F(NocAdminCli, SignedNocDataCannotRunCliCommands) {
 #endif
 
 }  // namespace
+
+// Review F9: whatever the host reports, `noc caps` stays inside CLI_REPLY_MAX and ends in a
+// terminator (a snprintf that is cut short returns the length it wanted, not what it wrote).
+namespace {
+struct LongHostRules : public NocFeedRules {
+  const char* name;
+  explicit LongHostRules(const char* n) : name(n) {}
+  bool supports(uint8_t, uint8_t) const override { return false; }
+  bool apply(const mesh::noc::Part&) override { return false; }
+  uint8_t highestRuleField() const override { return 0x1E; }
+  const char* hostName() const override { return name; }
+  uint32_t hostKinds() const override { return 0xFFFFFFFFu; }
+  unsigned skippedRules() const override { return 99; }
+  void receiving(bool) override {}
+  void packetRead(const mesh::Packet*) override {}
+  void advertVerified(const mesh::Packet*) override {}
+  void partChecked(const mesh::Packet*, const NocCheckedPart&) override {}
+  void groupText(const mesh::Packet&, const mesh::GroupChannel&, const uint8_t*, size_t) override {}
+  void savedKeysFrom(SavedKeys, const void*) override {}
+  void startNames(mesh::RNG*) override {}
+  void formatRuleStatus(const char*, char*) override {}
+};
+}
+
+TEST_F(NocAdminCli, CapsNeverPassesTheReplyLimitWhateverTheHostReports) {
+  const std::string longName(400, 'h');
+  LongHostRules rules(longName.c_str());
+  char reply[CLI_REPLY_MAX + 1];
+  memset(reply, '!', sizeof reply);
+  ASSERT_TRUE(repeater.handleCommand("noc caps", reply, &admin, nullptr, true, &rules));
+  EXPECT_EQ(reply[CLI_REPLY_MAX], '!');                      // nothing written past the limit
+  EXPECT_LT(strnlen(reply, CLI_REPLY_MAX), size_t(CLI_REPLY_MAX));   // and a terminator inside it
+  EXPECT_EQ(std::string(reply).rfind("NOC schemas=none chanhash=on spamfeed=unsupported fields=1E host=hhh", 0), 0u);
+  // A host that fits leaves the line whole, ending in the clock.
+  LongHostRules fits("jh1");
+  ASSERT_TRUE(repeater.handleCommand("noc caps", reply, &admin, nullptr, false, &fits));
+  const std::string whole(reply);
+  EXPECT_NE(whole.find(" host=jh1 kinds=FFFFFFFF "), std::string::npos);
+  EXPECT_EQ(whole.substr(whole.size() - 22), "skipped=99 clock=unset");
+}
