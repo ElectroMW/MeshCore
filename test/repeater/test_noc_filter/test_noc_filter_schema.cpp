@@ -850,10 +850,11 @@ mesh::Packet aliasOnAir(const AliasKey& key, const char* sender, const char* tex
 class NocAliasFilterTest : public NocFilterTest {
 protected:
   uint32_t revision = Epoch;
-  // Rule 31: a let-through for sender Bob on alias `alias`, ahead of rule 32, a block on all of it.
+  // Rule 31: a let-through for sender Bob on alias `alias`, ahead of rule 32, a block on all of it
+  // (a length of any size: a block needs one condition besides the channel).
   Result feed(uint8_t alias) {
     return send(all({0xE0, 16, 0x31, 1, 1, alias, 2, 4, '^', 'B', 'o', 'b', 0x0C, 1, 1, 0x0D, 1, 0x10,
-                     0xE0, 7, 0x32, 1, 1, alias, 0x0D, 1, 0x20}), ++revision);
+                     0xE0, 11, 0x32, 1, 1, alias, 0x0F, 2, 0, 0xFF, 0x0D, 1, 0x20}), ++revision);
   }
   std::string status(int n) {
     char reply[CLI_REPLY_BUFFER_MAX];
@@ -901,7 +902,7 @@ TEST_F(NocAliasFilterTest, TheOwnerStillSeesTheChannelAsUnread) {
 TEST_F(NocAliasFilterTest, AnOwnersLetThroughOnPublicStillSparesTrafficTheFeedBlocks) {
   ASSERT_NE(filter.addChannel("Public", MESHCORE_PUBLIC_PSK_HEX), nullptr);
   expectOk(filter, "add chan=Public sender=^Carol action=forward");
-  ASSERT_EQ(send(all({0xE0, 7, 0x32, 1, 1, 1, 0x0D, 1, 0x20}), ++revision), Result::Applied);
+  ASSERT_EQ(send(all({0xE0, 11, 0x32, 1, 1, 1, 0x0F, 2, 0, 0xFF, 0x0D, 1, 0x20}), ++revision), Result::Applied);
   const auto channel = channelFromStore(filter, filter.indexOfChannel("Public"));
   auto packet = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
   const auto carol = makeGroupText("Carol", "hi");
