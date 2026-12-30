@@ -14,6 +14,15 @@ standard MeshCore, with the two fixes below.
 It also has two fixes from the main MeshCore project that came after v1.19.0: one for radios with the
 SX1262 chip that stop receiving (PR 3824), and one for safer detection of sensors (PR 4067).
 
+## Changed after v1.1.0
+
+These are in the next release, not in v1.1.0.
+
+- **`filter off` now turns off your own filter rules only.** The spam scorer and the advert limiter keep
+  following their own settings (`filter spam …`, `filter ratelimit advert …`), and feed (NOC) rules still
+  stop with `filter off`.
+- **New: `filter enable all`** turns every rule and the filter back on.
+
 ## Before you start
 
 **Start with a repeater you can reach with a USB cable.** Run it for a few days before you update one that's hard

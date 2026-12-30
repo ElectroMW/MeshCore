@@ -335,8 +335,8 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 
 | Command | Effect |
 |---|---|
-| `filter` | Status line, e.g. `on; rules 1/32; chans 2/32; ratelimit advert 0h; cache 0; limiter 0; aborted 0`: filter on/off, rules used out of 32, channels stored out of 32, advert rate-limit window and live admission count, limiter and regex-abort counters |
-| `filter on` / `filter off` | Enable/disable the whole filter (rules are kept) |
+| `filter` | Status line, e.g. `on; rules 1/32; chans 2/32; ratelimit advert 0h; cache 0; limiter 0; aborted 0`: rules on/off, rules used out of 32, channels stored out of 32, advert rate-limit window and live admission count, limiter and regex-abort counters |
+| `filter on` / `filter off` | Enable/disable rule evaluation: your own rules and feed (NOC) rules. Rules are kept, each with its own enabled flag. The spam scorer and advert limiter keep following their own settings either way |
 | `filter add <cond>=<val> ...` | Add a rule (space-separated conditions, see [What you can match on](#what-you-can-match-on)) |
 | `filter insert <idx> <cond>=<val> ...` | Insert a new rule at index `<idx>` (0 to the current rule count); rules at and after `<idx>` shift up one index and keep their counters and rate state |
 | `filter replace <idx> <cond>=<val> ...` | Overwrite rule `<idx>` in place with a freshly parsed rule (old conditions are gone; the new rule is enabled with zeroed counters and rate state) |
@@ -345,6 +345,7 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter stats reset` | Zero the counters above (per-rule hits, airtime saved, limiter drops, regex aborts). Rate state is **not** reset: a throttled rule gets no free pass and advert history is kept |
 | `filter get <idx>` | Full detail of one rule, including its `throttle=`/`pass=` rate gate, hit count and saved-airtime stat |
 | `filter enable <idx>` / `filter disable <idx>` | Toggle a single rule |
+| `filter enable all` | Enable every rule and turn rule evaluation on. To skip every rule while keeping each rule's flag for later, use `filter off` instead, then `filter on` to restore the same mix |
 | `filter move <from> <to>` | Move a rule so it ends up **at** index `<to>` (the rules in between shift; hit counters travel with the rule) |
 | `filter del <idx>` | Delete a rule (later rules shift down one index) |
 | `filter clear` | Delete all rules (channels and ratelimit are kept) |
@@ -359,7 +360,7 @@ admin (see [Managing the repeater remotely](#managing-the-repeater-remotely)).
 | `filter pause add <public-key>` / `filter pause del <public-key>` | Add or remove an exact 64-digit hexadecimal public key |
 | `filter pause get <index>` | Show the full key at a zero-based whitelist index |
 | `filter spam` | Spam scorer status: mode, threshold, scored/flagged/dropped totals, then `warming up Nh` or `warmed up` while the scorer is on (see [SPAM.md](./SPAM.md)) |
-| `filter spam off` / `shadow` / `drop` | Set the spam scorer mode (saved; off by default). Subject to `filter on` |
+| `filter spam off` / `shadow` / `drop` | Set the spam scorer mode (saved; off by default). Independent of the rules switch: `filter off` does not stop it |
 | `filter spam threshold <1-100>` | Set the flag/drop threshold (saved; default 80) |
 | `filter spam reset` | Zero the spam scorer counters only; learned state stays |
 | `settings` | Says whether the repeater's settings are saved. Changes nothing. Not a `filter` command: see [Checking that your settings are saved](#checking-that-your-settings-are-saved) |
