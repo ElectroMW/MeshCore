@@ -133,7 +133,7 @@ lines = 82
 why = PAUSE (design 5.2): the owner's forwarding pause moved to BBN only, so `filter pause` is an unknown command (Err - usage) and parts are relayed as with the pause off
 
 # OVERLAY (design 1.4, 3.1: the other half of the planned change; b7f73dab, patch/filter-overlay-channels, moved to Plus on
-# jhubert_custom). Old s01 (2a549e2a FilterFeature.cpp:29-33, droppedForOverlayOnly): a feed-only drop on a channel the
+# jhubert_custom). Old s01 (2a549e2a FilterFeature.cpp:29-33, its overlay-only drop flag): a feed-only drop on a channel the
 # owner hasn't stored still reached the later features, so the trace listener heard the packet (heard=1). New Minimal
 # stops it at the filter (heard=0). Everything else on the pkt line is the same: the pair names only the heard token, so the
 # relayed value has to match too. 15 pairs: 14 inside units with a cause (pause 1 unit, 8 pairs; unadded and
