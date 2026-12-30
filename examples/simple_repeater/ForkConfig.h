@@ -166,13 +166,16 @@ public:
 // file position; codecs pass explicit end positions down, so entering a
 // composite is just `end = pos + length`. CRC accumulates over every byte
 // read or skipped while enabled (one top-level field at a time).
+// The seven helpers marked noinline are called from every codec. Inlined, each
+// call site gets its own copy: on nRF52 (-Ofast) that cost about 45 KB of flash.
+// Settings are read once per boot, so the calls cost nothing that matters.
 class ForkReader {
   File& file_;
   uint32_t pos_;
   uint16_t crc_;
   bool crcOn_;
   bool failed_;
-  bool pump(void* dst, size_t n, bool eofIsFailure = true) {
+  __attribute__((noinline)) bool pump(void* dst, size_t n, bool eofIsFailure = true) {
     if (failed_) return false;
     if (n == 0) return true;
     if (file_.read((uint8_t*)dst, n) != n) {
@@ -194,7 +197,7 @@ public:
   // One byte, for container-level loops. False means EOF (not a failure).
   bool readByte(uint8_t& b) { return pump(&b, 1, false); }
   bool readRaw(void* dst, size_t n) { return pump(dst, n); }
-  bool skip(uint32_t n) {
+  __attribute__((noinline)) bool skip(uint32_t n) {
     uint8_t buf[32];
     while (n > 0) {
       size_t chunk = n < sizeof(buf) ? n : sizeof(buf);
@@ -205,7 +208,7 @@ public:
   }
   // Read exactly n bytes into dst in 32-byte chunks (embedded File reads
   // are not trusted with one large request), feeding the CRC via pump().
-  bool readInto(uint8_t* dst, uint32_t n) {
+  __attribute__((noinline)) bool readInto(uint8_t* dst, uint32_t n) {
     while (n > 0) {
       uint32_t chunk = n < 32 ? n : 32;
       if (!pump(dst, chunk)) return false;
@@ -244,7 +247,7 @@ public:
   //   if (in.failed()) return false;
   // False with failed() unset means the message is fully drained; false
   // with failed() set means the header or its claimed value crosses `end`.
-  bool nextField(uint32_t end, uint16_t& id, uint16_t& len) {
+  __attribute__((noinline)) bool nextField(uint32_t end, uint16_t& id, uint16_t& len) {
     if (position() >= end) return false;
     if (end - pos_ < 4) { failed_ = true; return false; }
     uint8_t hb[4];
@@ -256,7 +259,7 @@ public:
   }
   // Primitive value of a field: zero-fills dst, reads min(len, dstSize),
   // skips any excess. False only on IO failure or boundary violation.
-  bool take(void* dst, size_t dstSize, uint16_t len) {
+  __attribute__((noinline)) bool take(void* dst, size_t dstSize, uint16_t len) {
     memset(dst, 0, dstSize);
     size_t n = len < dstSize ? len : dstSize;
     if (n > 0 && !pump(dst, n)) return false;
@@ -283,7 +286,7 @@ public:
   // zero-filled first and the bytes are skipped either way) so the caller
   // can mark its record invalid and keep draining the message. A string
   // field needs room for the NUL: len must be < cap.
-  bool bytesValue(uint16_t len, uint8_t* dst, size_t cap, bool& invalid) {
+  __attribute__((noinline)) bool bytesValue(uint16_t len, uint8_t* dst, size_t cap, bool& invalid) {
     memset(dst, 0, cap);
     if (len > cap) {
       invalid = true;
@@ -291,7 +294,7 @@ public:
     }
     return pump(dst, len);
   }
-  bool stringValue(uint16_t len, char* dst, size_t cap, bool& invalid) {
+  __attribute__((noinline)) bool stringValue(uint16_t len, char* dst, size_t cap, bool& invalid) {
     memset(dst, 0, cap);
     if (len >= cap) {
       invalid = true;
