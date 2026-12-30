@@ -808,3 +808,8 @@ uint8_t SpamScorer::evaluate(uint32_t now_s, uint8_t first_hop, uint8_t chash,
   warmUpdate(d, now_s);
   return outScore;
 }
+
+bool SpamScorer::isUnfamiliarName(const char* sender, uint32_t now_s) {
+  return *sender && mode_ != MODE_OFF && !isWarming() &&
+         !bloomTest(state_->d, fnv1a32((const uint8_t*)sender, strlen(sender)), now_s);
+}
