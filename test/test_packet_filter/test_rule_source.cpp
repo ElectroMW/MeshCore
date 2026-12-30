@@ -232,31 +232,38 @@ TEST_F(RuleSourceTest, CountOpensEachPassOnce) {
 
 // A source that keeps per-pass state: rule 0 exempts group A's later rules for
 // this pass only. State reset in count() never leaks to the next packet, even
-// one at the same address.
+// one at the same address. On the second packet rule 0 doesn't match, so
+// nothing but count() can clear the exemption: if the filter didn't open the
+// pass with count(), or the source didn't reset there, A's block would stay
+// exempt and B's would apply again.
 TEST_F(RuleSourceTest, PerPassStateResetInCountDoesNotLeak) {
   struct GroupSource : RecordingSource {
-    bool exempt_a = false, exempt_next = true;
+    bool exempt_a = false;
     int count(uint64_t now) override { exempt_a = false; return RecordingSource::count(now); }
     bool alsoMatches(int index, PacketHashCache& h, const FilterMessage* m, uint64_t now) override {
       RecordingSource::alsoMatches(index, h, m, now);
-      if (index == 0) { exempt_a = exempt_next; return false; }   // exempts, never decides
-      if (index == 1) return !exempt_a;                            // group A block
-      return true;                                                 // group B block
+      if (index == 0) { exempt_a = true; return false; }   // exempts, never decides
+      if (index == 1) return !exempt_a;                     // group A block
+      return true;                                          // group B block
     }
   } gs;
   filter.setRuleSource(&gs);
-  expectOk(filter, "add type=advert");
-  for (int i = 0; i < 3; i++) {   // rule 0 exempts, 1 is A's block, 2 is B's
-    gs.rules.push_back(*filter.getRule(0));
-    gs.also.push_back(true);
-  }
+  expectOk(filter, "add type=advert route=flood");   // rule 0: flood adverts only
+  gs.rules.push_back(*filter.getRule(0));
+  ASSERT_EQ(cli(filter, "replace 0 type=advert"), "OK - rule 0 replaced");
+  for (int i = 0; i < 2; i++) gs.rules.push_back(*filter.getRule(0));   // 1 is A's block, 2 is B's
+  gs.also.assign(3, true);
   ASSERT_EQ(cli(filter, "replace 0 type=txt"), "OK - rule 0 replaced");   // an owner rule that doesn't decide
   auto adv = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT);
   EXPECT_EQ(filter.checkPacket(&adv, 0, nullptr), FILTER_ACT_DROP);   // only B's block applies
   EXPECT_EQ(gs.applied_idx, std::vector<int>({2}));
-  gs.exempt_next = false;
-  EXPECT_EQ(filter.checkPacket(&adv, 0, nullptr), FILTER_ACT_DROP);   // A applies again
+  EXPECT_EQ(gs.counts, 1);
+  // The next packet, in the same buffer, is direct: rule 0 isn't asked, and A applies again.
+  adv = makePacket(ROUTE_TYPE_DIRECT, PAYLOAD_TYPE_ADVERT);
+  EXPECT_EQ(filter.checkPacket(&adv, 0, nullptr), FILTER_ACT_DROP);
+  EXPECT_EQ(gs.asked, std::vector<int>({0, 1, 2, 1}));
   EXPECT_EQ(gs.applied_idx, std::vector<int>({2, 1}));
+  EXPECT_EQ(gs.counts, 2);
 }
 
 TEST_F(RuleSourceTest, RemovingTheSourceStopsItsRules) {
@@ -273,10 +280,12 @@ namespace {
 struct PreCheckSource : RecordingSource {
   std::vector<bool> may;
   std::vector<int> mayAsked;
-  std::vector<const FilterMessage*> mayMsgs;
+  std::vector<const FilterMessage*> mayMsgs;   // only null or not: the message is gone after the pass
+  std::vector<std::string> maySenders;
   bool mayMatch(int index, const FilterMessage* msg) override {
     mayAsked.push_back(index);
     mayMsgs.push_back(msg);
+    maySenders.push_back(msg && msg->sender ? msg->sender : "<null>");
     return may[index];
   }
 };
@@ -298,15 +307,17 @@ TEST_F(RuleSourceTest, MayMatchFalseRulesOutBeforeAnyPatternRuns) {
   EXPECT_EQ(content(grp, p), FILTER_ACT_ALLOW);
   EXPECT_EQ(ps.mayAsked, std::vector<int>({0}));
   ASSERT_NE(ps.mayMsgs[0], nullptr);
-  EXPECT_STREQ(ps.mayMsgs[0]->sender, name.c_str());
+  EXPECT_EQ(ps.maySenders[0], name);
   EXPECT_TRUE(ps.asked.empty());
   EXPECT_EQ(filter.getBudgetAborts(), aborts);
   EXPECT_EQ(ps.rules[0].hits, 0u);
-  // Allowed, the same rule runs its pattern as before.
+  // Allowed, the same rule runs its pattern as before: it runs out of budget, which fails open
+  // (no match), so alsoMatches() still isn't asked.
   ps.may[0] = true;
   auto grp2 = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, p.len);
-  content(grp2, p);
-  EXPECT_EQ(ps.asked, std::vector<int>({0}));
+  EXPECT_EQ(content(grp2, p), FILTER_ACT_ALLOW);
+  EXPECT_EQ(ps.mayAsked, std::vector<int>({0, 0}));
+  EXPECT_TRUE(ps.asked.empty());
   EXPECT_GT(filter.getBudgetAborts(), aborts);
   filter.setRuleSource(&src);
 }
