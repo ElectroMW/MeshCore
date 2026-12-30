@@ -55,7 +55,11 @@ struct NocRuleMatch {
   uint8_t nodeRoles;               //     1 sender, 2 recipient, 3 either
   uint8_t nodeCount;
   uint8_t nodeWidths[2];           //     two bits for each node: its bytes, less one
-  uint8_t countOnly;               // 1D
+  // 1D and 1E share one byte, so a slot costs no more RAM. clear() zeroes both, and sameAs()
+  // compares the whole byte with the rest.
+  uint8_t countOnly : 1;           // 1D
+  uint8_t ignoreCaps : 1;          // 1E: the rule's text conditions ignore A-Z against a-z
+  uint8_t unusedBits : 6;
   uint8_t order;                   // 0D. From here on a change doesn't start the rule afresh
   uint8_t leaseUnits;              // 14
 

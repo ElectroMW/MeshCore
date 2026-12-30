@@ -52,7 +52,7 @@ use `clkreboot`, then set the time again.
 | `noc reset` | Clear all publisher and group enrollment, restore `#noc`, and turn on channel-tag rules and the clock check |
 
 `noc caps` returns one line, for example
-`NOC schemas=01 chanhash=on spamfeed=unsupported fields=1D fw=schema-01-v1.1.0 last=applied rev=1798333323 ago=34s clock=ok`.
+`NOC schemas=01 chanhash=on spamfeed=unsupported fields=1E fw=schema-01-v1.1.0 last=applied rev=1798333323 ago=34s clock=ok`.
 `fields` is the highest rule field the build understands, as two hex digits. A rule that carries a
 higher field is skipped whole, so a publisher can use it to decide whether to send a fallback rule.
 `fw` is the NOC firmware version (v1.0.0 has no `noc caps` command). `last` is the result of the most recent
@@ -208,7 +208,7 @@ region and path width. Rules can set an order and a lease of 15 minutes to
 mask. A rule this build doesn't accept is left out, and its previous version
 from the same publisher and schema is cleared.
 A build whose own filters have no look-alike names skips exact sender name (`12`) rules, even though
-`noc caps` reports `fields=1D`. Schema-01 firmware is one. Node (`13`) rules work in every build, for ordinary
+`noc caps` reports `fields=1E`. Schema-01 firmware is one. Node (`13`) rules work in every build, for ordinary
 packets by the first byte of a node's key, and for adverts and anonymous requests by up to four.
 
 **What is refused and what is left out**
@@ -298,6 +298,15 @@ Fields `19` to `1D` aim rules at spam that the repeater can't read, and limit wh
   whichever comes first. Sent again while remembered, it counts once.
 - **Count only (`1D`).** Counts what the rule would have stopped, as `shadow` in `noc rules`, and stops nothing. Later
   rules still decide.
+- **Ignore capitals (`1E`, no value).** Makes the rule's text conditions match in any capitals, so `FREE BTC`,
+  `free btc` and `Free Btc` are one rule. Only the ASCII letters fold: `A` to `Z` equal `a` to `z`, and every other
+  byte, UTF-8 included, must still match exactly (an accented capital doesn't equal its small letter). It always
+  covers literal text (`16`) and exact names (`17`). It covers sender and text patterns (`02`, `03`) only where the
+  build's filter can fold them (see `noc caps`); elsewhere such a rule is left out. Literal text (`16`) takes mode `01`
+  contains, `02` starts with, or `03` the whole text exactly. A rule is left out if `1E` has a value, appears without
+  `02`, `03`, `16` or `17`, appears beside exact sender (`12`), or is in a packet rule. A build that has no `1E`
+  (`noc caps` shows `fields=1D` or lower) or no mode `03` leaves the whole rule out, so it never matches more than was
+  signed.
 
 Rules and all their counts are in RAM only. A restart clears them.
 

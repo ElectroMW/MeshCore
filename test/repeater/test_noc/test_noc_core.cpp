@@ -100,6 +100,132 @@ TEST_F(NocCore, WithTheHostTurnedOffNoRuleApplies) {
   EXPECT_EQ(check(groupData(1)), NocVerdict::Pass);
 }
 
+// ---------------------------------------------------------------- 1E, ignore capitals (9a)
+
+// A host that runs only sender and text patterns (02, 03) itself: every other field is the core's.
+// It stores only Public.
+class PlainHost final : public NocHost {
+public:
+  uint32_t kindBits = 0;
+  Field hostField(uint8_t tag, const uint8_t*, size_t) override {
+    return tag == 0 || tag == 2 || tag == 3 ? Field::Accept : Field::NotMine;
+  }
+  bool hostFinish(const NocRuleMatch&) override { return true; }
+  bool hostInstall(uint8_t, bool fresh) override { return fresh; }
+  void hostDrop(uint8_t) override {}
+  uint32_t kinds() const override { return kindBits; }
+  const char* hostName() const override { return "plain"; }
+  bool hostEnabled() const override { return true; }
+  bool storesChannel(const mesh::GroupChannel&) const override { return true; }
+  bool storedChannelByName(const char* name, mesh::GroupChannel& out) const override {
+    if (strcmp(name, "Public") != 0) return false;
+    memset(&out, 0, sizeof(out));
+    out.hash[0] = 0x11;
+    return true;
+  }
+  int storedKeys(uint8_t, mesh::GroupChannel[], int, int) const override { return 0; }
+  uint64_t uptimeMillis() const override { return 1000; }
+};
+
+class NocIgnoreCaps : public testing::Test {
+protected:
+  PlainHost host;
+  NocRules core;
+  mesh::noc::Receiver receiver{[](const uint8_t*, const uint8_t*, const uint8_t*, size_t) { return true; }};
+  uint8_t publisher[32] = {9};
+  uint32_t revision = 1;
+  mesh::GroupChannel publicChannel{};
+
+  void SetUp() override {
+    core.attach(&host);
+    ASSERT_TRUE(receiver.addHandler(core));
+    ASSERT_TRUE(receiver.addPublisher(publisher));
+    publicChannel.hash[0] = 0x11;
+  }
+  // One E0 rule on Public (alias 01) with these fields. True if it was applied.
+  bool send(const Bytes& fields) {
+    Bytes rule{0x01, 0x01, 0x01};
+    rule.insert(rule.end(), fields.begin(), fields.end());
+    Bytes records{0xE0, uint8_t(rule.size() + 1), 0x31};
+    records.insert(records.end(), rule.begin(), rule.end());
+    Bytes part{uint8_t(revision), uint8_t(revision >> 8), 0, 0, 0, 1, 1, 0, uint8_t(records.size())};
+    ++revision;
+    part.insert(part.end(), records.begin(), records.end());
+    part.resize(part.size() + mesh::noc::SignatureSize);
+    const auto result = receiver.receive(publisher, part.data(), part.size(), nullptr);
+    if (result != mesh::noc::Result::Applied) return false;
+    return core.ruleCount(host.uptimeMillis()) == 1 && core.skippedRules() == 0;
+  }
+  static Bytes literal(uint8_t mode, const char* text) {
+    Bytes field{0x16, uint8_t(strlen(text) + 1), mode};
+    field.insert(field.end(), text, text + strlen(text));
+    return field;
+  }
+  bool matches(const char* sender, const char* text) {
+    mesh::Packet packet;
+    packet.header = ROUTE_TYPE_FLOOD | (PAYLOAD_TYPE_GRP_TXT << PH_TYPE_SHIFT);
+    packet.setPathHashSizeAndCount(1, 0);
+    packet.payload_len = 20;
+    memset(packet.payload, 0x11, sizeof(packet.payload));
+    Hash hash(packet);
+    core.passStart(host.uptimeMillis());
+    return core.check(core.slotAt(0), hash, sender, text, &publicChannel, host.uptimeMillis()) == NocVerdict::Match;
+  }
+};
+
+TEST_F(NocIgnoreCaps, LiteralTextMatchesInAnyCapitalsOnlyWith1E) {
+  Bytes rule = literal(1, "free btc");
+  ASSERT_TRUE(send(rule));
+  EXPECT_TRUE(matches("Bob", "get free btc now"));
+  EXPECT_FALSE(matches("Bob", "get FREE BTC now"));
+  rule.insert(rule.end(), {0x1E, 0});
+  ASSERT_TRUE(send(rule));
+  EXPECT_TRUE(matches("Bob", "get FREE BTC now"));
+  EXPECT_TRUE(matches("Bob", "get Free Btc now"));
+  EXPECT_FALSE(matches("Bob", "get free bitcoin now"));
+}
+
+TEST_F(NocIgnoreCaps, OnlyAsciiLettersFold) {
+  Bytes rule = literal(1, "caf\xc3\xa9");   // café, é as UTF-8
+  rule.insert(rule.end(), {0x1E, 0});
+  ASSERT_TRUE(send(rule));
+  EXPECT_TRUE(matches("Bob", "CAF\xc3\xa9"));
+  EXPECT_FALSE(matches("Bob", "CAF\xc3\x89"));   // É is another byte, not a capital é
+}
+
+TEST_F(NocIgnoreCaps, ModeThreeIsTheWholeText) {
+  Bytes rule = literal(3, "free btc");
+  rule.insert(rule.end(), {0x1E, 0});
+  ASSERT_TRUE(send(rule));
+  EXPECT_TRUE(matches("Bob", "FREE BTC"));
+  EXPECT_FALSE(matches("Bob", "FREE BTC!"));
+  EXPECT_FALSE(matches("Bob", "FREE BT"));
+  Bytes starts = literal(2, "free");
+  starts.insert(starts.end(), {0x1E, 0});
+  ASSERT_TRUE(send(starts));
+  EXPECT_TRUE(matches("Bob", "Free stuff"));
+  EXPECT_FALSE(matches("Bob", "Fre"));
+}
+
+TEST_F(NocIgnoreCaps, ExactNamesFoldToo) {
+  const Bytes names{0x17, 4, 3, 'b', 'o', 'b', 0x1E, 0};
+  ASSERT_TRUE(send(names));
+  EXPECT_TRUE(matches("BOB", "hi"));
+  EXPECT_TRUE(matches("bob", "hi"));
+  EXPECT_FALSE(matches("BOBBY", "hi"));
+}
+
+TEST_F(NocIgnoreCaps, ARuleThatCannotUseItIsLeftOut) {
+  EXPECT_FALSE(send({0x1E, 0}));                                       // nothing to fold
+  Bytes valued = literal(1, "x");
+  valued.insert(valued.end(), {0x1E, 1, 1});                           // 1E with a value
+  EXPECT_FALSE(send(valued));
+  EXPECT_FALSE(send({0x03, 3, 'b', 't', 'c', 0x1E, 0}));             // a host pattern, and the host can't fold
+  host.kindBits = 1u << NK_PATTERN_NOCASE;
+  EXPECT_TRUE(send({0x03, 3, 'b', 't', 'c', 0x1E, 0}));              // it can: the host gets the rule
+  EXPECT_FALSE(send({0x12, 3, 'b', 'o', 'b', 0x1E, 0}));             // never beside 12
+}
+
 TEST_F(NocCore, WithoutAHostTheCoreTakesNoPart) {
   NocRules alone;
   EXPECT_FALSE(alone.supports(1, 1));

@@ -131,8 +131,8 @@ TEST_F(NocAdminCli, CapabilitiesReportHighestRuleFieldWhenAFilterIsAttached) {
   ASSERT_TRUE(repeater.handleCommand("noc caps", reply, &admin, nullptr, false, &schema));
   const std::string head = schema.supports(2, 1) ? "NOC schemas=01,02 chanhash=on spamfeed=off"
                                                  : "NOC schemas=01 chanhash=on spamfeed=unsupported";
-  EXPECT_EQ(std::string(reply), head + " fields=1D fw=" + NOC_FIRMWARE_VERSION + " last=none clock=unset");
-  EXPECT_EQ(NocFilterSchema::lastRuleField(), 0x1D);
+  EXPECT_EQ(std::string(reply), head + " fields=1E fw=" + NOC_FIRMWARE_VERSION + " last=none clock=unset");
+  EXPECT_EQ(NocFilterSchema::lastRuleField(), 0x1E);
 }
 #endif
 
