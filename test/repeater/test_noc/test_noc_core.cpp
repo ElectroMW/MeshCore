@@ -305,4 +305,52 @@ TEST_F(NocCore, WithoutAHostTheCoreTakesNoPart) {
   EXPECT_FALSE(alone.supports(1, 1));
   EXPECT_EQ(nocHost(), nullptr);   // this build has no filter
 }
+
+// A host that reads # channels the owner hasn't added (NK_CHAN_UNSTORED, as Plus and BBN can) and
+// stores none: the core may match a #name rule there, but a rule that learns names (1B who = 1,
+// or 15) learns them only where they are stored, so it must match nothing on such a channel
+// (card 10a-5c: planted fault n1).
+class UnstoredHost final : public NocHost {
+public:
+  // It runs the slow-down (04) itself, as the filter hosts do; every other field is the core's.
+  Field hostField(uint8_t tag, const uint8_t*, size_t) override { return tag == 0 || tag == 4 ? Field::Accept : Field::NotMine; }
+  bool hostFinish(const NocRuleMatch&) override { return true; }
+  bool hostInstall(uint8_t, bool fresh) override { return fresh; }
+  void hostDrop(uint8_t) override {}
+  uint32_t kinds() const override { return 1u << NK_CHAN_UNSTORED; }   // every kind, NK_CHAN_UNSTORED among them
+  const char* hostName() const override { return "unstored"; }
+  bool hostEnabled() const override { return true; }
+  bool storesChannel(const mesh::GroupChannel&) const override { return false; }
+  bool storedChannelByName(const char*, mesh::GroupChannel&) const override { return false; }
+  int storedKeys(uint8_t, mesh::GroupChannel[], int, int) const override { return 0; }
+  uint64_t uptimeMillis() const override { return 1000; }
+};
+
+TEST(NocUnstoredChannel, ARuleOnNewNamesMatchesNothingOnAChannelTheOwnerHasNotStored) {
+  UnstoredHost host;
+  NocRules core;
+  core.attach(&host);
+  mesh::noc::Receiver receiver{[](const uint8_t*, const uint8_t*, const uint8_t*, size_t) { return true; }};
+  uint8_t publisher[32] = {9};
+  ASSERT_TRUE(receiver.addHandler(core));
+  ASSERT_TRUE(receiver.addPublisher(publisher));
+  mesh::GroupChannel far{};
+  deriveChannelKey("#far", far.secret, far.hash);
+  // Two rules on 07 "#far", each slowing at 1 a minute (04): the first for every name, the
+  // second (1B who = 1) only for names not heard before.
+  const Bytes plain{0x07, 4, '#', 'f', 'a', 'r', 0x04, 2, 0x3C, 0x00};
+  Bytes learning = plain;
+  learning.insert(learning.end(), {0x1B, 3, 1, 0, 1});
+  Bytes records{0xE0, uint8_t(plain.size() + 1), 0x31};
+  records.insert(records.end(), plain.begin(), plain.end());
+  records.insert(records.end(), {0xE0, uint8_t(learning.size() + 1), 0x32});
+  records.insert(records.end(), learning.begin(), learning.end());
+  Bytes part{1, 0, 0, 0, 0, 1, 1, 0, uint8_t(records.size())};
+  part.insert(part.end(), records.begin(), records.end());
+  part.resize(part.size() + mesh::noc::SignatureSize);
+  ASSERT_EQ(receiver.receive(publisher, part.data(), part.size(), nullptr), mesh::noc::Result::Applied);
+  ASSERT_EQ(core.ruleCount(host.uptimeMillis()), 2);
+  EXPECT_TRUE(core.mayMatch(0, &far));    // the host reads #far, so a rule on it may match there
+  EXPECT_FALSE(core.mayMatch(1, &far));   // but no name is learnt there: this one matches nothing
+}
 }  // namespace
