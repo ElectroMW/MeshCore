@@ -672,6 +672,36 @@ TEST_F(NocFilterTest, FieldSeventeensNamesNeverShareARuleWithTheFieldsThatUseThe
 #endif
 }
 
+#if NOC_HOST_JH2
+// Restored on noc_schema2 (card 10a-7c, design 10a section 6.1): field 15 needs the scorer (Schema 2 only).
+TEST_F(NocFilterTest, ShadowFreshCountsOnlyAfterWarmupAndNeverDrops) {
+  ASSERT_NE(filter.addChannel("Public", MESHCORE_PUBLIC_PSK_HEX), nullptr);
+  const auto channel = channelFromStore(filter, filter.indexOfChannel("Public"));
+  auto rule = all({0xE0, 6, 0x31, 1, 1, 1, 0x15, 0});
+  ASSERT_EQ(send(rule), Result::Applied);
+  const auto verdict = [&](const char* name) {
+    auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+    const auto text = makeGroupText(name, "An ordinary chat message.");
+    return filter.checkContent(&pkt, PAYLOAD_TYPE_GRP_TXT, channel, text.data, text.len, nullptr);
+  };
+  EXPECT_EQ(verdict("No memory"), FILTER_ACT_ALLOW);
+  EXPECT_EQ(handler.ruleAt(0)->hits, 0u);
+  filter.setSpamMode(1);
+  EXPECT_EQ(verdict("Known"), FILTER_ACT_ALLOW);
+  EXPECT_EQ(handler.ruleAt(0)->hits, 0u);
+  g_mock_millis += (SPAM_WARMUP_S + 1) * 1000;
+  EXPECT_EQ(verdict("Known"), FILTER_ACT_ALLOW);
+  ASSERT_EQ(send(rule, Epoch + 1), Result::Applied);
+  EXPECT_EQ(verdict("Known"), FILTER_ACT_ALLOW);
+  EXPECT_EQ(handler.ruleAt(0)->hits, 0u);
+  EXPECT_EQ(verdict("New name"), FILTER_ACT_ALLOW);
+  EXPECT_EQ(handler.ruleAt(0)->hits, 1u);
+  char reply[CLI_REPLY_BUFFER_MAX];
+  handler.formatRuleStatus("", reply);
+  EXPECT_NE(strstr(reply, "shadow=1"), nullptr);
+}
+#endif
+
 TEST_F(NocFilterTest, InvalidAdditiveFieldsLeaveOutOnlyTheirOwnRule) {
   const std::vector<uint8_t> bad[] = {
     all({0x13, 0xE0, 8, 0x31, 1, 1, 1, 0x16, 2, 4, 'a'}),

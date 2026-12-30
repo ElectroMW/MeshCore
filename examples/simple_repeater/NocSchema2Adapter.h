@@ -14,7 +14,7 @@
 #include "NocSchema1Adapter.h"
 #include "NocSpamLeases.h"
 
-class NocSchema2Adapter final : public NocSchema1Adapter, public FilterPolicySource {
+class NocSchema2Adapter : public NocSchema1Adapter, public FilterPolicySource {
 public:
   NocSchema2Adapter(FilterRules& filter, NocRules& core)
       : NocSchema1Adapter(filter, core), _source(*this, NocSchema1Adapter::source()), _leases(*this) {
