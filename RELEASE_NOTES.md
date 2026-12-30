@@ -33,6 +33,7 @@ else waits until you set it up. The guides are [FILTER.md](./FILTER.md) and
   anyone from the spam scorer. New: `filter enable all` turns every rule and the filter back on.
 - **`noc caps` also shows `host=jh1 kinds=...`:** the filter that applies the rules, and which kinds of
   condition it runs itself.
+- **`noc caps` no longer shows the last update; use `noc caps last`.**
 
 **Not in this release any more.** These came with v1.1.0 and are in BBN Brew only:
 
