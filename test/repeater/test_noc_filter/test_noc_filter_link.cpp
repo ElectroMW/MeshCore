@@ -5,6 +5,7 @@
 #if NOC_HAS_FILTER
 #include "FilterFeature.h"
 #include "NocRules.h"
+#include "NocFilterSchema.h"   // NOC_HOST_JH2, used below
 #include "FilterTestHelpers.h"
 #include "KeyedChannel.h"
 #include "../test_packet_filter/RegionMapStub.cpp"
