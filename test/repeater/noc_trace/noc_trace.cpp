@@ -3,10 +3,19 @@
 // event: the agreed vectors, the targeting packets, random packets and fuzzed feed parts. The
 // same file is built in the old tree and the new one, and the two traces must not differ.
 //
+// Units (card 10a-5c): the trace is cut into units, each on a fresh repeater (a new rig, the
+// filter at its defaults, the clock and uptime back at the start) with a random generator of its
+// own. Every line starts with its unit's name (section-number), which depends only on the driver,
+// never on what a tree replied, so a difference in one unit can't move the lines or the state of
+// any other. Each unit checks that it starts from the same state as the first one did, and fails
+// the run if not. A fuzzed feed part is a unit of its own.
+//
 // NOC_TRACE_OUT=<file>: the full trace, written there. Unset: a short smoke pass.
 #include "NocTestHelpers.h"
 
 #if NOC_HAS_FILTER
+#include <algorithm>
+#include <new>
 #include <stdarg.h>
 #include <stdio.h>
 #include <SHA256.h>
@@ -122,31 +131,102 @@ const char* const Senders[] = {"Alice", "Bob", "Ann", "Spammer", "Zed", "Visitor
 const char* const Words[] = {"hello", "free stuff now", "spam spam spam", "ping", "buy spam now",
                              "An ordinary chat message.", "free", "test 123"};
 
+// The start of every unit: a fixed time, not one from the build, so that two builds write the
+// same trace, and the same for every unit.
+const uint32_t StartTime = 1900000000;
+const uint32_t StartMillis = 10 * 3600 * 1000;
+
 class Trace : public NocRig {
 public:
   FILE* out;
+  std::string unit;   // this unit's name, at the start of each of its lines
   NocSigner first{9}, second{10};
   FilterRules& filter = filterRules();
   uint32_t revision;
-  long events = 0;
+  unsigned newcomers = 0;   // burst()'s names never heard before
+  // The NOC keeps the result of the last part it heard for `noc caps` (last=, rev=, ago=, skipped=),
+  // and its single object outlives the rig. Until this unit has sent a part of its own, those are
+  // an earlier unit's: last= is written as "last=(earlier-unit)" and the others are left out.
+  mutable bool sentPart = false;
+  std::string own(const std::string& reply) const {
+    if (sentPart) return reply;
+    std::string out, word;
+    for (size_t i = 0; i <= reply.size(); ++i) {
+      if (i < reply.size() && reply[i] != ' ') { word += reply[i]; continue; }
+      bool drop = false;
+      if (word.compare(0, 5, "last=") == 0) word = "last=(earlier-unit)";
+      for (const char* name : {"rev=", "ago=", "skipped="}) drop = drop || word.compare(0, strlen(name), name) == 0;
+      if (!drop && !word.empty()) out += (out.empty() ? "" : " ") + word;
+      word.clear();
+    }
+    return out;
+  }
 
-  explicit Trace(FILE* file) : out(file) {
-    // A fixed time, not one from the build, so that two builds write the same trace.
-    revision = mesh.clock.now = 1900000000;
-    g_mock_millis = 10 * 3600 * 1000;
+  Trace(FILE* file, const std::string& name) : out(file), unit(name) {
+    revision = mesh.clock.now = StartTime;
+    g_mock_millis = StartMillis;
     clean();
-    say("trust %s", run("noc trust " + first.hex()).c_str());
-    say("trust %s", run("noc trust " + second.hex()).c_str());
+    quiet("noc trust " + first.hex());
+    quiet("noc trust " + second.hex());
+    checkStart();
   }
   ~Trace() { clean(); }
 
-  void say(const char* format, ...) {
+  // One line: the unit's name, then the text. A reply of more than one line stays on this one,
+  // each line break written as " \n ", so that every line of the trace has its unit's name.
+  void say(const char* format, ...) const {
+    char text[4096];
     va_list args;
     va_start(args, format);
-    fprintf(out, "%06ld ", events++);
-    vfprintf(out, format, args);
-    fputc('\n', out);
+    vsnprintf(text, sizeof(text), format, args);
     va_end(args);
+    std::string line = unit + " ";
+    for (const char* c = text; *c; ++c) {
+      if (*c == '\n') line += " \\n ";
+      else if (*c != '\r') line += *c;
+    }
+    fprintf(out, "%s\n", line.c_str());
+  }
+
+  // The channels the owner has stored in this unit, in the order added, from the driver's own
+  // commands (no unit deletes one). Each signed part's line names them.
+  std::vector<std::string> stored;
+  std::string run(const std::string& command) {
+    const std::string reply = NocRig::run(command);
+    if (command.compare(0, 16, "filter chan add ") == 0 && reply.compare(0, 2, "OK") == 0) {
+      const std::string name = command.substr(16, command.find(' ', 16) - 16);
+      stored.push_back(name);
+    }
+    return reply;
+  }
+  std::string storedList() const {
+    std::string list;
+    for (const auto& name : stored) list += (list.empty() ? "" : ",") + name;
+    return list.empty() ? "(none)" : list;
+  }
+
+  // A command whose reply is written only if it doesn't start with OK.
+  void quiet(const std::string& command) {
+    const std::string reply = run(command);
+    if (reply.compare(0, 2, "OK") != 0) say("%s: %s", command.c_str(), reply.c_str());
+  }
+
+  // Every unit must start where the first one did: no rule held, nothing in the filter, the same
+  // `noc caps` and filter status. If not, a unit could carry something into the next, and the
+  // run fails.
+  void checkStart() {
+    static std::vector<std::string> firstStart;
+    const char* const What[] = {"noc rules", "noc caps", "noc caps last", "filter list", "filter stats",
+                                "filter spam", "filter spam feed"};
+    std::vector<std::string> now;
+    for (const char* command : What) now.push_back(own(run(command)));
+    if (firstStart.empty()) firstStart = now;
+    std::string differs;
+    for (size_t i = 0; i < now.size(); ++i) if (now[i] != firstStart[i]) differs += std::string(" [") + What[i] + "]";
+    if (!differs.empty()) {
+      say("UNIT START DIFFERS from the first unit's:%s", differs.c_str());
+      ADD_FAILURE() << unit << " does not start from the first unit's state:" << differs;
+    }
   }
 
   void clean() {
@@ -202,7 +282,12 @@ public:
   }
 
   // A feed part, signed as the NOC signs it.
+  // Every part the driver signs is written first, with the records it holds and the channels
+  // stored at the time: the gate reader finds the causes of expected differences from these.
   Bytes part(const NocSigner& by, uint32_t rev, uint8_t schema, const Bytes& target) const {
+    sentPart = true;
+    say("signed by=%d rev=+%ld schema=%d stored=%s rec=%s", &by == &first ? 1 : 2, long(rev) - long(StartTime), schema,
+        storedList().c_str(), target.size() > 2 ? hex(target.data() + 2, target.size() - 2).c_str() : "");
     Bytes bytes{0xB7, 0xFF, uint8_t(rev), uint8_t(rev >> 8), uint8_t(rev >> 16), uint8_t(rev >> 24), 0, schema, 1};
     bytes = bytes + target;
     uint8_t signature[64];
@@ -217,8 +302,9 @@ public:
   std::string feed(const Bytes& records, const NocSigner* by = nullptr, uint8_t schema = 1) {
     if (mesh.clock.now < revision) mesh.clock.now = revision;
     if (revision < mesh.clock.now) revision = mesh.clock.now;   // a current part, not an old one
+    const bool sent = sentPart;
     const Bytes data = part(by ? *by : first, revision++, schema, Bytes{0, uint8_t(records.size())} + records);
-    if (data.size() > MAX_PACKET_PAYLOAD - 1) return "too-big";
+    if (data.size() > MAX_PACKET_PAYLOAD - 1) { sentPart = sent; return "too-big"; }
     relays(message(channel, data.data(), data.size(), PAYLOAD_TYPE_GRP_DATA, 2));
     return caps("last");
   }
@@ -228,9 +314,32 @@ public:
     return line[0] == 'N' ? 0 : atoi(line.c_str() + line.find('/') + 1);
   }
 
+  // `noc caps` and `noc caps last` as one list: the first word, then the key=value tokens sorted,
+  // so the order a tree writes them in doesn't matter. A tree with no `noc caps last` (its reply
+  // starts with Err) gives the token caps-last=Err.
+  std::string capsTokens() {
+    std::vector<std::string> words;
+    auto split = [&](const std::string& text) {
+      std::string word;
+      for (size_t i = 0; i <= text.size(); ++i) {
+        if (i < text.size() && text[i] != ' ') { word += text[i]; continue; }
+        if (!word.empty()) words.push_back(word);
+        word.clear();
+      }
+    };
+    split(own(NocRig::run("noc caps")));
+    const std::string last = own(NocRig::run("noc caps last"));
+    if (last.compare(0, 3, "Err") == 0) words.push_back("caps-last=Err");
+    else split(last);
+    if (words.size() > 1) std::sort(words.begin() + 1, words.end());
+    std::string out;
+    for (const auto& word : words) out += (out.empty() ? "" : " ") + word;
+    return out;
+  }
+
   // Everything the NOC and the filter show of their state.
   void state(const char* why) {
-    say("state %s caps=[%s]", why, run("noc caps").c_str());
+    say("state %s caps=[%s]", why, capsTokens().c_str());
     const int n = held();
     for (int i = 1; i <= n; ++i) say("rule %s", run("noc rules " + std::to_string(i)).c_str());
     say("filter-stats %s", run("filter stats").c_str());
@@ -249,6 +358,28 @@ public:
     mesh.clock.now += seconds;
   }
 };
+
+// One unit: <section>-<number>, on a fresh repeater. The filter's single object is made again in
+// its place first, as at boot (rules, channels, scorer, advert limiter, counters, uptime:
+// everything it holds; it can't be assigned), then a new rig starts the features as a boot does
+// (the NOC hands the filter its rule source again), and the Trace checks the start.
+FILE* g_out = nullptr;
+// Settled (all but the vectors): the unit first lets an hour and a second go by, as a repeater
+// that has been up a while, past the NOC's warm-up for names (no name counts as new for an hour
+// after a start). The vectors run straight after the start, so the warm-up is covered too.
+template <class Body> void unit(const std::string& section, long number, Body body, bool settled = true) {
+  FilterRules& filter = filterRules();
+  filter.~FilterRules();
+  new (&filter) FilterRules();
+  g_mock_millis = StartMillis;
+  traceListener.name.clear();
+  g_unverified = false;
+  char name[64];
+  snprintf(name, sizeof(name), "%s-%06ld", section.c_str(), number);
+  Trace t(g_out, name);
+  if (settled) t.advance(3601);
+  body(t);
+}
 
 // ---------------------------------------------------------------- corpus 1: the agreed vectors
 
@@ -288,10 +419,11 @@ std::vector<std::pair<std::string, mesh::Packet>> targetingPackets() {
   return list;
 }
 
-void vectors(Trace& t, int setting) {
+// Each vector is a unit, per setting.
+void vectors(int setting) {
   const auto packets = targetingPackets();
-  for (const auto& v : Vectors) {
-    t.clean();
+  long number = 0;
+  for (const auto& v : Vectors) unit("vec" + std::to_string(setting), number++, [&](Trace& t) {
     if (setting & 1) {
       t.run(AddPublic);
       t.run("filter chan add #test");
@@ -318,8 +450,7 @@ void vectors(Trace& t, int setting) {
     }
     for (const auto& p : packets) t.packet(p.first.c_str(), p.second);
     t.state("after");
-    t.advance(61);
-  }
+  }, false);
 }
 
 // ---------------------------------------------------------------- corpus 2: random packets
@@ -409,11 +540,10 @@ void burst(Trace& t, const char* why) {
     for (int i = 0; i < 3; ++i) t.packet("advert", makeAdvert(prefix, 0));
   }
   // Names never heard before, a few of them on each stored channel: for 15 and 1B's who = 1.
-  static unsigned newcomers = 0;
   for (const char* ch : {"Public", "#test"}) {
     for (int i = 0; i < 4; ++i) {
       char who[16];
-      snprintf(who, sizeof(who), "New%u", newcomers++);
+      snprintf(who, sizeof(who), "New%u", t.newcomers++);
       t.packet((std::string(why) + " " + ch + " new").c_str(), Trace::text(ch, who, i & 1 ? "free spam" : "hello", 2));
     }
   }
@@ -432,10 +562,11 @@ void burst(Trace& t, const char* why) {
     }
   }
 }
-void pause(Trace& t);
-void names(Trace& t);
-void collide(Trace& t);
-void extras(Trace& t) {
+void pause();
+void names();
+void leases();
+void collide();
+void extras() {
   const uint8_t prefix[4] = {0xC0, 0xC1, 0xC2, 0xC3};
   const auto advert = makeAdvert(prefix, 0);
   const std::string key = hex(advert.payload, 32);
@@ -467,8 +598,7 @@ void extras(Trace& t) {
   // Each extra rule alone, with and without stored channels, the scorer's shadow (for 15) and an
   // owner's rule, adverts verified.
   for (int setting : {0, 1, 5, 9, 3}) {
-    for (size_t i = 0; i < g_extra.size(); ++i) {
-      t.clean();
+    for (size_t i = 0; i < g_extra.size(); ++i) unit("extra" + std::to_string(setting), i, [&](Trace& t) {
       if (setting & 1) { t.run(AddPublic); t.run("filter chan add #test"); }
       if (setting & 2) {   // the scorer starts afresh, and has to warm up (6 hours) before 15 acts
         t.run("filter spam shadow");
@@ -485,13 +615,11 @@ void extras(Trace& t) {
       t.advance(31);
       burst(t, "again");
       t.state("extra again");
-      t.advance(61);
-    }
+    });
   }
   // Two publishers: a let-through and a block from one, a block from the other; on a stored channel,
   // on one only the listener holds, and at packet level; then with the owner's rules in front.
-  for (int owner = 0; owner < 3; ++owner) {
-    t.clean();
+  for (int owner = 0; owner < 3; ++owner) unit("two", owner, [&](Trace& t) {
     t.run(AddPublic); t.run("filter chan add #test");
     traceListener.name = "#far";
     if (owner == 1) t.run("filter add action=forward type=txt sender=^Zed");
@@ -546,16 +674,31 @@ void extras(Trace& t) {
       }
       t.state("tag");
     }
-  }
-  pause(t);
-  names(t);
-  collide(t);
+  });
+  // A let-through and a block from one publisher, on stored channels only, and a block from the
+  // other; then with the owner's rules in front (card 10a-5c). "two" shows the same on schema-01
+  // only in part: there a let-through on a channel not stored refuses its whole part.
+  for (int owner = 0; owner < 3; ++owner) unit("exempt", owner, [&](Trace& t) {
+    t.run(AddPublic); t.run("filter chan add #test");
+    traceListener.name = "#far";
+    if (owner == 1) t.run("filter add action=forward type=txt sender=^Zed");
+    if (owner == 2) t.run("filter add action=forward type=txt,req,msg,path,advert");
+    t.retrust();
+    t.say("exempt last=%s", t.feed(rec(0xE0, 1, g_extra[5].second) + rec(0xE0, 2, g_extra[6].second)).c_str());
+    t.say("exempt last=%s", t.feed(rec(0xE0, 3, g_extra[6].second), &t.second).c_str());
+    burst(t, "exempt");
+    t.state("exempt");
+  });
+  pause();
+  leases();
+  names();
+  collide();
 }
 
 // Names heard while no feed rule is active, and names heard only on a channel the owner hasn't
 // stored; then a 1B who = 1 rule on Public. The first are known, the second are new.
-void names(Trace& t) {
-  t.clean();
+void names() {
+  unit("names", 0, [&](Trace& t) {
   t.run(AddPublic); t.run("filter chan add #test");
   traceListener.name = "#far";
   t.retrust();
@@ -575,36 +718,36 @@ void names(Trace& t) {
     t.packet("names far", Trace::text("Public", ("Far" + std::to_string(i)).c_str(), "hello again"));
   }
   t.state("names");
-  t.advance(61);
+  });
 }
 
 // Six stored channels on one tag: the mesh tries four keys, and the core reads with the rest
 // itself, for a rule on messages no stored channel can read (1A).
-void collide(Trace& t) {
+void collide() {
   const uint8_t tag = hashtag("#test").hash[0];
   std::vector<std::string> names;
   for (int i = 0; names.size() < 6; ++i) {
     const std::string name = "#c" + std::to_string(i);
     if (hashtag(name).hash[0] == tag) names.push_back(name);
   }
-  t.clean();
+  unit("collide", 0, [&](Trace& t) {
   for (const auto& name : names) t.say("collide %s %s", name.c_str(), t.run("filter chan add " + name).c_str());
   t.retrust();
   t.say("collide last=%s", t.feed(rec(0xE0, 0x31, "0601" + hex(&tag, 1) + "1A0101")).c_str());
   for (const auto& name : names) t.packet(("collide " + name).c_str(), Trace::text(name, "Alice", "hello"));
   t.packet("collide other", Trace::text("#test", "Alice", "hello"));
   t.state("collide");
-  t.advance(61);
+  });
 }
 
 // The owner's forwarding pause: only a fresh part passes it. Not a repeat of the newest, not an
 // older part that is still current (on schema 02 its relay is protected from Dale's filtering),
 // not an old one, and nothing else. Then the same parts again with the pause off. With a feed rule
 // that stops flood requests, and one that stops group data, where only the core's exemption helps.
-void pause(Trace& t) {
+void pause() {
+  long number = 0;
   for (const Bytes& one : {Bytes{0x12}, rec(0xE3, 1, "08024000")})
-  for (uint8_t schema : {uint8_t(1), uint8_t(2)}) {
-    t.clean();
+  for (uint8_t schema : {uint8_t(1), uint8_t(2)}) unit("pause", number++, [&](Trace& t) {
     t.run(AddPublic); t.run("filter chan add #test");
     t.retrust();
     if (t.mesh.clock.now < t.revision) t.mesh.clock.now = t.revision;
@@ -612,7 +755,7 @@ void pause(Trace& t) {
     t.say("pause rule last=%s", t.feed(one, &t.first, schema).c_str());
     uint32_t top = newest;
     for (const char* set : {"filter pause on", "filter pause off"}) {
-      t.say("pause %s", t.run(set).c_str());
+      t.say("pause [%s] %s", set, t.run(set).c_str());
       ++top;   // fresh, a repeat of it (not current), current, current, not current, too old
       for (uint32_t back : {0u, 0u, 1u, 300u, 700u, 8000u}) {
         const Bytes data = t.part(t.first, top - back, schema, Bytes{0, uint8_t(one.size())} + one);
@@ -622,30 +765,66 @@ void pause(Trace& t) {
       const Bytes data = t.part(t.second, top, schema, Bytes{0, uint8_t(one.size())} + one);
       t.packet("pause other", Trace::message(t.channel, data.data(), data.size(), PAYLOAD_TYPE_GRP_DATA, 2));
       t.packet("pause chat", Trace::text("Public", "Alice", "hello"));
-      t.say("pause state %s", t.run("filter pause").c_str());
+      t.say("pause state [filter pause] %s", t.run("filter pause").c_str());
     }
     t.state("pause");
-    t.revision = top + 1;
-    t.advance(61);
-  }
+  });
 }
 
-void fuzz(Trace& t, Random& r, long parts) {
-  t.clean();
-  t.run(AddPublic);
-  t.run("filter chan add #test");
-  traceListener.name = "#far";
-  if (g_x) { t.say("own %s", t.run("filter add action=forward type=txt sender=^Zed").c_str()); t.say("own %s", t.run("filter add type=req hops=3-").c_str()); t.say("own %s", t.run("filter add action=forward type=path").c_str()); }
-  for (long n = 0; n < parts; ++n) {
-    if (g_x && n % 3000 == 1500) t.say("off %s", t.run("filter off").c_str());
-    if (g_x && n % 3000 == 1700) t.say("on %s", t.run("filter on").c_str());
-    if (n % 5000 == 0) {
-      // The owner's own mode, or none: only then can a feed's E1 setting change anything.
-      static const char* const Spam[] = {"filter spam off", "filter spam shadow", "filter spam default"};
-      t.say("spam %s", t.run(Spam[(n / 5000) % 3]).c_str());
-      t.run(std::string("filter spam feed ") + (n % 15000 ? "on" : "off"));
-      t.run(std::string("noc chanhash ") + (n % 20000 ? "on" : "off"));
+// The feed's spam settings (E1: mode, threshold), on both schemas, the scorer's mode left to the
+// feed's spam setting on (card 10a-5c: the trace saw these before only through the fuzzed parts'
+// leases piling up across the whole run). A threshold alone, then a mode, each held for its own
+// time; then the publisher is no longer trusted, which ends its leases, and trusted again.
+void leases() {
+  long number = 0;
+  for (uint8_t schema : {uint8_t(1), uint8_t(2)}) unit("lease", number++, [&](Trace& t) {
+    t.quiet(AddPublic);
+    t.quiet("filter chan add #test");
+    t.quiet("filter spam default");   // the owner leaves the mode to the feed
+    t.quiet("filter spam feed on");
+    t.say("lease threshold last=%s", t.feed(Bytes{0xE1, 2, 0x00, 50}, &t.first, schema).c_str());
+    t.state("lease threshold");
+    t.advance(600);
+    t.say("lease mode last=%s", t.feed(Bytes{0xE1, 2, 0x02, 0xFF}, &t.first, schema).c_str());
+    t.state("lease mode");
+    t.say("lease untrust %s", t.run("noc untrust " + t.first.hex()).c_str());
+    t.state("lease untrusted");
+    t.say("lease trust %s", t.run("noc trust " + t.first.hex()).c_str());
+    t.state("lease trusted");
+  });
+}
+
+// Each fuzzed part is a unit of its own, with a generator of its own: the part, then the packets
+// after it, so what one part does can't change what any other does. The setting a unit runs in
+// comes from its number alone: the owner's three rules, the filter off in some, the scorer's mode
+// (warmed up in about half of those where it is on), the feed's spam setting and chanhash. The
+// unit's first line says which.
+void fuzzUnit(long n) {
+  unit("fuzz", n, [&](Trace& t) {
+    Random r(0xF0220000ull + uint64_t(n));
+    static const char* const Spam[] = {"off", "shadow", "default"};
+    const long block = n / 5000 * 5000;
+    const bool off = n % 3000 >= 1500 && n % 3000 < 1700;
+    const char* spam = Spam[(n / 5000) % 3];
+    const bool feed = block % 15000 != 0, chanhash = block % 20000 != 0;
+    const bool warm = spam != Spam[0] && r.chance(50);
+    t.say("unit chans=Public,#test listener=#far own=3 filter=%s spam=%s warm=%d feed=%s chanhash=%s",
+          off ? "off" : "on", spam, warm, feed ? "on" : "off", chanhash ? "on" : "off");
+    t.quiet(AddPublic);
+    t.quiet("filter chan add #test");
+    traceListener.name = "#far";
+    t.quiet("filter add action=forward type=txt sender=^Zed");
+    t.quiet("filter add type=req hops=3-");
+    t.quiet("filter add action=forward type=path");
+    t.quiet(std::string("filter spam ") + spam);
+    t.quiet(std::string("filter spam feed ") + (feed ? "on" : "off"));
+    t.quiet(std::string("noc chanhash ") + (chanhash ? "on" : "off"));
+    if (warm) {   // the scorer has to warm up (6 hours) before it acts
+      t.packet("warm", Trace::text("Public", "Zed", "hello"));
+      t.advance(6 * 3600 + 1);
+      t.packet("warm", Trace::text("Public", "Zed", "hello"));
     }
+    if (off) t.quiet("filter off");
     Bytes records;
     const int count = 1 + r.below(3);
     for (int i = 0; i < count; ++i) records = records + fuzzedRecord(r);
@@ -653,41 +832,46 @@ void fuzz(Trace& t, Random& r, long parts) {
     const NocSigner* by = r.chance(70) ? &t.first : &t.second;
     const uint8_t schema = r.chance(80) ? 1 : 2;
     const std::string last = t.feed(records, by, schema);
-    t.say("part %ld by=%d schema=%d rec=%s last=%s held=%d skipped=%s", n, by == &t.first ? 1 : 2, schema,
-          hex(records).c_str(), last.c_str(), t.held(), t.caps("skipped").c_str());
-    for (int i = 0; i < 2; ++i) t.packet("fuzz", randomPacket(r));
+    const int held = t.held();
+    t.say("part by=%d schema=%d rec=%s last=%s held=%d skipped=%s", by == &t.first ? 1 : 2, schema,
+          hex(records).c_str(), last.c_str(), held, t.sentPart ? t.caps("skipped").c_str() : "(earlier-unit)");
+    for (int i = 1; i <= held; ++i) t.say("rule %s", t.run("noc rules " + std::to_string(i)).c_str());
+    for (int i = 0; i < 3; ++i) t.packet("fuzz", randomPacket(r));
+    if (r.chance(5)) {   // later: a lease may have ended
+      t.advance(r.below(1200));
+      t.packet("fuzz later", randomPacket(r));
+    }
     if (n % 97 == 0) t.state("fuzz");
-    if (r.chance(5)) t.advance(r.below(1200));
-    if (r.chance(1)) t.retrust();
-  }
-  t.state("end");
+  });
 }
 
 TEST(NocTrace, WritesTheTrace) {
   const char* path = getenv("NOC_TRACE_OUT");
-  FILE* out = path ? fopen(path, "w") : tmpfile();
-  ASSERT_NE(out, nullptr);
-  {
-    Trace t(out);
-    t.state("start");
-    // The base's vector sweep, with and without stored channels, the shadow, the listener's key
-    // and an owner's rule. Then the extras, which also see verified adverts.
-    for (int setting : path ? std::vector<int>{0, 1, 3, 5, 9, 15} : std::vector<int>{1}) vectors(t, setting);
-    g_x = true;
-    extras(t);
-    Random r(20261229);
-    t.clean();
-    for (int setting = 0; setting < 2; ++setting) {
+  g_out = path ? fopen(path, "w") : tmpfile();
+  ASSERT_NE(g_out, nullptr);
+  unit("start", 0, [](Trace& t) { t.state("start"); });
+  // The base's vector sweep, with and without stored channels, the shadow, the listener's key
+  // and an owner's rule. Then the extras, which also see verified adverts.
+  for (int setting : path ? std::vector<int>{0, 1, 3, 5, 9, 15} : std::vector<int>{1}) vectors(setting);
+  g_x = true;
+  extras();
+  // Random packets, 200 to a unit, with no stored channel and then with Public and the shadow.
+  for (int setting = 0; setting < 2; ++setting) {
+    for (long n = 0; n < (path ? 100 : 1); ++n) unit("random" + std::to_string(setting), n, [&](Trace& t) {
+      Random r(0xA0D00000ull + uint64_t(setting) * 1000 + uint64_t(n));
       if (setting) {
-        t.run(AddPublic);
-        t.run("filter spam shadow");
+        t.quiet(AddPublic);
+        t.quiet("filter spam shadow");
       }
-      for (int i = 0; i < (path ? 20000 : 200); ++i) t.packet("random", randomPacket(r));
+      for (int i = 0; i < 200; ++i) t.packet("random", randomPacket(r));
       t.state("random");
-    }
-    fuzz(t, r, path ? 100000 : 300);
+    });
   }
-  fclose(out);
+#ifndef NOC_TRACE_FUZZ_PARTS
+#define NOC_TRACE_FUZZ_PARTS 100000
+#endif
+  for (long n = 0; n < (path ? NOC_TRACE_FUZZ_PARTS : 300); ++n) fuzzUnit(n);
+  fclose(g_out);
 }
 }  // namespace
 #else
