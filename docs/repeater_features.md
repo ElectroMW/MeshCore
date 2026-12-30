@@ -61,7 +61,10 @@ messages goes below the filter, so that it never answers a message the filter
 dropped. A new heading is added in the shared code too.
 
 A feature that needs another one shouldn't reach into it. Put the code that
-joins them in a small file of its own, on the branch that has both.
+joins them in a small file of its own, on the branch that has both. When no
+branch has both, it may live on one of the two, if it switches itself on only
+when the other feature is there and stops the build with an error when only
+half of it is there. `noc_base` does this for the filter.
 
 ## Settings
 
