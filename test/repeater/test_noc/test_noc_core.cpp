@@ -151,7 +151,7 @@ TEST(NocUnstoredChannel, ARuleOnNewNamesMatchesNothingOnAChannelTheOwnerHasNotSt
   part.resize(part.size() + mesh::noc::SignatureSize);
   ASSERT_EQ(receiver.receive(publisher, part.data(), part.size(), nullptr), mesh::noc::Result::Applied);
   ASSERT_EQ(core.ruleCount(host.uptimeMillis()), 2);
-  EXPECT_TRUE(core.mayMatch(0, &far));    // the host reads #far, so a rule on it may match there
-  EXPECT_FALSE(core.mayMatch(1, &far));   // but no name is learnt there: this one matches nothing
+  EXPECT_TRUE(core.mayMatch(core.slotAt(0), &far));    // the host reads #far, so a rule on it may match there
+  EXPECT_FALSE(core.mayMatch(core.slotAt(1), &far));   // but no name is learnt there: this one matches nothing
 }
 }  // namespace
