@@ -198,6 +198,19 @@ Flags stay set until the node reboots or `clear stats` is run.
 
 ---
 
+### Memory and Load - Free heap, loop stack, CPU load (repeater)
+**Usage:** `sys`
+
+**Serial Only:** No, it also works over remote admin
+
+**Note:** Shows numbers only, never a setting or a key. Output format on nRF52: `heap <bytes> free of <bytes>; stack <bytes> free; cpu <n>% 1m, <n>% boot; loop max <ms>ms`. ESP32 adds the heap's lowest point since boot: `heap <bytes> free (min <bytes>) of <bytes>`. Other platforms show only the load part.
+
+- `stack` is the loop task's stack that has never been used since boot. If it nears zero, the stack is close to overflowing.
+- `cpu` is how busy the main loop was, over the last full minute and since boot. With `powersaving` on, it is the share of time the CPU was awake. With it off, the CPU never sleeps, so it is the share of the loop's capacity that work took: how far the loop's pass rate fell below its best one-second rate since boot. Either way a quiet node reads close to 0%. Radio interrupts and other tasks, such as Bluetooth and USB, are not counted separately.
+- `loop max` is the longest single pass of the main loop in the last minute or so. Packets wait while a pass runs, so a high value means slow handling.
+
+---
+
 ### Radio Stats - Noise floor, Last RSSI/SNR, Airtime, Receive errors
 **Usage:** `stats-radio`
 
@@ -272,6 +285,8 @@ Flags stay set until the node reboots or `clear stats` is run.
 ---
 
 ## Configuration
+
+If a changed setting can't be saved, the reply is `Err - NOT SAVED: ...` instead of `OK`. The change is in use, but the next restart may bring the old settings back. The usual cause is full storage: `log erase` frees the space the packet log took.
 
 ### Radio
 
