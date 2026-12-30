@@ -183,12 +183,12 @@ TEST(ForkConfig, KeepsAFullFilterGroup) {
 TEST(ForkConfig, CountsGroupsItCannotKeep) {
   NativeFS fs;
   fs.files[CFG] = newFile();
-  for (uint16_t i = 0; i < 14; i++) addGroup(fs.files[CFG], 0x9000 + i, { 1 });
+  for (uint16_t i = 0; i < 26; i++) addGroup(fs.files[CFG], 0x9000 + i, { 1 });
   RawFeature clock;
   ForkConfig store;
   store.addFeature(FORK_FIELD_CLOCK, clock);
   store.begin(&fs);
-  EXPECT_EQ(store.unknownsKept(), 12);
+  EXPECT_EQ(store.unknownsKept(), 24);
   EXPECT_EQ(store.unknownsLost(), 2);
 }
 

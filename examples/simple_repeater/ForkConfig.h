@@ -335,8 +335,8 @@ struct ForkCodec {
   bool found;   // the loaded file had this feature's field
 };
 
-#define FORK_MAX_CODECS 12          // features with settings
-#define FORK_UNKNOWN_MAX_FIELDS 12  // groups kept for features this build doesn't have
+#define FORK_MAX_CODECS 24          // features with settings
+#define FORK_UNKNOWN_MAX_FIELDS 24  // groups kept for features this build doesn't have
 
 // How start-up found the settings file.
 enum ForkLoadState {

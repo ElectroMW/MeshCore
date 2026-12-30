@@ -7,7 +7,7 @@
 #include "RepeaterFeature.h"
 
 class RepeaterFeatures {
-  static const int MAX_FEATURES = 12;
+  static const int MAX_FEATURES = 24;
   RepeaterFeature* _items[MAX_FEATURES];
   int _num = 0;
   int _refused = 0;   // features that didn't fit

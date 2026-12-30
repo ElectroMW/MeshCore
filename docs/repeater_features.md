@@ -60,7 +60,7 @@ and some can stop the features below. For example, a feature that answers
 messages goes below the filter, so that it never answers a message the filter
 dropped. A new heading is added in the shared code too.
 
-There's room for 12 features. If one doesn't fit, `settings` says so.
+There's room for 24 features. If one doesn't fit, `settings` says so.
 
 A feature that needs another one shouldn't reach into it. Put the code that
 joins them in a small file of its own, on the branch that has both. When no
