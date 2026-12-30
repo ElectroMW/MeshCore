@@ -1,0 +1,15 @@
+name: Check flash layout
+
+# Every target must have stock's flash layout.
+# Plain Python, no network beyond the checkout.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  layout:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 .github/scripts/check_flash_layout.py
