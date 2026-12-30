@@ -1,9 +1,13 @@
 #pragma once
 #include "ConfigSerializer.h"
 #include "KeyValueStore.h"
+#include "radiolib/RXPowerSaving.h"
 
 class CommonRadioPrefs : public ConfigSerializer, public KeyValueStore {
 protected:
+  // Radio parameters the RX power saving periods were last calculated for.
+  uint8_t _active_sf = 0;
+  float _active_bw = 0;
   CommonRadioPrefs() { }
 public:
   virtual float getFreq() const = 0;
@@ -56,6 +60,17 @@ public:
 
   virtual uint8_t getFEMTxGain() const = 0;
   virtual void setFEMTxGain(uint8_t g) = 0;
+
+  // FEM LNA gating while the RXPS radio sleeps (board gate reads/writes this)
+  virtual uint8_t getFEMRxps() const { return 0; }
+  virtual void setFEMRxps(uint8_t on) { }
+  virtual bool isPowerSavingEnabled() const { return false; }
+
+  // RX power saving (SX126x/LLCC68/LR11x0 RxDutyCycle). A prefs store that does
+  // not offer the setting returns nullptr and the CLI reports it unsupported.
+  virtual RxPowerSavingConfig* getRxPowerSavingConfig() { return nullptr; }
+  bool applyRxPowerSaving(uint8_t sf, float bw);
+  bool isRxPowerSavingCalibrationActive() const;
 
   bool handleCommand(const char* command, uint32_t sender_timestamp, char* reply);
 

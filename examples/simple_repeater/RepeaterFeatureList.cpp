@@ -28,6 +28,13 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
 
 
   // --- Power, fleet management and dead-pair backoff: can stop a packet before the filter counts it ---
+  RepeaterFeature& fleetFeature(); features.add(fleetFeature());
+  RepeaterFeature& fleetBattery(); features.add(fleetBattery());
+  RepeaterFeature& batteryFeature(); features.add(batteryFeature());
+  RepeaterFeature& powerFeature(); features.add(powerFeature());
+#if __has_include("FilterFeature.h")   // it works through the packet filter
+  RepeaterFeature& deadPairFeature(); features.add(deadPairFeature());
+#endif
 
 
   // --- Relay protection: before any filtering that could delay or stop a relay ---
@@ -48,12 +55,17 @@ void addRepeaterFeatures(RepeaterFeatures& features) {
 
 
   // --- Everything that must not see a packet the filter dropped ---
+  RepeaterFeature& botFeature(); features.add(botFeature());
 
 
   // --- Dale's extras ---
 
 
   // --- Other features of this fork ---
+#ifdef WITH_MQTT_OBSERVER
+  RepeaterFeature& observerFeature(); features.add(observerFeature());
+#endif
+  RepeaterFeature& hamFeature(); features.add(hamFeature());
 
   RepeaterFeature& identitySignFeature(); features.add(identitySignFeature());
 
