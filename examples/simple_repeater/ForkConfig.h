@@ -35,10 +35,13 @@
 //   shorter than its destination (zero-fill) or longer (read the prefix,
 //   skip the excess), and repeated elements in occurrence order (array
 //   order). A top-level field whose CRC fails makes the whole file fall
-//   back to the .bak copy via the usual staged-save choice. If that is damaged
-//   too, or missing, every top-level field that's intact in either copy is
-//   kept, as long as the copy starts with the magic (see salvage()). The CRC
-//   doesn't cover the id, so damage there can't be told from another feature.
+//   back to the .bak copy via the usual staged-save choice. So does a
+//   top-level id that appears twice (no writer ever repeats one), which can
+//   only be damage. If that is damaged too, or missing, every top-level field
+//   that's intact in either copy is kept, as long as the copy starts with the
+//   magic (see salvage()); an id that a copy holds twice is taken from the
+//   other copy, or else that feature starts again. The CRC doesn't cover the
+//   id, so damage there is seen only when it makes a repeat.
 // - Unknown top-level fields are preserved verbatim (bounded stash, see
 //   ForkConfig.cpp) so the settings of a feature this build does not have
 //   survive its saves, and are still there after a move to a build that has
@@ -421,9 +424,17 @@ public:
   // Unknown fields that did not fit in memory at load. The next save loses them.
   int unknownsLost() const { return unknowns_lost_; }
   bool savePending() const { return anyDirty() || save_flag_.isDirty(); }
-  int failedSaves() const { return save_flag_.failures(); }
+  // Failed saves in a row since the last good one. Unlike the timer's own count,
+  // a new edit doesn't clear it: the edit is still not on flash.
+  int failedSaves() const { return fail_streak_; }
   uint32_t msToNextTry() const { return save_flag_.msToNextTry(); }
   ForkLoadState loadState() const { return load_state_; }
+  // What the last start did about damage, for features in this build:
+  int featuresFromBackup() const { return from_backup_; }   // taken from the older copy
+  int featuresLost() const { return lost_; }    // damaged, no other copy: start again
+  int featuresBadValues() const { return bad_values_; }   // good checksum, values refused: reset
+  // True until a save: the file still holds groups whose values were refused.
+  bool badValuesInFile() const { return bad_in_file_; }
 
 private:
   ForkCodec codecs_[FORK_MAX_CODECS];
@@ -434,6 +445,9 @@ private:
   LazySave save_flag_;
   bool loaded_;
   bool legacy_pending_;   // legacy files still to remove after the first unified save
+  int fail_streak_;       // failed saves since the last good one
+  int from_backup_, lost_, bad_values_;
+  bool bad_in_file_;
 
   // Verbatim unknown top-level fields (whole encoded field incl. CRC),
   // rewritten untouched on every save. Bounded: see ForkConfig.cpp.
@@ -461,7 +475,8 @@ private:
   bool scanGroup(ForkReader& in, const uint8_t hb[4], ScanMode mode);
   static bool groupIntact(File& f, uint32_t pos, uint16_t& id, uint16_t& len);
   bool haveGroup(uint16_t id);
-  int salvage(FILESYSTEM* fs, const char* path);
+  // Loads the whole groups of a damaged copy; `known` counts those of this build's features.
+  int salvage(FILESYSTEM* fs, const char* path, int& known);
   friend bool forkWriteContainerCb(File& f, void* ctx);
   friend bool forkValidateFrameCb(File& f, void* ctx);
   friend bool forkValidateWritebackCb(File& f, void* ctx);

@@ -12,9 +12,30 @@
 
 static const char kForkMagic[4] = { 'F', 'R', 'K', '1' };
 
+// The group numbers one file holds. A build writes at most FORK_MAX_CODECS of
+// its own and FORK_UNKNOWN_MAX_FIELDS kept ones, so a file with more than this
+// many can't be a good one.
+#define FORK_FILE_MAX_GROUPS 64
+
+struct ForkIdList {
+  uint16_t ids[FORK_FILE_MAX_GROUPS];
+  int n;
+  ForkIdList() : n(0) {}
+  bool has(uint16_t id) const {
+    for (int i = 0; i < n; i++) if (ids[i] == id) return true;
+    return false;
+  }
+  // False when `id` is already there, or there is no room.
+  bool add(uint16_t id) {
+    if (has(id) || n >= FORK_FILE_MAX_GROUPS) return false;
+    ids[n++] = id;
+    return true;
+  }
+};
+
 ForkConfig::ForkConfig()
     : num_codecs_(0), num_refused_(0), load_state_(FORK_LOAD_OK), loaded_(false),
-      legacy_pending_(false),
+      legacy_pending_(false), fail_streak_(0), from_backup_(0), lost_(0), bad_values_(0), bad_in_file_(false),
       num_unknowns_(0), unknowns_lost_(0), unknown_bytes_(0) {
   for (int i = 0; i < FORK_UNKNOWN_MAX_FIELDS; i++) unknowns_[i].data = NULL;
 }
@@ -130,6 +151,7 @@ bool ForkConfig::scanContainer(File& f, ScanMode mode) {
   uint8_t magic[4];
   if (!in.readRaw(magic, 4) || memcmp(magic, kForkMagic, 4) != 0) return false;
   if (mode == SCAN_DECODE) freeUnknowns();
+  ForkIdList seen;
   uint8_t firstByte;
   while (in.readByte(firstByte)) {
     // First byte singly so a clean EOF at a field boundary ends the loop
@@ -137,6 +159,8 @@ bool ForkConfig::scanContainer(File& f, ScanMode mode) {
     uint8_t hb[4];
     hb[0] = firstByte;
     if (!in.readRaw(hb + 1, 3)) return false;
+    // A number twice can only be damage, and which one is right can't be told.
+    if (!seen.add(getU16le(hb))) return false;
     if (!scanGroup(in, hb, mode)) return false;
   }
   return !in.failed();
@@ -184,7 +208,11 @@ bool ForkConfig::scanGroup(ForkReader& in, const uint8_t hb[4], ScanMode mode) {
   if (stored != want) ok = false;
   if (!ok) {
     if (mode != SCAN_DECODE) { free(stash); return false; }
-    if (codec != NULL) codec->reset(codec->ctx);
+    if (codec != NULL) {
+      codec->reset(codec->ctx);
+      if (stored == want) { bad_values_++; bad_in_file_ = true; }   // whole, but the values were refused
+      else lost_++;
+    }
     free(stash);
     return true;
   }
@@ -230,17 +258,24 @@ bool ForkConfig::haveGroup(uint16_t id) {
 // Load every undamaged group we don't have yet from a damaged file, and return
 // how many. The file must start correctly.
 //
+// A number the copy holds twice can't be settled from the copy: neither is
+// loaded, and that feature takes the other copy's, or starts again. So the
+// whole file is walked first, and what is loaded is picked from what was found.
+//
 // Damage inside a group costs that group: its length still leads to the next.
 // A damaged length doesn't, so from there each byte is tried as the start of a
 // group. To keep chance matches out, only ids this build knows count then. A
 // group with another id straight after the damage is lost with it.
-int ForkConfig::salvage(FILESYSTEM* fs, const char* path) {
+int ForkConfig::salvage(FILESYSTEM* fs, const char* path, int& known) {
   if (!fs->exists(path)) return 0;
   File f = fsOpenRead(fs, path);
   if (!f) return 0;
   int kept = 0;
   uint8_t hb[4];
   const uint32_t size = f.size();
+  uint16_t ids[FORK_FILE_MAX_GROUPS];
+  uint32_t at[FORK_FILE_MAX_GROUPS];
+  int found = 0;
   if (f.read(hb, 4) == 4 && memcmp(hb, kForkMagic, 4) == 0) {
     uint32_t pos = 4;
     bool searching = false;
@@ -248,10 +283,9 @@ int ForkConfig::salvage(FILESYSTEM* fs, const char* path) {
       uint16_t id = 0, len = 0, id2, len2;
       if (groupIntact(f, pos, id, len) &&
           (!searching || id <= FORK_FIELD_LAST || findCodec(id) != NULL)) {
-        if (!haveGroup(id) && f.seek(pos)) {
-          ForkReader in(f);
-          if (in.readRaw(hb, 4) && scanGroup(in, hb, SCAN_DECODE)) kept++;
-        }
+        if (found == FORK_FILE_MAX_GROUPS) break;   // no good file has this many
+        ids[found] = id;
+        at[found++] = pos;
         searching = false;
         pos += 6 + (uint32_t)len;
       } else if (!searching && groupIntact(f, pos + 6 + (uint32_t)len, id2, len2)) {
@@ -262,6 +296,16 @@ int ForkConfig::salvage(FILESYSTEM* fs, const char* path) {
         searching = true;
         pos++;
       }
+    }
+  }
+  for (int i = 0; i < found; i++) {
+    bool twice = false;
+    for (int j = 0; j < found; j++) twice = twice || (j != i && ids[j] == ids[i]);
+    if (twice || haveGroup(ids[i]) || !f.seek(at[i])) continue;
+    ForkReader in(f);
+    if (in.readRaw(hb, 4) && scanGroup(in, hb, SCAN_DECODE)) {
+      kept++;
+      if (findCodec(ids[i]) != NULL) known++;
     }
   }
   f.close();
@@ -298,8 +342,10 @@ int ForkConfig::loadContainer(FILESYSTEM* fs) {
   if (fs->exists(FORK_CFG_FILE) || fs->exists(bak)) {
     // Newest first: the backup only fills in what the main copy has lost.
     freeUnknowns();
-    int kept = salvage(fs, FORK_CFG_FILE);
-    kept += salvage(fs, bak);
+    int known = 0, fromBak = 0;
+    int kept = salvage(fs, FORK_CFG_FILE, known);
+    kept += salvage(fs, bak, fromBak);
+    from_backup_ = fromBak;
     load_state_ = kept > 0 ? FORK_LOAD_PARTIAL : FORK_LOAD_UNREADABLE;
     if (kept > 0) return PERSIST_LOAD_RECOVERED;
   }
@@ -321,6 +367,7 @@ void ForkConfig::begin(FILESYSTEM* fs) {
   // and the old files are removed only after that write commits.
   for (int i = 0; i < num_codecs_; i++) {
     if (codecs_[i].found) continue;
+    if (load_state_ == FORK_LOAD_PARTIAL) lost_++;   // not in the file, or not whole
     codecs_[i].importLegacy(fs, codecs_[i].ctx);
     legacy_pending_ = true;
   }
@@ -341,6 +388,8 @@ bool ForkConfig::saveNow(FILESYSTEM* fs) {
   bool ok = saveStaged(fs, FORK_CFG_FILE, forkWriteContainerCb, this,
                        forkValidateWritebackCb, this, forkValidateFrameCb, this);
   if (ok) {
+    fail_streak_ = 0;
+    bad_in_file_ = false;
     clearFeaturesDirty();
     save_flag_.clear();
     if (legacy_pending_) {
@@ -355,6 +404,7 @@ bool ForkConfig::saveNow(FILESYSTEM* fs) {
 
 void ForkConfig::save(FILESYSTEM* fs) {
   if (saveNow(fs)) return;
+  if (fail_streak_ < 255) fail_streak_++;
   if (!save_flag_.isDirty()) save_flag_.markDirty();
   save_flag_.retryLater();
 }
