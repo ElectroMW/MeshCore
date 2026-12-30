@@ -910,11 +910,8 @@ TEST(FilteringSlice, ASourceThatDoesNotPreCheckIsAskedAsBefore) {
 }
 
 // ------------------------------- what dead-pair backoff and rssi= attach to (BBN Brew)
-// patch/filter-dead-pair: d457bef5's hooks, re-done on Jason's 72694598 filter.
-
-static bool g_rssi_known;
-static int16_t g_rssi;
-static bool fakeRssi(const mesh::Packet*, int16_t& dbm) { dbm = g_rssi; return g_rssi_known; }
+// patch/filter-dead-pair: d457bef5's hooks, re-done on Jason's 72694598 filter. g_rssi,
+// g_rssi_known and fakeRssi() are the ones declared above for this purpose.
 
 TEST(FilteringSlice, RssiRulesWorkOnceASourceIsAttached) {
   NativeFS fs;
