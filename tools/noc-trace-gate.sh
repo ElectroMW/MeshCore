@@ -283,7 +283,8 @@ faults_s01() {
   fault m2  s01 $NR '/if (_partIsCurrent || (_verified/d' -
   fault m3  s01 $NR '/if (match.hasOrigin \&\& !(origin/d; /if (origin \&\& admitsAdvert(number, origin, now)) return NocVerdict::Pass;/d' -
   fault m4  s01 $NR '/if (slot.channelTag \&\& !_channelHash) return NocVerdict::Pass;/d' -
-  fault m5  s01 $PF 's/if (!rule_decided \&\& rule_source) {/if (rule_source) {/' -
+  # m5 and n16 are written for Jason's PacketFilter.cpp, which s01 runs from card 10a-3b on.
+  fault m5  s01 $PF 's/if (enabled \&\& source \&\& !rule_decided) {/if (enabled \&\& source) {/' -
   fault m6  s01 $NR 's/if (named || contentOnly) return NocVerdict::Pass;/if (contentOnly) return NocVerdict::Pass;/' -
   fault m7a s01 $NR 's/if (_partIsCurrent || (_verified/if ((_verified/' -
   fault m7b s01 $NR 's/if (_partIsCurrent || (_verified \&\& memcmp(_verifiedHash, hash.hash(), MAX_HASH_SIZE) == 0)) return/if (_partIsCurrent) return/' \
@@ -299,7 +300,7 @@ faults_s01() {
   fault n8  s01 $NR 's/length > NocRuleMatch::MaxNameBytes/length > 16/' -
   fault n9  s01 $NR 's/for (int from = 0; _host->storedKeys(tag, \&key, 1, from) == 1; ++from) {/for (int from = 0; from < 1 \&\& _host->storedKeys(tag, \&key, 1, from) == 1; ++from) {/' -
   fault n15 s01 $NR 's/memcpy(match.data + NocRuleMatch::NamesAt, fields, length);/memcpy(match.data + NocRuleMatch::NamesAt - 8, fields, length);/' -
-  fault n16 s01 $PF 's/if (!r || !r->enabled || ruleIsDeferred(r) || !rule_source->mayMatch(i, nullptr)) continue;/if (!r || !r->enabled || ruleIsDeferred(r)) continue;/' \
+  fault n16 s01 $PF 's/if (!source->mayMatch(i, nullptr) || !matches(r) ||/if (!matches(r) ||/' \
     "test_packet_filter FilteringSlice.ASourceCanRuleOutARuleBeforeAnyPatternRuns"
 }
 faults_s02() {
