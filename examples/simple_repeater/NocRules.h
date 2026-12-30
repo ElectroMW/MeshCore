@@ -222,6 +222,7 @@ public:
   void heardName(const mesh::Packet& packet, const char* sender, uint64_t now);
   // The name of the channel the rule in `slot` names (07), "" if none.
   const char* channelOf(uint8_t slot) const { return slot < MaxRules ? _slots[slot].match.channel() : ""; }
+  bool isLive(uint8_t slot) const { return slot < MaxRules && _slots[slot].expires; }
   // Did the rules in `a` and `b` come from the same publisher and schema?
   bool samePublisher(uint8_t a, uint8_t b) const;
   // End the rule in `slot` now, as if its lease had run out.
