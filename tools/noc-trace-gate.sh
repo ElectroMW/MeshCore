@@ -607,7 +607,8 @@ faults_s01() {
   fault m7b s01 $NR 's/if (_partIsCurrent || (_verified \&\& memcmp(_verifiedHash, hash.hash(), MAX_HASH_SIZE) == 0)) return/if (_partIsCurrent) return/' \
     "test_noc NocCore.AVerifiedPartPassesAndTheNextPacketInTheSameBufferDoesNot"
   # The 10a-1b re-review's.
-  fault n1  s01 $NR 's/return !((slot.match.shadowFresh || slot.match.onlyNewNames) \&\& !_host->storesChannel(\*channel));/return true;/' -
+  fault n1  s01 $NR 's/return !((slot.match.shadowFresh || slot.match.onlyNewNames) \&\& !_host->storesChannel(\*channel));/return true;/' \
+    "test_noc NocUnstoredChannel.ARuleOnNewNamesMatchesNothingOnAChannelTheOwnerHasNotStored"
   fault n2  s01 $NR 's/if ((slot.match.hasName || slot.content.aliases) \&\& !matchesChannel(slot, \*channel)) return false;/if (slot.match.hasName \&\& !matchesChannel(slot, *channel)) return false;/' -
   fault n3  s01 $NH '/^    _exempt = 0;$/d' -
   fault n4  s01 $NR 's/_exempt |= _publisherBits\[number\];/_exempt = 0xFFFF;/' -
