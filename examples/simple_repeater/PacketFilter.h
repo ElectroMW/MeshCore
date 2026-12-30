@@ -228,6 +228,7 @@ class PacketHashCache {
   bool valid;
 public:
   explicit PacketHashCache(const mesh::Packet* p) : pkt(p), valid(false) { memset(hash, 0, sizeof(hash)); }
+  const mesh::Packet& packet() const { return *pkt; }   // the packet being checked
   const uint8_t* get() {
     if (!valid) { pkt->calculatePacketHash(hash); valid = true; }
     return hash;

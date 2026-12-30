@@ -163,6 +163,29 @@ TEST_F(RuleSourceTest, AlsoMatchesFalseFallsThroughAndFirstMatchWins) {
   EXPECT_EQ(src.applied_idx, std::vector<int>({1}));
 }
 
+// alsoMatches() can read the packet it is asked about, in both passes, through the hash cache.
+TEST_F(RuleSourceTest, AlsoMatchesSeesThePacketBeingChecked) {
+  struct PacketSource : RecordingSource {
+    std::vector<const mesh::Packet*> seen;
+    bool alsoMatches(int index, PacketHashCache& h, const FilterMessage* m, uint64_t now) override {
+      seen.push_back(&h.packet());
+      return RecordingSource::alsoMatches(index, h, m, now);
+    }
+  } ps;
+  filter.setRuleSource(&ps);
+  ASSERT_EQ(cli(filter, "add type=txt").substr(0, 3), "OK ");
+  ps.rules.push_back(*filter.getRule(0));
+  filter.delRule(0);
+  ps.also.push_back(false);
+  auto pkt = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT);
+  filter.checkPacket(&pkt, 0, nullptr);
+  auto p = makeGroupText("Alice", "hello");
+  auto grp = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_GRP_TXT, p.len);
+  content(grp, p);
+  EXPECT_EQ(ps.seen, std::vector<const mesh::Packet*>({&pkt, &grp}));
+  filter.setRuleSource(&src);
+}
+
 TEST_F(RuleSourceTest, AlsoMatchesIsAskedBeforeTheThrottle) {
   addSourceRule("type=advert throttle=60", false);
   auto adv = makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT);

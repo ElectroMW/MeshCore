@@ -520,7 +520,7 @@ struct TestSource : FilterRuleSource {
   int counted = 0;     // passes started
   int asked = 0;       // alsoMatches() calls
   int rules = 1;
-  uint8_t hashed[MAX_HASH_SIZE] = {};   // the hash of the packet alsoMatches() was asked about
+  const mesh::Packet* packet = nullptr;
   const FilterMessage* message = nullptr;
   TestSource() { memset(&rule, 0, sizeof(rule)); rule.enabled = true; rule.action = FILTER_ACT_DROP; }
   int count(uint64_t) override { counted++; return rules; }
@@ -528,7 +528,7 @@ struct TestSource : FilterRuleSource {
   virtual bool own(const FilterMessage*) { return true; }
   bool alsoMatches(int, PacketHashCache& hash, const FilterMessage* msg, uint64_t) override {
     asked++;
-    memcpy(hashed, hash.get(), MAX_HASH_SIZE);
+    packet = &hash.packet();
     message = msg;
     return own(msg);
   }
@@ -779,9 +779,7 @@ TEST(FilteringSlice, ASourceCanLeaveAPacketAloneAfterEverythingElseFits) {
   EXPECT_EQ(overlay.asked, 0);                      // another condition had already failed
   EXPECT_EQ(f.checkPacket(&request, 1000, nullptr, 50), FILTER_ACT_ALLOW);
   EXPECT_EQ(overlay.asked, 1);
-  uint8_t want[MAX_HASH_SIZE];
-  request.calculatePacketHash(want);
-  EXPECT_EQ(memcmp(overlay.hashed, want, MAX_HASH_SIZE), 0);   // it was asked about this packet
+  EXPECT_EQ(overlay.packet, &request);
   EXPECT_EQ(overlay.rule.hits, 0u);                 // nothing counted or billed
   EXPECT_EQ(overlay.drops, 0);
   EXPECT_EQ(f.getAirSavedMs(), 0u);
