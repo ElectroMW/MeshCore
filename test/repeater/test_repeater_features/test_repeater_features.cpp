@@ -21,6 +21,7 @@ struct Probe : public RepeaterFeature {
   bool onGroupData(mesh::Packet*, uint8_t, const mesh::GroupChannel&, uint8_t*, size_t) override { note("group"); return answer; }
   void onHeardRaw(float, float, const uint8_t*, int) override { note("raw"); }
   void onTxPower(int8_t) override { note("power"); }
+  void onSelfAdvert() override { note("advert"); }
   void beforeReceive(mesh::Packet*) override { note("before"); }
   void afterReceive(mesh::Packet*) override { note("after"); }
   bool allowForward(const mesh::Packet*) override { note("allow"); return answer; }
@@ -181,6 +182,16 @@ TEST_F(RepeaterFeaturesTest, EveryFeatureSeesRawPacketsAndTransmitPower) {
   f.onHeardRaw(1.0f, -90.0f, raw, 1);
   f.onTxPower(10);
   EXPECT_EQ(take(), "araw braw apower bpower ");
+}
+
+TEST_F(RepeaterFeaturesTest, EveryFeatureSeesOwnAdverts) {
+  Probe a('a'), b('b');
+  installed[0] = &a; installed[1] = &b;
+  RepeaterFeatures f;
+  f.begin(mesh, &fs);
+  take();
+  f.onSelfAdvert();
+  EXPECT_EQ(take(), "aadvert badvert ");
 }
 
 TEST_F(RepeaterFeaturesTest, ExampleFeatureSavesItsSetting) {

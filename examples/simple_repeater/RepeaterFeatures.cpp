@@ -58,6 +58,10 @@ void RepeaterFeatures::onTxPower(int8_t dbm) {
   for (int i = 0; i < _num; i++) _items[i]->onTxPower(dbm);
 }
 
+void RepeaterFeatures::onSelfAdvert() {
+  for (int i = 0; i < _num; i++) _items[i]->onSelfAdvert();
+}
+
 void RepeaterFeatures::beforeReceive(mesh::Packet* packet) {
   for (int i = 0; i < _num; i++) _items[i]->beforeReceive(packet);
 }

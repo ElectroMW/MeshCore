@@ -29,6 +29,7 @@ public:
   void onAdvert(mesh::Packet* packet, const mesh::Identity& id, uint32_t timestamp);
   void onHeardRaw(float snr, float rssi, const uint8_t* raw, int len);
   void onTxPower(int8_t dbm);
+  void onSelfAdvert();
   void beforeReceive(mesh::Packet* packet);
   void afterReceive(mesh::Packet* packet);
   bool allowForward(const mesh::Packet* packet);
