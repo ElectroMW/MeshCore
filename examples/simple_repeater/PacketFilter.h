@@ -271,9 +271,9 @@ class ForkWriter;
 
 constexpr uint8_t FILTER_FORWARDING_KEYS = 5;
 // The NOC feed parts a pause has let through, kept in RAM so a replay doesn't pass it again
-// (card 10a-P). 32 hold two full revisions at the receiver's 16-part maximum, or six of the hub's
-// 5-part refreshes. 12 bytes each: 384 bytes, plus 1 for the next slot.
-constexpr uint8_t FILTER_FEED_PARTS_KEPT = 32;
+// (card 10a-P). 48 hold two hours of one publisher at 5 parts per 15 minutes (40), plus 8 spare.
+// 12 bytes each: 576 bytes. When all are under 2 hours old, a new part is refused and counted.
+constexpr uint8_t FILTER_FEED_PARTS_KEPT = 48;
 constexpr uint8_t FILTER_FEED_PART_HASH = 8;              // bytes of SHA-256 over the signed bytes
 constexpr uint32_t FILTER_FEED_PART_KEEP_S = 2 * 3600;    // the receiver's longest part age
 
@@ -320,7 +320,7 @@ class FilterRules {
     uint32_t at_s;   // uptime in seconds, plus 1, when it was let through; 0: empty
   };
   FeedPartSeen feed_parts_seen[FILTER_FEED_PARTS_KEPT];
-  uint8_t feed_parts_next;   // the oldest slot, written next
+  uint16_t feed_parts_held;  // parts refused because every slot was fresh (saturating)
 
 public:
   FilterRules();
@@ -360,6 +360,7 @@ public:
   // bytes don't pass again, whatever the receiver made of the part (applied, unsupported, not for
   // this node). Parts of one revision differ in their index, so each is told apart. True if
   // `packet` was let through the pause, as allowAuthenticatedManagementForward() does.
+  uint16_t feedPartsHeld() const { return feed_parts_held; }
   bool allowVerifiedFeedPart(const mesh::Packet* packet, const uint8_t* signed_bytes, size_t len,
                              uint32_t now_millis);
   void clearAuthenticatedForwardingSource() {

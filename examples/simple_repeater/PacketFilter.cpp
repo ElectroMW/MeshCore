@@ -57,7 +57,7 @@ void FilterRules::resetToDefaults() {
   forward_pause_until_ms = 0;
   clearAuthenticatedForwardingSource();
   memset(feed_parts_seen, 0, sizeof(feed_parts_seen));   // its times are uptime, reset below
-  feed_parts_next = 0;
+  feed_parts_held = 0;
   uptime_ms = 0;
   last_millis = millis();   // the accumulator starts from the boot clock
   limiter.reset();
@@ -156,11 +156,18 @@ bool FilterRules::allowVerifiedFeedPart(const mesh::Packet* packet, const uint8_
     if (seen.at_s && now_s - seen.at_s < FILTER_FEED_PART_KEEP_S &&
         memcmp(seen.hash, hash, sizeof(hash)) == 0) return false;
   }
-  // The slots are written in turn, so the next one is the oldest.
-  FeedPartSeen& slot = feed_parts_seen[feed_parts_next];
-  memcpy(slot.hash, hash, sizeof(hash));
-  slot.at_s = now_s;
-  feed_parts_next = uint8_t((feed_parts_next + 1) % FILTER_FEED_PARTS_KEPT);
+  // An empty slot, or one whose part is 2 h old or more. A fresh slot is never overwritten: if
+  // none is free the part is refused and counted, so a replay can't pass.
+  FeedPartSeen* slot = nullptr;
+  for (FeedPartSeen& seen : feed_parts_seen) {
+    if (seen.at_s == 0 || now_s - seen.at_s >= FILTER_FEED_PART_KEEP_S) { slot = &seen; break; }
+  }
+  if (!slot) {
+    if (feed_parts_held < 0xFFFF) feed_parts_held++;
+    return false;
+  }
+  memcpy(slot->hash, hash, sizeof(hash));
+  slot->at_s = now_s;
   verified_management_packet = packet;
   return true;
 }
@@ -1823,9 +1830,12 @@ static void cliForwardingPause(FilterRules& filter, CliCursor& args, char* reply
   bool on = false;
   if (!cmd) {
     const uint32_t seconds = filter.forwardingPauseSeconds(millis());
-    snprintf(reply, CLI_REPLY_MAX, "pause %s; %lus left; keys %u/%u",
-             seconds ? "on" : "off", (unsigned long)seconds,
-             (unsigned)filter.forwardingKeyCount(), (unsigned)FILTER_FORWARDING_KEYS);
+    int n = snprintf(reply, CLI_REPLY_MAX, "pause %s; %lus left; keys %u/%u",
+                     seconds ? "on" : "off", (unsigned long)seconds,
+                     (unsigned)filter.forwardingKeyCount(), (unsigned)FILTER_FORWARDING_KEYS);
+    if (filter.feedPartsHeld() > 0 && n > 0 && n < CLI_REPLY_MAX) {
+      snprintf(reply + n, CLI_REPLY_MAX - n, "; held %u", (unsigned)filter.feedPartsHeld());
+    }
     return;
   }
   if (cliOnOff(cmd, on)) {
