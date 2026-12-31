@@ -404,8 +404,8 @@ class FilterRules {
     uint8_t hash[MAX_HASH_SIZE];  // pointer + content hash guard against pool reuse
     uint8_t verdict;          // FILTER_ACT_* (allow included), with FILTER_STASH_NO_FLOOD
   } content_verdict;
-  bool enabled;               // manual-rules switch only: spam, the flow guard,
-                              // dead-pair and the advert limiter follow their own settings
+  bool enabled;               // manual-rules switch: spam, the flow guard and the advert
+                              // limiter follow their own settings; dead-pair stops with it
   LazySave save_flag;         // needs save, written back by loop()
   bool (*fits_fn)(void* ctx, const char* file, uint32_t bytes) = nullptr;
   void* fits_ctx = nullptr;
@@ -513,11 +513,12 @@ public:
   void setPolicySource(FilterPolicySource* s) { policy_source = s; }
 
   // True when any filter subfeature can act or bill airtime: manual rules,
-  // the spam scorer, dead-pair backoff or the advert limiter each count on
-  // their own. MyMesh uses it to skip the airtime estimate when all are off.
+  // the spam scorer, the flow guard or the advert limiter each count on their
+  // own. Dead-pair backoff runs only with the filter on, so `enabled` covers it.
+  // MyMesh uses it to skip the airtime estimate when all are off.
   bool needsAirtime() const {
     return enabled || limiter.getHours() != 0 ||
-           spam.getMode() != SPAM_MODE_OFF || flow.getMode() != FLOW_MODE_OFF || dead_pair_carried != 0;
+           spam.getMode() != SPAM_MODE_OFF || flow.getMode() != FLOW_MODE_OFF;
   }
 
   // True when an enabled rule carries rssi=. MyMesh gates its receive-time
