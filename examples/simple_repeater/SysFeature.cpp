@@ -39,8 +39,9 @@ class SysFeature : public RepeaterFeature {
 #endif
     const uint32_t now = micros();
     const unsigned m = _stats.minutePerMille(now), t = _stats.bootPerMille(now);
-    b.add("cpu %u.%u%% 1m, %u.%u%% boot; loop max %lums", m / 10, m % 10, t / 10, t % 10,
-          (unsigned long)((_stats.maxPassUs() + 500) / 1000));
+    b.add("cpu %u.%u%% 1m, %u.%u%% boot; loop max %lums; pass avg %luus 1m, %luus boot", m / 10, m % 10,
+          t / 10, t % 10, (unsigned long)((_stats.maxPassUs() + 500) / 1000),
+          (unsigned long)_stats.minuteAvgUs(), (unsigned long)_stats.bootAvgUs());
   }
 
 public:

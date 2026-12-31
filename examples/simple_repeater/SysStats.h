@@ -88,5 +88,17 @@ struct SysStats {
     return cpu(boot_passes + win_passes, boot_slept + win_slept, boot_awake + win_awake,
                boot_total + (uint32_t)(now_us - win_start));
   }
+  // Average awake time per pass in microseconds, sleep excluded; 0 with no passes.
+  // Unlike cpu(), it falls when the firmware does less work per pass.
+  static uint32_t avgUs(uint64_t passes, uint64_t awake_us) {
+    if (!passes) return 0;
+    const uint64_t a = awake_us / passes;
+    return a > 0xFFFFFFFFULL ? 0xFFFFFFFFUL : (uint32_t)a;
+  }
+  uint32_t minuteAvgUs() const {
+    if (last_elapsed) return avgUs(last_passes, last_awake);
+    return avgUs(win_passes, win_awake);
+  }
+  uint32_t bootAvgUs() const { return avgUs(boot_passes + win_passes, boot_awake + win_awake); }
   uint32_t maxPassUs() const { return last_max > win_max ? last_max : win_max; }
 };
