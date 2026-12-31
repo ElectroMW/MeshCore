@@ -445,13 +445,42 @@ TEST_F(NocAliasKeys, TheSameOnAHashtagAlias) {
 // Check 3: a host that doesn't read unstored channels (Minimal) matches nothing, as today.
 TEST_F(NocAliasKeys, WithoutTheKindNothingIsReadAndTheRuleLacksItsChannel) {
   host.kindBits = 0;
-  ASSERT_TRUE(send({letThrough({1}), block({1})}));
+  EXPECT_FALSE(send({letThrough({1}), block({1})}));   // the let-through refuses its part (10a-F6)
+  EXPECT_EQ(core.ruleCount(host.uptimeMillis()), 0);
+  ASSERT_TRUE(send({block({1})}));
   mesh::GroupChannel got{};
   EXPECT_FALSE(core.unstoredChannel(0, keyOf("Public").hash[0], got));
   EXPECT_FALSE(dropped(keyOf("Public"), "alice"));
   char reply[200];
   core.formatRuleStatus("", reply);
   EXPECT_NE(std::string(reply).find("channel=not-added"), std::string::npos) << reply;
+}
+
+// Card 10a-F6: a let-through on a channel the build can't read refuses its part. Without the kind
+// (Minimal) that is every alias and name the owner hasn't stored; with it (Plus and BBN Brew), only
+// a name without #. Every alias a rule names counts. A stored channel is read on both.
+TEST_F(NocAliasKeys, ALetThroughOnAChannelTheBuildCantReadRefusesItsPart) {
+  const auto named = [](const char* name) {
+    Bytes rule{0x07, uint8_t(strlen(name))};
+    rule.insert(rule.end(), name, name + strlen(name));
+    rule.insert(rule.end(), {0x17, 4, 3, 'b', 'o', 'b', 0x0C, 1, 1});
+    return rule;
+  };
+  for (const uint32_t kinds : {uint32_t(0), uint32_t(1u << NK_CHAN_UNSTORED)}) {
+    host.kindBits = kinds;
+    const bool reads = kinds != 0;
+    host.stored = 0;
+    EXPECT_EQ(send({letThrough({1})}), reads) << kinds;
+    EXPECT_EQ(send({letThrough({4})}), reads) << kinds;
+    EXPECT_EQ(send({named("#far")}), reads) << kinds;
+    EXPECT_FALSE(send({named("Local")})) << kinds;
+    EXPECT_TRUE(send({block({1})})) << kinds;          // a block is kept on every build
+    host.stored = 1;                                    // Public stored: read on both
+    EXPECT_TRUE(send({letThrough({1})})) << kinds;
+    EXPECT_EQ(send({letThrough({1, 4})}), reads) << kinds;   // #ping still unstored
+    host.stored = 1 | 1u << 3;
+    EXPECT_TRUE(send({letThrough({1, 4})})) << kinds;
+  }
 }
 
 // Check 4: with Public stored, the stored key is the one that counts, and no key is given.

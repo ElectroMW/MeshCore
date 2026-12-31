@@ -973,15 +973,41 @@ TEST_F(NocAliasFilterTest, AnOwnersPacketRuleDecidesBeforeTheFeedOnAnUnstoredAli
   EXPECT_EQ(handler.hitsAt(1), 0u);
 }
 #else
-// Minimal (check 3): the same feed is accepted, and matches nothing until the owner adds the channel.
-TEST_F(NocAliasFilterTest, OnMinimalAnAliasRuleOnADeletedChannelIsAcceptedAndMatchesNothing) {
-  ASSERT_EQ(feed(1), Result::Applied);
-  ASSERT_EQ(handler.ruleCount(millis()), 2);
+// Minimal: the let-through can't be read, so the same feed is refused whole (card 10a-F6). A block
+// alone is accepted, and matches nothing until the owner adds the channel.
+TEST_F(NocAliasFilterTest, OnMinimalALetThroughOnADeletedAliasRefusesItsPartAndABlockMatchesNothing) {
+  EXPECT_EQ(feed(1), Result::Rejected);
+  EXPECT_EQ(handler.ruleCount(millis()), 0);
+  ASSERT_EQ(send(all({0xE0, 11, 0x32, 1, 1, 1, 0x0F, 2, 0, 0xFF, 0x0D, 1, 0x20}), ++revision), Result::Applied);
+  ASSERT_EQ(handler.ruleCount(millis()), 1);
   EXPECT_EQ(verdictOf(aliasOnAir(PublicKey, "Alice", "hello")), FILTER_ACT_ALLOW);
-  EXPECT_EQ(verdictOf(aliasOnAir(PublicKey, "Bob", "hello")), FILTER_ACT_ALLOW);
-  EXPECT_NE(status(2).find("channel=not-added"), std::string::npos) << status(2);
+  EXPECT_NE(status(1).find("channel=not-added"), std::string::npos) << status(1);
 }
 #endif
+
+// The shared NOC vector (card 10a-F6 check 2): one part holding a let-through on alias 01, a block
+// on alias 01 and a clear of an unrelated rule, with Public not stored. Minimal can't read Public, so
+// the part is refused and the rule it would clear stays. Plus and BBN Brew read it by its published
+// key and apply the whole part.
+TEST_F(NocAliasFilterTest, SharedVectorAnAliasLetThroughABlockAndAClearInOnePart) {
+  ASSERT_EQ(send(all({0x13}), ++revision), Result::Applied);   // adverts dropped, rule 13
+  ASSERT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_DROP);
+  const auto part = all({0xE0, 16, 0x31, 1, 1, 1, 2, 4, '^', 'B', 'o', 'b', 0x0C, 1, 1, 0x0D, 1, 0x10,
+                         0xE0, 11, 0x32, 1, 1, 1, 0x0F, 2, 0, 0xFF, 0x0D, 1, 0x20,
+                         0xE2, 1, 0x13});
+#if NOC_HOST_JH2
+  ASSERT_EQ(send(part, ++revision), Result::Applied);
+  EXPECT_EQ(handler.ruleCount(millis()), 2);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_ALLOW);                          // cleared
+  EXPECT_EQ(verdictOf(aliasOnAir(PublicKey, "Alice", "hello")), FILTER_ACT_DROP);    // blocked
+  EXPECT_EQ(verdictOf(aliasOnAir(PublicKey, "Bob", "hello")), FILTER_ACT_ALLOW);     // let through
+#else
+  EXPECT_EQ(send(part, ++revision), Result::Rejected);
+  EXPECT_EQ(handler.ruleCount(millis()), 1);
+  EXPECT_EQ(packet(PAYLOAD_TYPE_ADVERT), FILTER_ACT_DROP);                           // not cleared
+  EXPECT_EQ(verdictOf(aliasOnAir(PublicKey, "Alice", "hello")), FILTER_ACT_ALLOW);   // no block
+#endif
+}
 
 }  // namespace
 #endif  // NOC_HAS_FILTER
