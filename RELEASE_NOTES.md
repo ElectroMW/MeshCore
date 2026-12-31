@@ -55,8 +55,20 @@ says `NOT SAVED`.
 
 - **During a forwarding pause (`filter pause on`), each NOC feed part gets past once.** A recording of a part this
   repeater can't use, such as one for another node, is no longer carried every time it is played again.
+  - The repeater remembers the last 48 parts it let through, for 2 hours: two hours of one NOC at its busiest. If
+    more fresh parts than that arrive, the extra ones are held until the oldest is 2 hours old, and `filter pause`
+    shows how many with `; held <n>`.
+  - Only an exact repeat is refused. An older part from the same NOC that this repeater never heard still gets
+    past once.
+  - On a repeater with no clock set, or with `noc clockgate off`, a part it doesn't apply can get past once every
+    2 hours.
+- **`sys` shows the average time of one pass of the main loop:** `avg <last minute>/<since boot>us`. It goes down
+  when the firmware does less, so use it to compare builds. With power saving off, the cpu % is measured against
+  the fastest the loop has run since the restart, so it can rise when the loop gets faster.
+- **The filter's background work reads the clock once per pass,** instead of up to six times: a little less work
+  on every pass of the main loop.
 
-**Fixes from the main MeshCore project**
+**Fixes from the main MeshCore project** (already in 0.7.0, but not listed in its notes)
 
 - **SX1262 radios:** the fix for the receiver getting stuck after strong interference is now the main project's
   own version, for every board with this radio, and it is applied again each time the radio's gain control is reset. We keep
