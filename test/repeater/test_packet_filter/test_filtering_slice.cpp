@@ -996,6 +996,21 @@ TEST(FilteringSlice, DeadPairSwitchCanBeSetAndIsSaved) {
   EXPECT_EQ(field5Of(fs.files[CFG]), 0);
 }
 
+// Review 10a-7f N4: dead-pair backoff stops with `filter off`, so its switch alone
+// doesn't make the filter ask for an airtime estimate.
+TEST(FilteringSlice, DeadPairAloneNeedsNoAirtimeWithTheFilterOff) {
+  FilterRules f;
+  run(f, "off");
+  run(f, "flow off");
+  run(f, "spam off");
+  run(f, "ratelimit advert 0");
+  EXPECT_FALSE(f.needsAirtime());
+  f.setDeadPairEnabled(true);
+  EXPECT_FALSE(f.needsAirtime());
+  run(f, "on");
+  EXPECT_TRUE(f.needsAirtime());
+}
+
 TEST(FilteringSlice, AirtimeAnotherFeatureStopsCountsAsSaved) {
   NativeFS fs;
   Node n(fs);
