@@ -3,11 +3,10 @@
 # line of `diff old new` is covered by an entry for that tree, and every entry for that tree covers
 # exactly its pinned count. With no entries, the traces must be identical.
 #
-# Card 10a-7j (31 Dec): F6, E1 and the feed time floor merged down. Counts marked ? are for node5's run to pin (the lead pins
-# them): s01 [unadded-let-through] (F6 adds field 01 and no-# names; the reader's cause now holds for an unstored alias too, so
-# units may also move into it from the s01 entries below it), s02/bbn [*-private-let-through] (new, F6), s02/bbn [*-filter-off]
-# (E1). The other counts are 10a-5f/5h's; units moving to the first cause entry may change them too (WRONG COUNT shows the
-# numbers). The feed time floor (card 10a-9) moves nothing: the trace never runs with the clock unset.
+# Card 10a-7j (31 Dec): F6, E1 and the feed time floor merged down; pinned from node5's run 10a-gate-dev3 (heads s01 6f2db135,
+# s02 9af7fc2f, bbn 36a9aa77): s01 [unadded-let-through] 517/2069 -> 522/2090 (F6 adds field 01 and no-# names); s02/bbn
+# [*-private-let-through] 6/20 (new, F6); caps 2223 -> 2221 (s01) and 2482 -> 2481 (s02/bbn), their state lines in units that moved
+# into the first cause entry; [*-filter-off] 289/882 unchanged (E1 moves no line the trace holds). The feed floor moves nothing.
 #
 # Two kinds of entry (the reader is expected.py in the gate):
 #
@@ -94,14 +93,14 @@ side = <
 match = ^\S+ state [a-z ]+ caps=\[NOC .*\bcaps-last=Err .*\bfields=1D fw=schema-01-v1\.1\.0-rc\.3
 pair = caps-last=Err | fields=1D fw=schema-01-v1\.1\.0-rc\.3| fields=1E fw=schema-01-v2\.0\.0-dev\.1 host=jh1 kinds=00003F7F
 with = caps-new
-count = 2223
+count = 2221
 why = old side of every caps line: fields=1D, fw=schema-01-v1.1.0-rc.3, and no `noc caps last`. S32 (field 1E), VER (NocVersion), S4 (design 4: host=, kinds=, and last= in `noc caps last`, noc_schema1 7f1568e2)
 
 [caps-new]
 trees = s01
 side = >
 match = ^\S+ state [a-z ]+ caps=\[NOC (?!.*caps-last).*\bfields=1E fw=schema-01-v2\.0\.0-dev\.1 host=jh1 kinds=00003F7F
-count = 2223
+count = 2221
 why = new side: fields=1E, fw=schema-01-v2.0.0-dev.1, host=jh1 kinds=00003F7F, and last= from `noc caps last`; everything else the same
 
 # The units. Each is a unit whose signed parts hold the cause; in it a part's outcome (last, held,
@@ -114,8 +113,8 @@ cause = unadded-let-through
 values = relayed last held skipped
 kinds = filter-stats filter-spam
 free = rule
-units = ?
-lines = ?
+units = 522
+lines = 2090
 why = S31 (design 3.1): a let-through (0C = 1) on a #name the owner hasn't added refuses its whole part (last=rejected); the old tree read the channel with a derived key and honoured it. F6 (card 10a-F6; Sam 30 Dec "B - but check with NOC", 31 Dec "by them i meant all three changes"): on Minimal a let-through on an unadded built-in (01) or private (no #) channel refuses its part too
 
 [unadded]
@@ -231,14 +230,14 @@ side = <
 match = ^\S+ state [a-z ]+ caps=\[NOC .*\bcaps-last=Err .*\bfields=1D fw=schema-02-v1\.1\.0-rc\.2
 pair = caps-last=Err | fields=1D fw=schema-02-v1\.1\.0-rc\.2| fields=1E fw=schema-02-v2\.0\.0-dev\.1 host=jh2 kinds=0007FFFF
 with = s02-caps-new
-count = 2482
+count = 2481
 why = old side of every caps line outside a cause unit: fields=1D, fw=schema-02-v1.1.0-rc.2, and no `noc caps last`. S32 (field 1E), VER (NocVersion, 6c step 5), S4 (design 4: host=, kinds=, last= in `noc caps last`; 6c item 4)
 
 [s02-caps-new]
 trees = s02
 side = >
 match = ^\S+ state [a-z ]+ caps=\[NOC (?!.*caps-last).*\bfields=1E fw=schema-02-v2\.0\.0-dev\.1 host=jh2 kinds=0007FFFF
-count = 2482
+count = 2481
 why = new side: fields=1E, fw=schema-02-v2.0.0-dev.1, host=jh2 kinds=0007FFFF (test_noc_clock_check.cpp pins it for jh2), and last= from `noc caps last`; everything else the same
 
 # First among s02's cause entries, so a unit holding it with another cause is judged by it (as s01's [unadded-let-through]).
@@ -248,8 +247,8 @@ cause = private-let-through
 values = relayed last held skipped
 kinds = filter-stats filter-spam
 free = rule
-units = ?
-lines = ?
+units = 6
+lines = 20
 why = F6 (card 10a-F6; Sam 30 Dec "B - but check with NOC", 31 Dec "by them i meant all three changes"): a let-through (0C = 1) on a private channel (07, no #) the owner hasn't added refuses its whole part (last=rejected), where old Plus accepted it and it matched nothing; built-in and # channels are read as before
 
 [s02-field-1E]
@@ -297,8 +296,8 @@ cause = filter-off
 filter = off
 values = relayed
 kinds = filter-stats filter-spam
-units = ?
-lines = ?
+units = 289
+lines = 882
 why = #71 "ii" (Sam 30 Dec "ii on the second i think"; 6b A1-A4, commit 728c314b; 10a-5d F2): with `filter off` Dale's spam9 scorer and the flow guard keep running (scores, drops and holds per `spam` and `filter flow`), and the air saved is billed; only lines printed while the filter is off may differ. E1 (card 10a-E1): with the filter off a NOC's spam setting no longer applies, only the owner's mode and threshold, so the scorer's lines and drops move there
 
 # #71 "ii" and 10a-5d F2, after the filter is back on (card 10a-5h; node5 10a-5f-explore step 2, the lead named the cause): with
@@ -397,14 +396,14 @@ side = <
 match = ^\S+ state [a-z ]+ caps=\[NOC .*\bcaps-last=Err .*\bfields=1D fw=bbn-brew-v0\.7\.0
 pair = caps-last=Err | fields=1D fw=bbn-brew-v0\.7\.0| fields=1E fw=bbn-brew-v0\.8\.0-dev\.\d+ host=jh2 kinds=0007FFFF
 with = bbn-caps-new
-count = 2482
+count = 2481
 why = old side of every caps line outside a cause unit: fields=1D, fw=bbn-brew-v0.7.0, and no `noc caps last`. S32 (field 1E), VER (NocVersion.h with BbnBrewVersion.h, 0.8.0: Sam 29 Dec "major for schmeas - minor for BBN"), S4 (design 4: host=, kinds=, last= in `noc caps last`)
 
 [bbn-caps-new]
 trees = bbn
 side = >
 match = ^\S+ state [a-z ]+ caps=\[NOC (?!.*caps-last).*\bfields=1E fw=bbn-brew-v0\.8\.0-dev\.\d+ host=jh2 kinds=0007FFFF
-count = 2482
+count = 2481
 why = new side: fields=1E, fw=bbn-brew-v0.8.0-dev.N, host=jh2 kinds=0007FFFF (BBN's NOC host is a subclass of Plus's adapter 2, 10a-7b; test_noc_clock_check.cpp pins jh2's kinds), and last= from `noc caps last`; everything else the same
 
 # First among bbn's cause entries, as [s02-private-let-through].
@@ -414,8 +413,8 @@ cause = private-let-through
 values = relayed last held skipped
 kinds = filter-stats filter-spam
 free = rule
-units = ?
-lines = ?
+units = 6
+lines = 20
 why = F6 in BBN as in Plus (card 10a-F6; Sam 31 Dec "by them i meant all three changes"): a let-through (0C = 1) on a private channel (07, no #) the owner hasn't added refuses its whole part (last=rejected), where 0.7.0 accepted it and it matched nothing
 
 [bbn-field-1E]
@@ -462,8 +461,8 @@ cause = filter-off
 filter = off
 values = relayed
 kinds = filter-stats filter-spam
-units = ?
-lines = ?
+units = 289
+lines = 882
 why = #71 "ii" in BBN as in Plus (Sam 30 Dec "ii on the second i think" and "a)  lets get it done right": BBN 0.8.0 on Jason 72694598 with the Dale re-port; 6b A1-A4; 10a-5d F2): with `filter off` Dale's spam9 scorer and the flow guard keep running, and the air saved is billed; only lines printed while the filter is off may differ. E1 (card 10a-E1): with the filter off a NOC's spam setting no longer applies, only the owner's mode and threshold, so the scorer's lines and drops move there
 
 # #71 "ii" with 10a-5d F2 after the filter is back on, as s02's [s02-off-air-old]/[s02-off-air-new] (card 10a-5h): only the
