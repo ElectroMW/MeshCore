@@ -136,6 +136,7 @@ void Receiver::setClockCheck(bool on) {
       _publishers[i].total = 0;
       _publishers[i].newest = 0;
       _publishers[i].floor = 0;
+      _publishers[i].candidate = 0;
       _publishers[i].provisional = false;
     }
   }
@@ -152,6 +153,7 @@ void Receiver::setFeedFloor(bool on) {
 // The floor, and a revision applied under it: a poisoned future one must not hold for good.
 void Receiver::forgetFloor(Publisher& publisher) {
   publisher.floor = 0;
+  publisher.candidate = 0;
   if (publisher.provisional) {
     publisher.revision = 0;
     publisher.parts = 0;
@@ -167,8 +169,19 @@ Result Receiver::floorAge(Publisher& publisher, uint32_t revision, uint32_t upti
   if (!publisher.floor) return Result::Applied;
   if (revision < publisher.floor) return Result::TooOld;
   const uint32_t rise = (uptime - publisher.floorMillis) / 1000 + MaxPartAheadSeconds;
-  if (revision - publisher.floor > rise) return Result::TooNew;
-  return Result::Applied;
+  if (revision - publisher.floor <= rise) return Result::Applied;
+  // Too new for the floor. Does it agree with the candidate: as far past it as the uptime since?
+  if (publisher.candidate) {
+    const int64_t gap = int64_t(revision) - int64_t(publisher.candidate) -
+                        int64_t((uptime - publisher.candidateMillis) / 1000);
+    if (gap <= int64_t(MaxPartAheadSeconds) && gap >= -int64_t(MaxPartAheadSeconds)) {
+      publisher.candidate = 0;
+      return Result::Applied;
+    }
+  }
+  publisher.candidate = revision;
+  publisher.candidateMillis = uptime;
+  return Result::TooNew;
 }
 
 Handler* Receiver::findHandler(uint8_t schema, uint8_t version) const {

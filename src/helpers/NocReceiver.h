@@ -29,7 +29,10 @@ constexpr uint32_t NewestPartMillis = MaxPartAgeSeconds * 1000;
 // its publisher since boot, in RAM only:
 // - a part older than build time - MaxPartAgeSeconds, or older than the floor, is TooOld;
 // - the floor rises by at most the uptime since its last rise + MaxPartAheadSeconds; a part
-//   further ahead is TooNew and leaves the floor alone;
+//   further ahead is TooNew and leaves the floor alone, but is kept as the publisher's candidate.
+//   A later part above the floor whose revision is as far past the candidate's as the uptime
+//   between them (within MaxPartAheadSeconds) is accepted, and the floor moves to it: two parts
+//   that agree win over a floor stuck at an old recording. One part alone never moves it;
 // - the floor, and a revision applied under it, are forgotten FeedFloorMillis after the last
 //   rise, and as soon as the clock is set.
 // Rules from such a part run at most ProvisionalLeaseSeconds and aren't renewed, and a part
@@ -104,6 +107,8 @@ class Receiver {
     uint32_t newestMillis;  // when it was heard
     uint32_t floor;         // the feed time floor, 0 for none
     uint32_t floorMillis;   // when it last rose
+    uint32_t candidate;     // the last part refused as too new under the floor, 0 for none
+    uint32_t candidateMillis;
   };
 
   Publisher _publishers[MaxPublishers] = {};

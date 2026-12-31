@@ -155,6 +155,10 @@ for each publisher and in RAM only, the highest revision heard since the restart
   `tooold`.
 - The floor rises by at most the uptime since it last rose, plus 10 minutes. A part further ahead
   shows `toonew` and leaves the floor alone.
+- Two updates that agree win: the last part refused as `toonew` is remembered, and a later part
+  whose revision is as far past it as the time between them (within 10 minutes) is accepted, and the
+  floor moves to it. So a floor stuck at an old recording catches up with the real feed within one
+  refresh. One part alone never moves it.
 - A part that holds a let-through (`0C`), or an action this build doesn't know, is refused whole
   (`rejected`), so a part whose age can't be judged can only narrow.
 - Every rule it applies runs at most 20 minutes, and `18` doesn't renew it. Shorter leases keep

@@ -664,14 +664,73 @@ TEST_F(NocFeedFloor, TheFloorRisesNoFasterThanUptime) {
   // A recording from before the floor no longer applies: the first genuine part ends them.
   EXPECT_EQ(send(real + 2000), Result::TooOld);
   EXPECT_EQ(send(real), Result::TooOld);
-  // A run of recordings can't advance faster than real time.
+  // A run of recordings advances at most uptime + 10 minutes a step.
   uint32_t floor = real + 2100;
   for (int i = 0; i < 10; ++i) {
     pass(60);
-    EXPECT_EQ(send(floor + 60 + 601), Result::TooNew);
     floor += 60 + 600;
     EXPECT_EQ(send(floor), Result::Applied);
   }
+  pass(60);
+  EXPECT_EQ(send(floor + 60 + 601), Result::TooNew);   // agrees with no candidate
+}
+
+// Two parts that agree win (Sam, 31 Dec): a part refused as too new is the publisher's candidate,
+// and a later one as far past it as the uptime between them (within 10 minutes) moves the floor.
+
+// The lead's test 1: an old recording first, then two genuine parts 15 minutes apart.
+TEST_F(NocFeedFloor, TwoGenuinePartsThatAgreeMoveAFloorStuckAtAnOldRecording) {
+  const uint32_t old = real - 86400;
+  ASSERT_EQ(send(old), Result::Applied);              // the floor is a day behind
+  EXPECT_EQ(send(real), Result::TooNew);              // the candidate
+  pass(900);
+  EXPECT_EQ(send(real + 900, longRule(0x32)), Result::Applied);
+  // The usual limits from there: a 20 minute lease, and older parts are refused.
+  EXPECT_EQ(send(real + 900, longRule(0x32)), Result::Replay);
+  EXPECT_EQ(send(real), Result::TooOld);
+  EXPECT_EQ(send(old), Result::TooOld);
+  EXPECT_EQ(send(real + 900 + 601), Result::TooNew);
+  EXPECT_EQ(rules(), 2);                              // 0x31 from the old recording, until 1200 s
+  pass(1199);
+  EXPECT_EQ(rules(), 1);                              // 0x32, at most 1200 s from when it came
+  pass(1);
+  EXPECT_EQ(rules(), 0);
+  EXPECT_EQ(send(real + 2100, letThroughRule(0x33)), Result::Rejected);
+}
+
+// The lead's test 2: one far-future part, then a genuine one. Neither moves the floor to the future.
+TEST_F(NocFeedFloor, OneFarFuturePartNeverMovesTheFloorAlone) {
+  ASSERT_EQ(send(real), Result::Applied);
+  const uint32_t future = real + 30 * 86400;
+  EXPECT_EQ(send(future), Result::TooNew);
+  pass(900);
+  EXPECT_EQ(send(real + 900), Result::Applied);       // within uptime + 10 minutes, as usual
+  pass(60);
+  EXPECT_EQ(send(future + 1), Result::TooNew);        // the candidate, then this, don't agree
+  EXPECT_EQ(send(real + 960), Result::Applied);       // the floor is still the genuine one
+}
+
+// The lead's test 3: two parts whose gap is more than 10 minutes off the uptime between them.
+TEST_F(NocFeedFloor, PartsWhoseGapDoesNotMatchTheUptimeDoNotJump) {
+  ASSERT_EQ(send(real - 86400), Result::Applied);
+  EXPECT_EQ(send(real), Result::TooNew);
+  pass(900);
+  EXPECT_EQ(send(real + 900 + 601), Result::TooNew);  // 601 s off
+  pass(900);
+  EXPECT_EQ(send(real + 1800), Result::TooNew);       // against the newer candidate: 601 s off the other way
+  EXPECT_EQ(send(real - 86400 + 1), Result::Applied); // the floor hasn't moved
+}
+
+// The lead's test 4: setting the clock drops the candidate.
+TEST_F(NocFeedFloor, SettingTheClockDropsTheCandidate) {
+  ASSERT_EQ(send(real - 86400), Result::Applied);
+  EXPECT_EQ(send(real), Result::TooNew);
+  g_floorClock = real;
+  EXPECT_EQ(send(real - 86400 + 2), Result::TooOld);  // strict, and the floor and candidate are gone
+  g_floorClock = Unset;
+  ASSERT_EQ(send(real - 86400 + 3), Result::Applied); // a fresh floor
+  pass(900);
+  EXPECT_EQ(send(real + 900), Result::TooNew);        // would have agreed with the dropped candidate
 }
 
 // Check 3: a refused far-future revision leaves the floor where it was.
