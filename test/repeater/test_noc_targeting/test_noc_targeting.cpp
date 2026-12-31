@@ -512,8 +512,13 @@ TEST(NocVectors62, EachVectorComesOutAsDesign62Says) {
   }
   EXPECT_EQ(applied + left + refused, int(sizeof(Vectors62) / sizeof(Vectors62[0])));
   EXPECT_GT(applied, 15);
+#if NOC_HOST_JH2
+  EXPECT_EQ(left, 1);      // only a capital in the pattern; a part is never refused here
+  EXPECT_EQ(refused, 0);
+#else
   EXPECT_GT(left, 5);
   EXPECT_GT(refused, 0);
+#endif
   EXPECT_GT(matching, 5);
 }
 
