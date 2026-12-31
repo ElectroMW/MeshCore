@@ -842,6 +842,7 @@ fault() {
 NR=examples/simple_repeater/NocRules.cpp NH=examples/simple_repeater/NocRules.h PF=examples/simple_repeater/PacketFilter.cpp
 SL=examples/simple_repeater/NocSpamLeases.cpp S1=examples/simple_repeater/NocSchema1Adapter.h
 S2=examples/simple_repeater/NocSchema2Adapter.cpp NF=examples/simple_repeater/NocFeature.cpp
+BA=examples/simple_repeater/NocBbnAdapter.h
 
 # probe <fault args...> <the RESULT it must get, as a prefix>: a self-test fault. FAILED is kept.
 probe() {
@@ -902,10 +903,21 @@ faults_s02() {
   fault n3b s02 $NH '/^    _exempt = 0;$/d' -
 }
 faults_bbn() {
-  # The forwarding pause is BBN Brew's only (card 10a-5f moved n13 here from s02). The sed is for the BBN tree the gate has
-  # now (card 10a-3c's pin, the pause call in NocSchema1Adapter.h); card 10a-7's BBN puts that call where its join does, and
-  # this line follows it.
-  fault n13 bbn $S1 's/if (part.fresh) _filter.allowAuthenticatedManagementForward(packet);/_filter.allowAuthenticatedManagementForward(packet);/' -
+  # The forwarding pause is BBN Brew's only (card 10a-5f moved n13 here from s02). Card 10a-5f step 3: bbn new is card 10a-7's
+  # BBN, where the feed reaches the pause through NocBbnAdapter::passVerified (card 10a-7b), so n13 lets a part that is current
+  # but not fresh (an older part within the lag, new bytes, so the record below doesn't hold it) through the pause there. The
+  # trace's pause units send such parts (back=1, 300); if it misses them, RepeatsAreRefusedAndEarnNoPauseExemption hears one.
+  fault n13 bbn $BA 's/if (part.fresh) _filter.allowVerifiedFeedPart(/_filter.allowVerifiedFeedPart(/' \
+    "test_noc_filter NocFilterLink.RepeatsAreRefusedAndEarnNoPauseExemption"
+  # Card 10a-7b's record (which absorbs 10a-P): it forgets what it has seen, so a replayed part passes the pause again.
+  fault n18 bbn $PF 's/memcmp(seen.hash, hash, sizeof(hash)) == 0) return false;/memcmp(seen.hash, hash, sizeof(hash)) == 0) (void)0;/' \
+    "test_noc_filter NocPauseReplay.AnUnsupportedPartPassesThePauseOnceAndItsReplayDoesNot"
+  # BBN's relay protection is Plus's (NocSchema2Adapter, NocFeature; NocBbnAdapter calls it first): n12 and n14 again, on the
+  # BBN tree, with BBN's own copy of RelayProtection.ACurrentPartIsProtectedEvenWhenNotFresh (test_noc_dale.cpp, 10a-6c).
+  fault n12b bbn $S2 's/if (part.current) protectRelay/if (part.fresh) protectRelay/' \
+    "test_noc_filter RelayProtection.ACurrentPartIsProtectedEvenWhenNotFresh"
+  fault n14b bbn $NF 's/if ((fresh || current) \&\& _rules) {/if (fresh \&\& _rules) {/' \
+    "test_noc_filter RelayProtection.ACurrentPartIsProtectedEvenWhenNotFresh"
 }
 
 for t in s01 s02 bbn; do
