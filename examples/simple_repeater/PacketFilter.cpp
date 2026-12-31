@@ -1822,7 +1822,7 @@ static bool addRuleParam(FilterRules& filter, FilterRule* r, RegionMap* regions,
   return false;
 }
 
-// ---------------------------------------------------------------- spam CLI
+// ---------------------------------------------------------------- forwarding pause CLI
 
 static void cliForwardingPause(FilterRules& filter, CliCursor& args, char* reply) {
   static const char usage[] = "Err - usage: pause [on|off|add <public-key>|del <public-key>|get <index>]";
@@ -1873,6 +1873,8 @@ static void cliForwardingPause(FilterRules& filter, CliCursor& args, char* reply
   if (adding ? filter.addForwardingKey(key) : filter.removeForwardingKey(key)) strcpy(reply, "OK");
   else strcpy(reply, adding ? "Err - invalid, duplicate or full" : cliErrNotFound);
 }
+
+// ---------------------------------------------------------------- spam CLI
 
 static void cliSpam(FilterRules& filter, CliCursor& args, char* reply) {
   char* cmd = args.next();
