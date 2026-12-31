@@ -49,9 +49,9 @@ TEST(SysCommand, TheLongestReplyFitsAndShowsOnlyNumbers) {
   const std::string r = node().run("sys");
   EXPECT_LT(r.size(), (size_t)CLI_REPLY_MAX);
 #ifdef SYS_TEST_ESP32
-  const char* form = "heap \\d+ free \\(min \\d+\\) of \\d+; stack \\d+ free; cpu \\d+\\.\\d% 1m, \\d+\\.\\d% boot; loop max \\d+ms";
+  const char* form = "heap \\d+ free \\(min \\d+\\) of \\d+; stack \\d+ free; cpu \\d+\\.\\d% 1m, \\d+\\.\\d% boot; loop max \\d+ms; avg \\d+/\\d+us";
 #else
-  const char* form = "cpu \\d+\\.\\d% 1m, \\d+\\.\\d% boot; loop max \\d+ms";
+  const char* form = "cpu \\d+\\.\\d% 1m, \\d+\\.\\d% boot; loop max \\d+ms; avg \\d+/\\d+us";
 #endif
   EXPECT_TRUE(std::regex_match(r, std::regex(form))) << r;
   EXPECT_TRUE(node().fs.files.empty());   // and nothing is written
@@ -150,6 +150,53 @@ TEST(SysStats, BootFigureHoldsAfterThirtyDays) {
   s.peak_rate = 0;                                   // no best rate yet: the awake share
   s.boot_awake = span / 4;
   EXPECT_EQ(s.bootPerMille(5000), 250);
+}
+
+// Average awake time per pass: awake / passes, sleep excluded.
+TEST(SysStats, PassAverageForMinuteAndBoot) {
+  SysStats s;
+  uint32_t t = 0;
+  // 61 s of 500 us passes with 9.5 ms asleep: the first minute completes
+  while ((int32_t)(61000000UL - t) > 0) { s.begin(t); t += 500; s.end(t, true); t += 9500; }
+  EXPECT_EQ(s.minuteAvgUs(), 500u);
+  EXPECT_EQ(s.bootAvgUs(), 500u);
+  // then passes of 100 us: boot moves a little, the last full minute not yet
+  s.begin(t); t += 100; s.end(t, true);
+  EXPECT_EQ(s.minuteAvgUs(), 500u);
+  EXPECT_LT(s.bootAvgUs(), 500u);
+  EXPECT_GT(s.bootAvgUs(), 490u);
+}
+
+TEST(SysStats, PassAverageIsRunningWindowBeforeFirstMinute) {
+  SysStats s;
+  uint32_t t = 0;
+  for (int i = 0; i < 100; i++) { s.begin(t); t += 300; s.end(t, false); t += 700; }
+  EXPECT_EQ(s.minuteAvgUs(), 300u);
+  EXPECT_EQ(s.bootAvgUs(), 300u);
+}
+
+TEST(SysStats, PassAverageIsZeroWithNoPasses) {
+  SysStats s;
+  EXPECT_EQ(s.minuteAvgUs(), 0u);
+  EXPECT_EQ(s.bootAvgUs(), 0u);
+}
+
+TEST(SysStats, PassAverageSurvivesMicrosWrap) {
+  SysStats s;
+  uint32_t t = 0xFFFFFFFFu - 30000000u;
+  const uint32_t end = t + 62000000u;   // crosses the 32-bit wrap
+  while ((int32_t)(end - t) > 0) { s.begin(t); t += 250; s.end(t, true); t += 9750; }
+  EXPECT_EQ(s.minuteAvgUs(), 250u);
+  EXPECT_EQ(s.bootAvgUs(), 250u);
+}
+
+TEST(SysStats, PassAverageHoldsAfterThirtyDays) {
+  const uint64_t span = 30ULL * 24 * 3600 * 1000000ULL;
+  SysStats s;
+  s.started = true;
+  s.boot_passes = span / 10000;     // a 10 ms cycle all month
+  s.boot_awake = s.boot_passes * 400ULL;   // 400 us awake per pass
+  EXPECT_EQ(s.bootAvgUs(), 400u);
 }
 
 int main(int argc, char **argv) {
