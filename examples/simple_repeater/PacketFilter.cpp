@@ -107,6 +107,7 @@ void FilterRules::setEnabled(bool on) {
   if (enabled != on) {
     enabled = on;
     markDirty();
+    if (spam_feed) refreshSpamPolicy(uptimeMillis(millis()));   // E1: a lease acts only with the filter on
   }
 }
 
@@ -116,11 +117,12 @@ void FilterRules::setEnabled(bool on) {
 // included, an overlay changes nothing at all: not the mode, and not the
 // threshold the owner's mode runs with. An owner who set only a threshold
 // keeps it. This is decided here and not by the overlay, so nothing an overlay
-// answers can get round it.
+// answers can get round it. With the filter off, a NOC's setting is ignored as its rules are
+// (card 10a-E1): the lease itself is kept and runs out as it would, and acts again on `filter on`.
 void FilterRules::effectiveSpamPolicy(uint64_t now, uint8_t& mode, uint8_t& threshold) const {
   mode = own_spam_mode;
   threshold = own_spam_threshold;
-  if (!spam_feed || !policy_source || spam_mode_chosen) return;
+  if (!spam_feed || !policy_source || !enabled || spam_mode_chosen) return;
   uint8_t asked_mode = mode, asked_threshold = threshold;
   policy_source->applySpamPolicy(now, asked_mode, asked_threshold);
   if (asked_mode > mode && asked_mode <= SPAM_MODE_DROP) mode = asked_mode;

@@ -38,9 +38,9 @@ says `NOT SAVED`.
     the repeater still reads its stored channels while the filter is off, unless you send `filter flow off`.
   - Dead-pair backoff and the forwarding pause still stop with `filter off`, as before.
   - While the rules are off, your forward rules don't protect anyone from the spam scorer.
-- **A NOC spam setting still applies with `filter off`.** If you let a NOC you trust set your spam scorer
-  (`filter spam feed on`), its setting keeps working while the filter is off; the NOC's other rules stop. This
-  will change in a later version, so that the spam setting stops with the other NOC rules.
+- **`filter off` now stops a NOC's spam setting too.** With the filter off, only your own spam mode and threshold
+  apply, and your own setting is never changed. The NOC's setting is kept and runs out on its own timer, so
+  `filter on` brings it back if it hasn't expired. The spam scorer keeps its own switch.
 - **New `case=any` for filter rules:** `sender=`, `text=` and `srcname=` then ignore capitals, so `text=free` also
   matches `FREE`. Write the pattern in lowercase; with `case=any` a pattern with a capital is refused.
 - **The NOC's rules on the built-in channels (Public, `#test`, `#wardriving`, `#ping`, `#bot`, `#testing`,
@@ -50,6 +50,14 @@ says `NOT SAVED`.
   is left out.
 - **Deleting a channel that isn't a `#` channel while a NOC let-through on it is active ends every rule from that
   update.** A `#` channel goes on with the key worked out from its name, as before.
+- **A NOC let-through on a private channel you haven't added is now refused,** rather than accepted and doing
+  nothing. Its whole update is refused. (BBN reads `#` and built-in channels without them being added.)
+- **A repeater whose clock isn't set yet can use the NOC feed.** BBN normally sets its clock from the mesh within
+  minutes; until then, the NOC's own updates keep a time floor:
+  - leases are at most 20 minutes;
+  - updates with let-throughs wait for the clock;
+  - `noc caps` shows `clock=feed`;
+  - `noc clockgate strict` keeps the old behaviour: nothing from the NOC applies until the clock is set.
 - **`noc caps` also shows `host=jh2 kinds=...`:** the filter that applies the rules, and which kinds of condition
   it runs itself. **It no longer shows the last update; use `noc caps last`.**
 
@@ -259,8 +267,8 @@ To write your own rules, start with [FILTER.md](./FILTER.md#quick-start).
 - **Xiao C3 and Tenstar C3:** these builds haven't been run on a real board. Try one within easy reach
   first, not one on a mast.
 - **Many boards forget the time.** nRF52 and RP2040 boards with no clock chip or GPS lose it at every
-  restart, including the one after an update. ESP32 boards lose it in a power cut. NOC rules do nothing until
-  the clock is set again.
+  restart, including the one after an update. ESP32 boards lose it in a power cut. Until the clock is set again,
+  NOC rules run under the feed time floor (`clock=feed`, see above), or do nothing with `noc clockgate strict`.
 - **Coming from NOC schema 01:** your spam mode and threshold are kept, and learning starts again. This scorer is
   meant to run at a threshold of 90, not schema 01's 80. **Using `drop` or `shadow`? Send `filter spam threshold 90`.**
   If you never set either, send `filter spam default` instead.
