@@ -52,8 +52,8 @@ says `NOT SAVED`.
   update.** A `#` channel goes on with the key worked out from its name, as before.
 - **A NOC let-through on a private channel you haven't added is now refused,** rather than accepted and doing
   nothing. Its whole update is refused. (BBN reads `#` and built-in channels without them being added.)
-- **A repeater whose clock isn't set yet can use the NOC feed.** BBN normally sets its clock from the mesh within
-  minutes; until then, the NOC's own updates keep a time floor:
+- **A repeater whose clock isn't set yet can use the NOC feed.** Until the clock is set (`clock sync` from your app,
+  `time`, or from the mesh if you turned on `clock mesh on`), the NOC's own updates keep a time floor:
   - leases are at most 20 minutes;
   - updates with let-throughs wait for the clock;
   - `noc caps` shows `clock=feed`;
@@ -260,10 +260,9 @@ To write your own rules, start with [FILTER.md](./FILTER.md#quick-start).
 ## Known limits
 
 - **Tested on real hardware, as repeaters:** Heltec V4 (ESP32-S3), RAK4631 (nRF52840) and SenseCAP Solar P1
-  (nRF52840), so both the ESP32 and the nRF52 chip families. Updates were tested over USB (RAK4631), Wi-Fi
-  (Heltec V4) and Bluetooth (RAK4631, SenseCAP Solar P1). From BBN Brew 0.1.0 (SenseCAP Solar P1) this build
-  was tested; from 0.3.2 and 0.3.3 (RAK4631, Heltec V4) an earlier test build of it, which stores settings the
-  same way. In each test the board kept its identity and settings.
+  (nRF52840), so both the ESP32 and the nRF52 chip families. Updates to 0.8.0 test builds were tested over Wi-Fi
+  (Heltec V4, from earlier 0.8.0 test builds), USB (RAK4631, from 0.7.0 and back to 0.7.0 again) and Bluetooth
+  (SenseCAP Solar P1, from a 0.7.0 test build). In each test the board kept its identity and settings.
 - **Xiao C3 and Tenstar C3:** these builds haven't been run on a real board. Try one within easy reach
   first, not one on a mast.
 - **Many boards forget the time.** nRF52 and RP2040 boards with no clock chip or GPS lose it at every
