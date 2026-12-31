@@ -17,6 +17,9 @@ class NocFeedRules;
 
 class NocRepeater {
   static constexpr size_t ChannelNameSize = 32;
+  // `noc clockgate`. On judges parts by the feed time floor while the clock is unset (card 10a-9);
+  // strict applies nothing then.
+  static constexpr uint8_t ClockGateOff = 0, ClockGateOn = 1, ClockGateStrict = 2;
   struct Config {
     uint8_t version = 4;
     uint8_t publishers = 0;
@@ -30,7 +33,7 @@ class NocRepeater {
     // Written by v1.0.0 only. This build keeps the replay floor in RAM and carries
     // these bytes through unchanged, so that a return to v1.0.0 finds its own values.
     uint8_t revisions[mesh::noc::MaxPublishers][sizeof(uint32_t)] = {};
-    // Not part of the version 4 record: see write().
+    // Not part of the version 4 record: see write(). ClockGateOff, ClockGateOn or ClockGateStrict.
     uint8_t clockGate = 1;
   };
 

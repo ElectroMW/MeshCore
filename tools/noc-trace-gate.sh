@@ -21,7 +21,8 @@
 # another unit. A build that changes behaviour on purpose is gated by cause entries: a unit that
 # differs is passed only if the parts it signed hold one of the causes the reader checks itself
 # (the list is CAUSES in expected.py: field 15, field 1E, field 16 mode 03, field 07 naming a channel
-# not stored, the same with 0C = 1, the owner's pause command, field 01 naming an alias channel not stored,
+# not stored, the same with 0C = 1 (or field 01 not stored, card 10a-F6), field 07 naming a private channel (no #) not
+# stored with 0C = 1, the owner's pause command, field 01 naming an alias channel not stored,
 # the filter off), and if old and new are the same
 # unit line for line apart from what the entry names: a few named values (relayed, heard, last,
 # held, skipped), a few named line kinds, and rule lines. Packet lines, signed parts and the part
@@ -90,7 +91,7 @@ c.read(path)
 def die(m): print("  expected-diffs " + m); sys.exit(1)
 def num(v): return None if v.strip() == '?' else int(v)   # '?': not pinned yet (card 10a-5f); never passes
 # The causes the reader can check, each from the unit's own lines (see the gate's header).
-CAUSES = ('15', '1E', '16-mode-03', 'unadded', 'unadded-let-through', 'pause', 'alias-unstored', 'filter-off')
+CAUSES = ('15', '1E', '16-mode-03', 'unadded', 'unadded-let-through', 'private-let-through', 'pause', 'alias-unstored', 'filter-off')
 # Field 01's numbers, in order (NocRules.cpp ChannelAliases[]): the channel each names.
 ALIASES = ('Public', '#test', '#wardriving', '#ping', '#bot', '#testing', '#weather')
 # What a cause entry may name, and nothing else: values whose token may change or come and go,
@@ -219,10 +220,16 @@ def causes(lines):
                 if 0x15 in tags: got.add('15')
                 if 0x1E in tags: got.add('1E')
                 if any(t == 0x16 and v[:1] == b'\x03' for t, v in fs): got.add('16-mode-03')
-                if any(t == 1 and any(1 <= a <= len(ALIASES) and ALIASES[a - 1] not in stored for a in v) for t, v in fs): got.add('alias-unstored')
+                lt = any(t == 0x0C and v == b'\x01' for t, v in fs)   # a let-through (0C = 1)
+                if any(t == 1 and any(1 <= a <= len(ALIASES) and ALIASES[a - 1] not in stored for a in v) for t, v in fs):
+                    got.add('alias-unstored')
+                    if lt: got.add('unadded-let-through')   # card 10a-F6: Minimal refuses a let-through on an unstored built-in too
                 if any(t == 7 and v.decode('latin1') not in stored for t, v in fs):
                     got.add('unadded')
-                    if any(t == 0x0C and v == b'\x01' for t, v in fs): got.add('unadded-let-through')
+                    if lt: got.add('unadded-let-through')
+                    # card 10a-F6: a let-through on a private name (no #, or a bare #) not stored, which every build refuses
+                    if lt and any(t == 7 and v.decode('latin1') not in stored and not (v[:1] == b'#' and len(v) > 1) for t, v in fs):
+                        got.add('private-let-through')
         if re.match(r'pause \[filter pause', t): got.add('pause')
         if re.match(r'unit .*\bfilter=off\b', t) or t == 'off OK - filter off': got.add('filter-off')
     return got
@@ -535,6 +542,11 @@ elif want in ('alias-unstored', 'alias-stored', 'alias-out-of-range', 'alias-no-
            'alias-no-field-01': 'E0053107015A'}[want]   # the last: 07 naming "Z", no 01 (a stored-name rule is no alias cause)
     o = unit('fuzz-000001', rec, stored='#test') + same('fuzz-000002'); n = unit('fuzz-000001', rec, stored='#test', new=True) + same('fuzz-000002')
     if want == 'alias-no-field-01': o = [x.replace('stored=#test', 'stored=#test,Z') for x in o]; n = [x.replace('stored=#test', 'stored=#test,Z') for x in n]
+elif want in ('alias-let-through', 'alias-let-through-stored', 'private-let-through', 'hash-let-through', 'private-block'):   # card 10a-F6
+    rec = {'alias-let-through': 'E007310101010C0101', 'alias-let-through-stored': 'E007310101020C0101',   # 01 Public / #test, 0C = 1
+           'private-let-through': 'E0073107015A0C0101', 'hash-let-through': 'E008310702237A0C0101',     # 07 "Z" / "#z", 0C = 1
+           'private-block': 'E0053107015A'}[want]                                                        # 07 "Z", no 0C
+    o = unit('fuzz-000001', rec, stored='#test') + same('fuzz-000002'); n = unit('fuzz-000001', rec, stored='#test', new=True) + same('fuzz-000002')
 elif want.startswith('off-'):   # card 10a-5f, #71 "ii": the filter off, the whole unit (fuzz) or between an off and an on line (two)
     mid = want.startswith('off-mid') or want == 'off-keys-after'
     def offunit(name, new):
@@ -617,6 +629,17 @@ GEN
   ucase alias-stored 1 "$ULA"; echo "    (that was: field 01 names #test, which the unit has stored: no cause)"
   ucase alias-out-of-range 1 "$ULA"; echo "    (that was: field 01's number 8 names no channel: no cause)"
   ucase alias-no-field-01 1 "$ULA"; echo "    (that was: no field 01, a stored 07 name: no cause)"
+  # Card 10a-F6: unadded-let-through also holds for a let-through naming an unstored alias (01); private-let-through is a
+  # let-through on a field 07 name without # that the unit hasn't stored (refused on every build), not a # name or a block.
+  ULL="$(echo "$UL" | sed 's/CAUSE/unadded-let-through/; s/LINES/7/')"; ULP="$(echo "$UL" | sed 's/CAUSE/private-let-through/; s/LINES/7/')"
+  ucase alias-let-through 0 "$ULL"; echo "    (that was: a let-through naming Public by 01, not stored)"
+  ucase alias-let-through-stored 1 "$ULL"; echo "    (that was: the same naming #test, which is stored: no cause)"
+  ucase alias-let-through 1 "$ULP"; echo "    (that was: an alias let-through is no private-let-through)"
+  ucase private-let-through 0 "$ULP"; echo "    (that was: a let-through on Z, no #, not stored)"
+  ucase private-let-through 0 "$ULL"; echo "    (that was: the same is an unadded-let-through too)"
+  ucase hash-let-through 1 "$ULP"; echo "    (that was: a let-through on #z: not private)"
+  ucase hash-let-through 0 "$ULL"; echo "    (that was: the same is an unadded-let-through)"
+  ucase private-block 1 "$ULP"; echo "    (that was: a block on Z, not a let-through)"
   # #71 "ii" (card 10a-5f, filter-off): with filter = off the entry frees its values and kinds only on lines printed with the
   # filter off: the whole of a unit whose first line says filter=off, or the lines between `off OK - filter off` and `on`.
   ULF='[f]\ntrees = s01\ncause = filter-off\nvalues = relayed\nkinds = filter-spam\nfilter = off\nunits = 1\nlines = LINES\nwhy = t\n'
