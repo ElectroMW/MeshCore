@@ -3,6 +3,12 @@
 # line of `diff old new` is covered by an entry for that tree, and every entry for that tree covers
 # exactly its pinned count. With no entries, the traces must be identical.
 #
+# Card 10a-7j (31 Dec): F6, E1 and the feed time floor merged down. Counts marked ? are for node5's run to pin (the lead pins
+# them): s01 [unadded-let-through] (F6 adds field 01 and no-# names; the reader's cause now holds for an unstored alias too, so
+# units may also move into it from the s01 entries below it), s02/bbn [*-private-let-through] (new, F6), s02/bbn [*-filter-off]
+# (E1). The other counts are 10a-5f/5h's; units moving to the first cause entry may change them too (WRONG COUNT shows the
+# numbers). The feed time floor (card 10a-9) moves nothing: the trace never runs with the clock unset.
+#
 # Two kinds of entry (the reader is expected.py in the gate):
 #
 # A line entry: one side of one kind of line.
@@ -108,9 +114,9 @@ cause = unadded-let-through
 values = relayed last held skipped
 kinds = filter-stats filter-spam
 free = rule
-units = 517
-lines = 2069
-why = S31 (design 3.1): a let-through (0C = 1) on a #name the owner hasn't added refuses its whole part (last=rejected); the old tree read the channel with a derived key and honoured it
+units = ?
+lines = ?
+why = S31 (design 3.1): a let-through (0C = 1) on a #name the owner hasn't added refuses its whole part (last=rejected); the old tree read the channel with a derived key and honoured it. F6 (card 10a-F6; Sam 30 Dec "B - but check with NOC", 31 Dec "by them i meant all three changes"): on Minimal a let-through on an unadded built-in (01) or private (no #) channel refuses its part too
 
 [unadded]
 trees = s01
@@ -200,14 +206,22 @@ why = new Minimal stops that packet at the filter (heard=0); Plus keeps the old 
 #   A1         alias channels (field 01) the owner hasn't stored are read by the feed's rules (Sam 30 Dec "yes", card 10a-A1)
 #   #71 "ii"   with `filter off`, Dale's scorer and flow guard keep their own switches (Sam 30 Dec "ii on the second i think";
 #              6b A1-A4, and 10a-5d F2: the airtime saved is billed with the filter off); the store offers keys then (6b A3)
+#   F6         (card 10a-F6; Sam 30 Dec "B - but check with NOC", 31 Dec "by them i meant all three changes"): a let-through on a
+#              private channel (07, no #) the owner hasn't added refuses its part: [s02-private-let-through]. Built-in (01) and #
+#              channels are read, as before (A1)
+#   E1         (card 10a-E1; Sam 31 Dec "by them i meant all three changes"): `filter off` stops a NOC's spam setting too, so with
+#              the filter off only the owner's spam mode and threshold apply: in the units with filter=off, feed=on and an E1
+#              lease, the scorer's lines and what it drops move. Inside [s02-filter-off] (filter-spam, relayed)
 # Planned, and the trace shows nothing of it, so no entry (a difference here would be a possible fault, not a pin):
 #   OVERLAY    Plus keeps the overlay-only drop (patch/filter-overlay-channels on jhubert_custom): no OVERLAY entries
 #   15, unadded, unadded-let-through   Plus keeps 15 (its unfamiliar-name check) and reads # names by derived key: no entries
+#              (F6's private names are [s02-private-let-through], above)
+#   Feed time floor (card 10a-9): the trace never runs with the clock unset
+#   F6's alias watch: a let-through on a stored built-in ends its part when the channel goes: no unit deletes a channel
 #   Jason 72694598 apart from #71 (design 5.3 step B; Sam "a)  lets get it done right"): card 10a-3b's s01 run showed only #71
 #   Dale re-port (6b B, C2-C5): same outcomes; C3/6c srcname= with case=any: the core never hands 12 with 1E (left out)
 #   6c item 3: a let-through on a stored channel without '#' ends its part when the channel goes: no unit deletes a channel
 #   The names feature above the filter (design 2.5, 81885a28 dropped): the same names are learnt
-#   E1 with `filter off`: Sam 30 Dec "1 wait for 2.0", no change in this build. F6: "B - but check with NOC", held, in no build
 #   §5.2 moves to BBN only (settings-damage, tx-power check, PR 3824/4067, extras): nothing the native trace runs
 #   HOST (`noc caps` asks the host about the spam feed): the same answer
 
@@ -226,6 +240,17 @@ side = >
 match = ^\S+ state [a-z ]+ caps=\[NOC (?!.*caps-last).*\bfields=1E fw=schema-02-v2\.0\.0-dev\.1 host=jh2 kinds=0007FFFF
 count = 2482
 why = new side: fields=1E, fw=schema-02-v2.0.0-dev.1, host=jh2 kinds=0007FFFF (test_noc_clock_check.cpp pins it for jh2), and last= from `noc caps last`; everything else the same
+
+# First among s02's cause entries, so a unit holding it with another cause is judged by it (as s01's [unadded-let-through]).
+[s02-private-let-through]
+trees = s02
+cause = private-let-through
+values = relayed last held skipped
+kinds = filter-stats filter-spam
+free = rule
+units = ?
+lines = ?
+why = F6 (card 10a-F6; Sam 30 Dec "B - but check with NOC", 31 Dec "by them i meant all three changes"): a let-through (0C = 1) on a private channel (07, no #) the owner hasn't added refuses its whole part (last=rejected), where old Plus accepted it and it matched nothing; built-in and # channels are read as before
 
 [s02-field-1E]
 trees = s02
@@ -272,9 +297,9 @@ cause = filter-off
 filter = off
 values = relayed
 kinds = filter-stats filter-spam
-units = 289
-lines = 882
-why = #71 "ii" (Sam 30 Dec "ii on the second i think"; 6b A1-A4, commit 728c314b; 10a-5d F2): with `filter off` Dale's spam9 scorer and the flow guard keep running (scores, drops and holds per `spam` and `filter flow`), and the air saved is billed; only lines printed while the filter is off may differ
+units = ?
+lines = ?
+why = #71 "ii" (Sam 30 Dec "ii on the second i think"; 6b A1-A4, commit 728c314b; 10a-5d F2): with `filter off` Dale's spam9 scorer and the flow guard keep running (scores, drops and holds per `spam` and `filter flow`), and the air saved is billed; only lines printed while the filter is off may differ. E1 (card 10a-E1): with the filter off a NOC's spam setting no longer applies, only the owner's mode and threshold, so the scorer's lines and drops move there
 
 # #71 "ii" and 10a-5d F2, after the filter is back on (card 10a-5h; node5 10a-5f-explore step 2, the lead named the cause): with
 # the filter off the scorer and the flow guard still bill airtime, so the evaluated air grows while the filter is off, and the
@@ -345,6 +370,7 @@ why = #71 "ii" (6b A3), new side: the same packet is read for the flow guard or 
 #              in 0.7.0 (the pause's management pass on part.fresh) a verified part that was unsupported or not for
 #              this node was never recorded as seen, so its replay within 2 h passed the pause again. The receiver is
 #              unchanged, so only relayed may move, and only in a unit that runs the pause
+#   F6, E1     as Plus (card 10a-7j): [bbn-private-let-through], and E1 inside [bbn-filter-off]
 # Planned, and the trace shows nothing of it, so no entry (a difference here would be a possible fault, not a pin):
 #   PAUSE      BBN keeps the pause (Sam 29 Dec "yes bbn brew in that case", 30 Dec "keep on bbn only"): unlike s02, `filter
 #              pause` is a command on both sides, re-done on Jason 72694598 (patch/filter-forward-pause, 36f3b429 from 440b9eac)
@@ -363,7 +389,7 @@ why = #71 "ii" (6b A3), new side: the same packet is read for the flow guard or 
 #   10a-7e     if merged down by job time (dale_filtering 55d511f0, the clock read once per pass): the same seconds in a pass
 #   BOARDS     the Station G2/G3 flags (-fno-exceptions, -mno-target-align, NO_RGB_LED), VL53L0X left out of BBN's G2 builds
 #              (Sam 29 Dec "yes leave out VL53L0X driver for BBN", "OK on the NO_RGB_LED"): board builds, not the native trace
-#   E1 with `filter off`: Sam 30 Dec "1 wait for 2.0", no change in 0.8.0. F6: "B - but check with NOC", held, in no build
+#   Feed time floor (card 10a-9): the trace never runs with the clock unset
 
 [bbn-caps-old]
 trees = bbn
@@ -380,6 +406,17 @@ side = >
 match = ^\S+ state [a-z ]+ caps=\[NOC (?!.*caps-last).*\bfields=1E fw=bbn-brew-v0\.8\.0-dev\.\d+ host=jh2 kinds=0007FFFF
 count = 2482
 why = new side: fields=1E, fw=bbn-brew-v0.8.0-dev.N, host=jh2 kinds=0007FFFF (BBN's NOC host is a subclass of Plus's adapter 2, 10a-7b; test_noc_clock_check.cpp pins jh2's kinds), and last= from `noc caps last`; everything else the same
+
+# First among bbn's cause entries, as [s02-private-let-through].
+[bbn-private-let-through]
+trees = bbn
+cause = private-let-through
+values = relayed last held skipped
+kinds = filter-stats filter-spam
+free = rule
+units = ?
+lines = ?
+why = F6 in BBN as in Plus (card 10a-F6; Sam 31 Dec "by them i meant all three changes"): a let-through (0C = 1) on a private channel (07, no #) the owner hasn't added refuses its whole part (last=rejected), where 0.7.0 accepted it and it matched nothing
 
 [bbn-field-1E]
 trees = bbn
@@ -425,9 +462,9 @@ cause = filter-off
 filter = off
 values = relayed
 kinds = filter-stats filter-spam
-units = 289
-lines = 882
-why = #71 "ii" in BBN as in Plus (Sam 30 Dec "ii on the second i think" and "a)  lets get it done right": BBN 0.8.0 on Jason 72694598 with the Dale re-port; 6b A1-A4; 10a-5d F2): with `filter off` Dale's spam9 scorer and the flow guard keep running, and the air saved is billed; only lines printed while the filter is off may differ
+units = ?
+lines = ?
+why = #71 "ii" in BBN as in Plus (Sam 30 Dec "ii on the second i think" and "a)  lets get it done right": BBN 0.8.0 on Jason 72694598 with the Dale re-port; 6b A1-A4; 10a-5d F2): with `filter off` Dale's spam9 scorer and the flow guard keep running, and the air saved is billed; only lines printed while the filter is off may differ. E1 (card 10a-E1): with the filter off a NOC's spam setting no longer applies, only the owner's mode and threshold, so the scorer's lines and drops move there
 
 # #71 "ii" with 10a-5d F2 after the filter is back on, as s02's [s02-off-air-old]/[s02-off-air-new] (card 10a-5h): only the
 # percent in `air:<n>s:<n>%` may differ, new lower, on filter-stats lines printed with the filter on in a filter-off unit.
