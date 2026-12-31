@@ -63,8 +63,10 @@
 # (the pin the gate used before). It is not the same tree as the tag bbn-brew-v0.7.0 deb74aa9, which has no NocHost, NocRules
 # or adapters for this driver: card 10a-1's zero-difference run compared deb74aa9 with 5a9fcfc6's ancestor 794022ff, and since
 # then only card 10a-1c's move of the E1 leases into their own module (5 firmware files) and the gate files have changed. New is tmp/c/bbn-brew, card
-# 10a-7's BBN (10a-7b, 10a-7c), which carries this driver itself. Its entries are below the s02 ones, counts ? until node5's
-# exploratory run (job 10a-5f-bbn) has shown them.
+# 10a-7's BBN (10a-7b, 10a-7c), which carries this driver itself. Its entries are below the s02 ones.
+# bbn COUNTS: pinned from node5 job 10a-5f-bbn (31 Dec, DRV c0230507, old 5a9fcfc6); every cause named in its entry's why
+# before pinning. bbn-pause's lines (20) include the 2 filter-stats lines the bbn-pause-air pair takes (the reader counts every
+# differing line of a taken unit).
 # s02 COUNTS (card 10a-5h): pinned from node5 job 10a-5h-pin (31 Dec, reader da60ef5b on 10a-5f-explore's kept traces,
 # s02 old 67e457f9 / new 42ff6a18); every cause named in its entry's why before pinning.
 # COUNTS: pinned from node5's discovery run of this driver (job 10a-5c-gate, DRV at the commit before this
@@ -369,14 +371,14 @@ side = <
 match = ^\S+ state [a-z ]+ caps=\[NOC .*\bcaps-last=Err .*\bfields=1D fw=bbn-brew-v0\.7\.0
 pair = caps-last=Err | fields=1D fw=bbn-brew-v0\.7\.0| fields=1E fw=bbn-brew-v0\.8\.0-dev\.\d+ host=jh2 kinds=0007FFFF
 with = bbn-caps-new
-count = ?
+count = 2482
 why = old side of every caps line outside a cause unit: fields=1D, fw=bbn-brew-v0.7.0, and no `noc caps last`. S32 (field 1E), VER (NocVersion.h with BbnBrewVersion.h, 0.8.0: Sam 29 Dec "major for schmeas - minor for BBN"), S4 (design 4: host=, kinds=, last= in `noc caps last`)
 
 [bbn-caps-new]
 trees = bbn
 side = >
 match = ^\S+ state [a-z ]+ caps=\[NOC (?!.*caps-last).*\bfields=1E fw=bbn-brew-v0\.8\.0-dev\.\d+ host=jh2 kinds=0007FFFF
-count = ?
+count = 2482
 why = new side: fields=1E, fw=bbn-brew-v0.8.0-dev.N, host=jh2 kinds=0007FFFF (BBN's NOC host is a subclass of Plus's adapter 2, 10a-7b; test_noc_clock_check.cpp pins jh2's kinds), and last= from `noc caps last`; everything else the same
 
 [bbn-field-1E]
@@ -385,8 +387,8 @@ cause = 1E
 values = relayed last held skipped
 kinds = filter-stats filter-spam
 free = rule
-units = ?
-lines = ?
+units = 1061
+lines = 4309
 why = S32 in BBN as in Plus (design 3.3, 9a/9b; Sam 29 Dec "shared noc code"): field 1E is new; 0.7.0 (fields=1D) left a rule holding it out, or with 0C = 1 refused its part; 0.8.0 runs it, on 02/03 through 9b's case=any
 
 [bbn-field-16-mode-03]
@@ -395,16 +397,16 @@ cause = 16-mode-03
 values = relayed last held skipped
 kinds = filter-stats filter-spam
 free = rule
-units = ?
-lines = ?
+units = 136
+lines = 577
 why = S32 in BBN as in Plus (NocRules.cpp, LiteralText, in noc_base): field 16 mode 03 (exactly) is new; 0.7.0 left such a rule out
 
 [bbn-pause]
 trees = bbn
 cause = pause
 values = relayed
-units = ?
-lines = ?
+units = 4
+lines = 20
 why = 10a-7b, which absorbs 10a-P (Sam 30 Dec "add it to 0.8"; the pause BBN only, "keep on bbn only"): a fresh verified feed part passes the forwarding pause once (BBN's NOC host, its passVerified, and the pause's 32-slot feed-part record, 2 h), where 0.7.0 never recorded a verified part that was unsupported or not for this node, so its replay within 2 h passed the pause again; the receiver is unchanged, so part outcomes, rules and the pause's replies stay the same and only relayed may move
 
 [bbn-alias-unstored]
@@ -413,8 +415,8 @@ cause = alias-unstored
 values = relayed
 kinds = filter-stats
 free = rule
-units = ?
-lines = ?
+units = 52
+lines = 466
 why = A1 (card 10a-A1; Sam 30 Dec "yes", Plus and BBN 0.8.0): a feed rule naming an alias channel (field 01) the owner hasn't stored now reads it by its published (Public) or derived key, so it matches (relayed, the air saved) and its rule line loses channel=not-added; part outcomes are unchanged, and the owner's rules, the scorer, the flow guard and the other features still don't read it (heard must not move: no in-units entry)
 
 [bbn-filter-off]
@@ -423,8 +425,8 @@ cause = filter-off
 filter = off
 values = relayed
 kinds = filter-stats filter-spam
-units = ?
-lines = ?
+units = 289
+lines = 882
 why = #71 "ii" in BBN as in Plus (Sam 30 Dec "ii on the second i think" and "a)  lets get it done right": BBN 0.8.0 on Jason 72694598 with the Dale re-port; 6b A1-A4; 10a-5d F2): with `filter off` Dale's spam9 scorer and the flow guard keep running, and the air saved is billed; only lines printed while the filter is off may differ
 
 # #71 "ii" with 10a-5d F2 after the filter is back on, as s02's [s02-off-air-old]/[s02-off-air-new] (card 10a-5h): only the
@@ -438,7 +440,7 @@ filter = on
 pair = (?<=\ds:)\d+(?=%; hits:)
 fall = \bair:\d+s:(\d+)%
 with = bbn-off-air-new
-count = ?
+count = 8
 why = #71 "ii" (Sam 30 Dec "ii on the second i think") with 10a-5d F2, old side: a filter-stats line printed after `filter on` in a unit that turned the filter off; 0.7.0 billed no air while the filter was off, so its percent is higher
 
 [bbn-off-air-new]
@@ -446,8 +448,33 @@ trees = bbn
 side = >
 match = ^\S+ filter-stats lim:\d+ abort:\d+ air:\d+s:\d+%; hits:
 filter = on
-count = ?
+count = 8
 why = #71 "ii" with 10a-5d F2, new side: the scorer and flow guard billed the evaluated air while the filter was off, so the saved percent is lower; only the percent differs
+
+# 10a-7b's pause, after the replay is held (node5 10a-5f-bbn, the lead named the cause, 31 Dec): FilterFeature::allowForward
+# asks the pause before checkPacket, so a replay the pause now holds is never billed as evaluated air, and a filter-stats line
+# printed later in that pause unit shows a higher saved/evaluated percent (node5: 53 to 57; seconds, lim, abort and hits the
+# same). Only the percent in `air:<n>s:<n>%` may differ, new higher (rise); kept to the units holding the pause cause (cause =)
+# and to lines printed with the filter on (filter =); nowhere else.
+[bbn-pause-air-old]
+trees = bbn
+side = <
+match = ^\S+ filter-stats lim:\d+ abort:\d+ air:\d+s:\d+%; hits:
+cause = pause
+filter = on
+pair = (?<=\ds:)\d+(?=%; hits:)
+rise = \bair:\d+s:(\d+)%
+with = bbn-pause-air-new
+count = 2
+why = 10a-7b (Sam 30 Dec "add it to 0.8"), old side: 0.7.0 let the replay through the pause into checkPacket, which billed it as evaluated air, so the saved percent is lower
+
+[bbn-pause-air-new]
+trees = bbn
+side = >
+match = ^\S+ filter-stats lim:\d+ abort:\d+ air:\d+s:\d+%; hits:
+filter = on
+count = 2
+why = 10a-7b, new side: the pause held the replay before checkPacket, so it was not billed as evaluated air and the saved percent is higher; only the percent differs
 
 # #71 "ii", 6b A3, as s02's [s02-off-keys-old]/[s02-off-keys-new]: heard 0 to 1, relayed the same, only with the filter off.
 [bbn-off-keys-old]
@@ -458,7 +485,7 @@ filter = off
 in-units = yes
 pair = heard=\d
 with = bbn-off-keys-new
-count = ?
+count = 354
 why = #71 "ii" (6b A3), old side: with the filter off 0.7.0 read no flood group text, so the listener didn't hear it (heard=0)
 
 [bbn-off-keys-new]
@@ -467,5 +494,5 @@ side = >
 match = ^\S+ pkt .* relayed=\d+ heard=1$
 filter = off
 in-units = yes
-count = ?
+count = 354
 why = #71 "ii" (6b A3), new side: the same packet is read for the flow guard or scorer with the filter off, so the listener hears it (heard=1); relayed is the same
