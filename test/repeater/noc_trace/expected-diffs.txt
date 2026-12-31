@@ -17,6 +17,12 @@
 #     pair = <regex>           (old side) the line, with this regex's matches taken out, must have an
 #     with = <new entry>       identical partner line in the named new-side entry, and the other way round
 #     rise = <regex, 1 group>  (optional, with pair) the new side's number must be higher than the old's
+#     fall = <regex, 1 group>  (optional, with pair; card 10a-5h) the new side's number must be lower than the old's
+#     cause = <cause>          (optional, with pair and with, on the old-side entry; card 10a-5h) a cause-kept pair: it
+#                              applies only inside the units a cause entry takes that hold that cause, on differing lines
+#                              where each side's entry's filter/scorer state holds. There the pair is taken out before old
+#                              and new are compared, the old line counts to this entry and the new one to the entry named
+#                              in with, partner check as usual. Its two entries take no line outside those units.
 #   Optional: filter = on|off, scorer = <mode>: the filter and scorer state at that line of the trace (for an in-units
 #   entry: at that line inside a cause unit too). An in-units old entry and the new entry it names in with = say which
 #   way heard may move (card 10a-5f): OVERLAY's 1 to 0, and #71 "ii"'s 0 to 1 with the filter off.
@@ -51,7 +57,8 @@
 #
 # Stage C, Minimal (card 10a-5c): s01 old is tmp/10a-e-s01 2a549e2a, new is tmp/c/schema-01.
 # Stage C, Plus (card 10a-5f): s02 old is old Plus, card 10a-3c's pin tmp/10a-e-s02 67e457f9 (the 10a-6c equivalence's
-# reference); new is clean Plus, tmp/c/schema-02. Its entries are below the s01 ones. BBN is still gated against card
+# reference); new is clean Plus, tmp/c/schema-02 a2bb0824 (card 10a-5h re-pointed it from 42ff6a18: card 10a-7c since added
+# tests only and dropped `final` on NocSchema2Adapter, so the trace is the same). Its entries are below the s01 ones. BBN is still gated against card
 # 10a-3c's pins (old 5a9fcfc6, new a5681b56), so it must stay identical: no entries for it until card 10a-7 has built it.
 # COUNTS: pinned from node5's discovery run of this driver (job 10a-5c-gate, DRV at the commit before this
 # one; its s01 WRONG COUNT lines). Each cause entry pins the units and lines of that run. The heard
@@ -173,7 +180,7 @@ why = new Minimal stops that packet at the filter (heard=0); Plus keeps the old 
 
 # ---------------------------------------------------------------- s02: clean Plus against old Plus (card 10a-5f)
 # Old Plus: tmp/10a-e-s02 67e457f9 (card 10a-3c's pin; old Jason snapshot, Dale's filtering before the re-port, the pause).
-# New: tmp/c/schema-02. Every planned difference, from design 10a §3.3/§5.2, the §8 rows 10a-6a/6b/6c and 10a-A1, the 6b and 6c
+# New: tmp/c/schema-02 a2bb0824 (firmware as 42ff6a18, which job 10a-5f-explore traced). Every planned difference, from design 10a §3.3/§5.2, the §8 rows 10a-6a/6b/6c and 10a-A1, the 6b and 6c
 # equivalence lists (/mnt/media/meshcore-firmware-tmp/10a-6/6b-equivalence.txt, 6c-equivalence.txt) and Sam's decisions
 # (DECISIONS.md, 29-30 Dec). Written from the design; the counts are ? until node5's exploratory run (job 10a-5f-explore) has
 # shown them, and each is pinned only once its lines are shown to be this cause.
@@ -260,6 +267,31 @@ kinds = filter-stats filter-spam
 units = ?
 lines = ?
 why = #71 "ii" (Sam 30 Dec "ii on the second i think"; 6b A1-A4, commit 728c314b; 10a-5d F2): with `filter off` Dale's spam9 scorer and the flow guard keep running (scores, drops and holds per `spam` and `filter flow`), and the air saved is billed; only lines printed while the filter is off may differ
+
+# #71 "ii" and 10a-5d F2, after the filter is back on (card 10a-5h; node5 10a-5f-explore step 2, the lead named the cause): with
+# the filter off the scorer and the flow guard still bill airtime, so the evaluated air grows while the filter is off, and the
+# filter-stats lines printed after `filter on` in that unit show a lower saved/evaluated percent. Only the percent in
+# `air:<n>s:<n>%` may differ, new lower (fall); seconds, lim, abort and hits must be the same. Kept to the units holding the
+# filter-off cause (cause =) and to lines printed with the filter on (filter =); nowhere else.
+[s02-off-air-old]
+trees = s02
+side = <
+match = ^\S+ filter-stats lim:\d+ abort:\d+ air:\d+s:\d+%; hits:
+cause = filter-off
+filter = on
+pair = (?<=\ds:)\d+(?=%; hits:)
+fall = \bair:\d+s:(\d+)%
+with = s02-off-air-new
+count = ?
+why = #71 "ii" (Sam 30 Dec "ii on the second i think") with 10a-5d F2, old side: a filter-stats line printed after `filter on` in a unit that turned the filter off; old Plus billed no air while the filter was off, so its percent is higher
+
+[s02-off-air-new]
+trees = s02
+side = >
+match = ^\S+ filter-stats lim:\d+ abort:\d+ air:\d+s:\d+%; hits:
+filter = on
+count = ?
+why = #71 "ii" with 10a-5d F2, new side: the scorer and flow guard billed the evaluated air while the filter was off, so the saved percent is lower; only the percent differs
 
 # #71 "ii", 6b A3: with the filter off the store still offers its channels' keys while the flow guard (flag by default) or the
 # scorer runs, so the packets on Public and #test are read and the features after the filter (the trace listener) hear them:
