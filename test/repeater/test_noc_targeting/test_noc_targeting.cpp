@@ -1675,6 +1675,16 @@ TEST(NocSchema1, RemovingTheChannelOfALiveLetThroughEndsItsPart) {
   EXPECT_EQ(r.run("noc rules"), "NOC has no active rules");
   EXPECT_TRUE(r.relays(makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT)));   // the block went with it
 
+  // The same for a built-in channel (01) the owner stores (card 10a-F6).
+  Node p;
+  p.add("Public " MESHCORE_PUBLIC_PSK_HEX);
+  ASSERT_EQ(p.feed(record(0xE0, 1, field(1, {1}) + field(2, str("^Ann")) + LetThrough) + Bytes{0x13}), "applied");
+  ASSERT_EQ(p.held(), 2);
+  ASSERT_EQ(p.run("filter chan del Public").substr(0, 2), "OK");
+  EXPECT_TRUE(p.relays(Node::text("#far", "Bob", "hello")));   // the filter's next pass
+  EXPECT_EQ(p.held(), 0);
+  EXPECT_TRUE(p.relays(makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT)));
+
   // A block on a stored channel isn't watched: removing the channel keeps it (matching nothing).
   Node b;
   b.add("#far");

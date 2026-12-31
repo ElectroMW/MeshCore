@@ -483,6 +483,21 @@ TEST_F(NocAliasKeys, ALetThroughOnAChannelTheBuildCantReadRefusesItsPart) {
   }
 }
 
+// A live let-through whose stored alias the owner removes is unread where the build can't read the
+// alias unadded (Minimal), so the host ends its part; with the kind it is still read. A block isn't.
+TEST_F(NocAliasKeys, ALetThroughLosesItsChannelOnlyWhereTheBuildCantReadIt) {
+  for (const uint32_t kinds : {uint32_t(0), uint32_t(1u << NK_CHAN_UNSTORED)}) {
+    host.kindBits = kinds;
+    host.stored = 1;
+    ASSERT_TRUE(send({letThrough({1}), block({1})})) << kinds;
+    const uint8_t first = core.slotAt(0), second = core.slotAt(1);
+    EXPECT_FALSE(core.letThroughUnread(first) || core.letThroughUnread(second)) << kinds;
+    host.stored = 0;
+    EXPECT_EQ(core.letThroughUnread(first) || core.letThroughUnread(second), kinds == 0) << kinds;
+    EXPECT_FALSE(core.letThroughUnread(first) && core.letThroughUnread(second)) << kinds;   // the block isn't
+  }
+}
+
 // Check 4: with Public stored, the stored key is the one that counts, and no key is given.
 TEST_F(NocAliasKeys, AStoredChannelWinsOverTheBuiltInKey) {
   host.stored = 1;   // Public, under 0x55
