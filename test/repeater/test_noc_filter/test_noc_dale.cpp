@@ -435,6 +435,32 @@ TEST(NocSpamPolicy, TurningTheFeedOffEndsIt) {
   EXPECT_EQ(policy(r), "off; threshold 90");
 }
 
+// Card 10a-E1: `filter off` stops a NOC's spam setting like its rules. The lease stays and runs
+// out as it would; `filter on` brings it back while it is current. The owner's own setting is
+// not touched.
+TEST(NocSpamPolicy, FilterOffStopsTheLeasedSettingAndOnBringsItBack) {
+  Busy r;
+  r.run("filter spam feed on");
+  ASSERT_EQ(noc(r, Drop40), "applied");
+  EXPECT_EQ(policy(r), "drop; threshold 40");
+  EXPECT_EQ(r.run("filter off"), "OK - filter off");
+  EXPECT_EQ(policy(r), "off; threshold 90");           // the owner's own
+  EXPECT_EQ(r.filter.spamScorer().getMode(), SPAM_MODE_OFF);
+  EXPECT_EQ(r.run("filter on"), "OK - filter on");
+  EXPECT_EQ(policy(r), "drop; threshold 40");          // the lease was kept
+}
+
+TEST(NocSpamPolicy, ALeaseThatEndsWithTheFilterOffDoesNotComeBack) {
+  Busy r;
+  r.run("filter spam feed on");
+  ASSERT_EQ(noc(r, Drop40), "applied");
+  r.run("filter off");
+  g_mock_millis += mesh::noc::LeaseMillis + 1000;      // the lease runs out meanwhile
+  EXPECT_EQ(policy(r), "off; threshold 90");
+  r.run("filter on");
+  EXPECT_EQ(policy(r), "off; threshold 90");
+}
+
 TEST(NocSpamPolicy, BadRecordsRejectTheWholePart) {
   Busy r;
   for (bool feed : { true, false }) {
