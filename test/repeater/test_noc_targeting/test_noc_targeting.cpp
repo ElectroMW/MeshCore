@@ -13,6 +13,7 @@
 #include "KeyedChannel.h"
 #include "NocFilterSchema.h"
 #include "vectors.h"
+#include "vectors_6_2.h"
 #include "nocase_corpus.h"
 #include "NocSchema1Adapter.h"
 #include "PatternMatch.h"
@@ -525,6 +526,38 @@ TEST(NocTargeting, ARepeatedBlockIsLookedForInEveryBlockButTheFirst) {
   auto direct = sealed(T, {{}, want});
   direct.header = (direct.header & ~PH_ROUTE_MASK) | ROUTE_TYPE_DIRECT;
   EXPECT_TRUE(r.relays(direct));
+}
+
+// Design 10a section 6.2: the vectors it added or changed. Each outcome is the one for this build
+// (the jh1 column on Schema 1, the jh2 column on Schema 2 and BBN Brew), and a rule that is applied
+// stops the message the table names.
+TEST(NocVectors62, EachVectorComesOutAsDesign62Says) {
+  int applied = 0, left = 0, refused = 0, matching = 0;
+  for (const auto& v : Vectors62) {
+    Node r;
+    if (v.stored) r.add(v.stored);
+#if NOC_HOST_JH2
+    const char want = v.jh2;
+#else
+    const char want = v.jh1;
+#endif
+    const Bytes rule = record(v.kind, 0x31, fromHex(v.fields));
+    ASSERT_EQ(r.outcome(rule), want) << v.name;
+    applied += want == 'a';
+    left += want == 'l';
+    refused += want == 'r';
+    if (want != 'a' || !v.sender) continue;
+    r.run("noc untrust " + r.publisher.hex());   // the rule by itself
+    r.run("noc trust " + r.publisher.hex());
+    ASSERT_EQ(r.feed(rule), "applied") << v.name;
+    EXPECT_EQ(!r.relays(Node::text(v.stored, v.sender, v.text)), v.matches) << v.name;
+    matching += v.matches;
+  }
+  EXPECT_EQ(applied + left + refused, int(sizeof(Vectors62) / sizeof(Vectors62[0])));
+  EXPECT_GT(applied, 15);
+  EXPECT_GT(left, 5);
+  EXPECT_GT(refused, 0);
+  EXPECT_GT(matching, 5);
 }
 
 TEST(NocTargeting, BlocksAreComparedWholeWhenARuleIsRenewed) {
