@@ -76,8 +76,11 @@ inforce
 # why = <reason>, and either side-only = yes, or (on the old side) pair = <regex> with = <the new
 # side entry>: each line, with the pair regex's matches replaced, must have a partner on the other
 # entry's side, the same apart from what the regex names. Optional: rise = <regex, one group> (the
-# new side's number must be higher than the old side's), filter = on|off and scorer = <mode> (the
-# filter and spam scorer state in force at that line of the trace, which needs the two traces).
+# new side's number must be higher than the old side's), fall = <regex, one group> (lower; card 10a-5h),
+# filter = on|off and scorer = <mode> (the filter and spam scorer state in force at that line of the
+# trace, which needs the two traces), and cause = <cause> (card 10a-5h; only with pair and with): the pair
+# then applies only inside the units a cause entry takes that hold that cause, on differing lines where
+# each side's entry's filter/scorer state holds, and its two entries take no line anywhere else.
 cat > $B/expected.py <<'PY'
 import collections, configparser, re, sys
 tree, path = sys.argv[1:3]
@@ -99,7 +102,7 @@ es = {}; cs = {}
 for n in c.sections():
     e = c[n]
     if n == 'driver': continue   # read by the gate itself
-    if e.get('cause', '').strip():
+    if e.get('cause', '').strip() and 'side' not in e:   # with side =, cause = is a line entry's (card 10a-5h, below)
         for k in ('trees', 'cause', 'units', 'lines', 'why'):
             if not e.get(k, '').strip(): die(f"[{n}]: no {k}")
         for k in ('side', 'match', 'count', 'pair', 'with', 'side-only', 'rise', 'scorer', 'in-units'):
@@ -120,14 +123,33 @@ for n in c.sections():
     if e['side'].strip() not in ('<', '>'): die(f"[{n}]: side must be < or > (one entry per side)")
     if not (e['count'].strip().isdigit() or e['count'].strip() == '?'): die(f"[{n}]: count must be a whole number (or ? before it is pinned)")
     if e.get('pair', '').strip() and not e.get('with', '').strip(): die(f"[{n}]: pair needs with")
+    # Card 10a-5h: cause = <cause> on a line entry (only with pair and with, on the old side) keeps the pair to the units a
+    # cause entry takes that hold that cause; fall = is rise's mirror (the new side's number must be lower).
+    lc = e.get('cause', '').strip()
+    if lc:
+        if not (e.get('pair', '').strip() and e.get('with', '').strip()): die(f"[{n}]: cause on a line entry needs pair and with")
+        if lc not in CAUSES: die(f"[{n}]: no such cause {lc} (the reader knows {' '.join(CAUSES)})")
+        for k in ('units', 'lines', 'values', 'kinds', 'free', 'in-units', 'side-only'):
+            if k in e: die(f"[{n}]: a line entry with cause has no {k}")
+    for k in ('rise', 'fall'):
+        if e.get(k, '').strip() and not e.get('pair', '').strip(): die(f"[{n}]: {k} needs pair")
+    if e.get('rise', '').strip() and e.get('fall', '').strip(): die(f"[{n}]: rise and fall together")
     if tree in e['trees'].split():
         es[n] = dict(n=n, side=e['side'].strip(), re=re.compile(e['match']), why=e['why'], count=num(e['count']),
                      pair=re.compile(e['pair']) if e.get('pair', '').strip() else None, w=e.get('with', '').strip(),
                      rise=re.compile(e['rise']) if e.get('rise', '').strip() else None,
+                     fall=re.compile(e['fall']) if e.get('fall', '').strip() else None,
                      filt=e.get('filter', '').strip(), scorer=e.get('scorer', '').strip(), lines=[],
-                     inunits=e.get('in-units', '').strip() == 'yes')
+                     inunits=e.get('in-units', '').strip() == 'yes', cause=lc, upairs=[])
 for e in es.values():
     if e['pair'] and (e['w'] not in es or es[e['w']]['side'] == e['side'] or es[e['w']]['pair']): die(f"[{e['n']}]: with must name an entry for the other side that has no pair of its own")
+for e in es.values():   # the entry a cause-kept pair names is kept to the same units (it may not say cause = itself)
+    if e['cause'] and e['side'] != '<': die(f"[{e['n']}]: cause goes on the old-side entry, the one with pair")
+for e in [x for x in es.values() if x['cause']]:
+    w = es[e['w']]
+    if any(x is not e and x['w'] == w['n'] for x in es.values()): die(f"[{e['n']}]: the entry its with names is named by another entry too")
+    if w['inunits']: die(f"[{w['n']}]: in-units and a cause-kept pair together")
+    w['cause'] = e['cause']
 for e in es.values():
     if e['inunits'] and not e['pair'] and not any(x['w'] == e['n'] for x in es.values()): die(f"[{e['n']}]: in-units needs a pair")
 for e in es.values():
@@ -229,10 +251,19 @@ if cs:
     byunit = collections.OrderedDict()
     for side, pos, line in diff: byunit.setdefault(tr[side][0][pos][0], []).append((side, pos))
     def scoped(e, side, pos): return not e['filt'] or st[side][pos][0] == e['filt']
-    def norm(u, t, e, side, differs, inscope=True):
+    def cpair(u, t, side, pos, got):   # card 10a-5h: the cause-kept pair (old entry) whose side entry takes this line here, if any
+        for x in es.values():
+            if not (x['pair'] and x['cause'] and x['cause'] in got): continue
+            y = x if side == '<' else es[x['w']]
+            if y['re'].search(u + ' ' + t) and instate(y, side, pos): return x
+        return None
+    def norm(u, t, e, side, differs, inscope=True, pos=None, got=()):
         if differs:   # a line-level difference the list names (the caps) is set aside first: on a differing line, and on its own side
-            for x in es.values():   # (not the in-units entries: heard is taken off both sides alike below, and judged per line)
-                if x['pair'] and not x['inunits'] and (x['re'] if side == '<' else es[x['w']]['re']).search(u + ' ' + t): t = x['pair'].sub('', t)
+            for x in es.values():   # (not the in-units entries: heard is taken off both sides alike below, and judged per line;
+                                    # not the cause-kept pairs: those only in a unit holding their cause, in their state, below)
+                if x['pair'] and not x['inunits'] and not x['cause'] and (x['re'] if side == '<' else es[x['w']]['re']).search(u + ' ' + t): t = x['pair'].sub('', t)
+            x = cpair(u, t, side, pos, got)
+            if x: t = x['pair'].sub('', t)
         kind = t.split(' ', 1)[0]
         if not inscope: return re.sub(r' ?(?<![\w-])heard=[^\s\]]*', '', t)
         if kind in e['kinds']: return kind + ' #'
@@ -257,9 +288,19 @@ if cs:
         up = {sd: upos[sd][u] for sd in '<>'}
         ko = [i for i, t in enumerate(O) if not (t.split(' ', 1)[0] in e['free'] and scoped(e, '<', up['<'][i]))]
         kn = [i for i, t in enumerate(N) if not (t.split(' ', 1)[0] in e['free'] and scoped(e, '>', up['>'][i]))]
-        a = [norm(u, O[i], e, '<', up['<'][i] in dp['<'], scoped(e, '<', up['<'][i])) for i in ko]
-        b = [norm(u, N[i], e, '>', up['>'][i] in dp['>'], scoped(e, '>', up['>'][i])) for i in kn]
+        a = [norm(u, O[i], e, '<', up['<'][i] in dp['<'], scoped(e, '<', up['<'][i]), up['<'][i], got) for i in ko]
+        b = [norm(u, N[i], e, '>', up['>'][i] in dp['>'], scoped(e, '>', up['>'][i]), up['>'][i], got) for i in kn]
         taken.add(u)
+        # Card 10a-5h: the lines a cause-kept pair took out, old and new paired line by line (the unit's lines line up when
+        # a == b). Both sides must be taken by the same pair; one side alone is beyond the cause.
+        cpairs = []; cbad = 0
+        if a == b:
+            for io, inn in zip(ko, kn):
+                xo = cpair(u, O[io], '<', up['<'][io], got) if up['<'][io] in dp['<'] else None
+                xn = cpair(u, N[inn], '>', up['>'][inn], got) if up['>'][inn] in dp['>'] else None
+                if xo is None and xn is None: continue
+                if xo is not xn: cbad += 1; continue
+                cpairs.append((xo, u + ' ' + O[io], u + ' ' + N[inn]))
         # heard, line by line (card 10a-5e). Where relayed differs on the line, a heard change comes with the cause.
         # Where relayed is the same, heard may move only as an in-units pair of line entries says (the old entry takes the
         # old line, the entry it names in with = the new one, each in its filter/scorer state; card 10a-5f): OVERLAY's 1 to 0,
@@ -289,17 +330,19 @@ if cs:
                             '] pkt<relayed,heard>=[' + ' '.join(f"{k}:{po[k]}/{pn[k]}" for k in sorted(set(po) | set(pn))) +
                             '] unexplained<old/new>=[' + ' '.join(f"{k}:{left[k]}/{right[k]}" for k in sorted(set(left) | set(right))) +
                             f'] heard-uncovered={hbad}')] += 1
-        if a != b or hbad:
-            ok = False; badunits.append(f"{u}: CHANGED BEYOND ITS CAUSE [{e['n']}] (cause {' '.join(sorted(got))})" + (f"; {hbad} lines with heard moved the wrong way or uncovered, relayed the same" if a == b else ""))
+        if a != b or hbad or cbad:
+            ok = False; badunits.append(f"{u}: CHANGED BEYOND ITS CAUSE [{e['n']}] (cause {' '.join(sorted(got))})" + (f"; {hbad} lines with heard moved the wrong way or uncovered, relayed the same" if a == b and hbad else "") + (f"; {cbad} lines a cause-kept pair took on one side only" if a == b and cbad else ""))
         else:
             e['got_units'] += 1; e['got_lines'] += len(where)
             for xo, fo, xn, fn in hpairs: xo['lines'].append(fo); xn['lines'].append(fn)
+            for xo, fo, fn in cpairs: xo['lines'].append(fo); es[xo['w']]['lines'].append(fn); xo['upairs'].append((fo, fn))
 
 # Every other differing line: the line entries.
 for side, pos, line in diff:
     if tr[side] and tr[side][0][pos][0] in taken: continue
     text = line[2:]
     for e in es.values():
+        if e['cause']: continue   # a cause-kept pair (both its entries) takes lines only inside the units above (card 10a-5h)
         if e['side'] != side or not e['re'].search(text): continue
         if e['filt'] or e['scorer']:
             s = st[side]
@@ -337,10 +380,22 @@ for e in es.values():
     if a != b:
         ok = False; print(f"  ONE-SIDED or CHANGED [{e['n']}] against [{w['n']}]: {sum((a - b).values())} old-side lines with no partner, {sum((b - a).values())} new-side lines with no partner")
         for t in list((a - b).elements())[:3] + list((b - a).elements())[:3]: print('   ', t[:200])
-    elif e['rise']:
+    elif e['rise'] and not e['cause']:
         old = {e['pair'].sub('', t): int(e['rise'].search(t)[1]) for t in e['lines']}
         low = [t for t in w['lines'] if int(e['rise'].search(t)[1]) <= old[e['pair'].sub('', t)]]
         if low: ok = False; print(f"  NOT HIGHER [{e['n']}]: {len(low)} new-side lines whose count is not above the old side's; the first: {low[0][:200]}")
+    elif e['rise'] or e['fall']:   # card 10a-5h: fall, and rise on a cause-kept pair, judged on the pairs as they lined up
+        d = e['rise'] or e['fall']
+        if e['cause']: prs = e['upairs']
+        else:
+            old = {e['pair'].sub('', t): t for t in e['lines']}
+            prs = [(old[e['pair'].sub('', t)], t) for t in w['lines']]
+        def moved(o, n):
+            mo, mn = d.search(o), d.search(n)
+            if not (mo and mn): return False
+            return int(mn[1]) > int(mo[1]) if e['rise'] else int(mn[1]) < int(mo[1])
+        wrong = [n for o, n in prs if not moved(o, n)]
+        if wrong: ok = False; print(f"  NOT {'HIGHER' if e['rise'] else 'LOWER'} [{e['n']}]: {len(wrong)} new-side lines whose number is not {'above' if e['rise'] else 'below'} the old side's; the first in unit {wrong[0].split(' ', 1)[0]}")
 if badunits:
     print(f"  {len(badunits)} units with a cause changed beyond it; the first:")
     for l in badunits[:20]: print('   ', l)
@@ -498,6 +553,24 @@ elif want.startswith('off-'):   # card 10a-5f, #71 "ii": the filter off, the who
         l += [f'pkt fuzz 1501BB relayed={after_r} heard={after_h}', 'filter-list no rules']
         return [f'{name} {x}' for x in l]
     o = offunit('fuzz-000001', False) + same('fuzz-000002'); n = offunit('fuzz-000001', True) + same('fuzz-000002')
+elif want.startswith('air-'):   # card 10a-5h: two filter-stats lines, the first printed with the filter off, the second after `on`
+    offon = want not in ('air-other-cause', 'air-outside', 'air-outside-higher')   # those two: the filter stays on (a cause-15 unit; a unit with no cause)
+    rec = R15 if want == 'air-other-cause' else PLAIN
+    FS = lambda lim=0, ab=0, s=5, p=40, h=2: f'filter-stats lim:{lim} abort:{ab} air:{s}s:{p}%; hits: 0:{h}'
+    def airunit(name, new):
+        l = ['unit chans=Public,#test own=0 filter=on spam=shadow warm=0 feed=on chanhash=on',
+             'signed by=1 rev=+3601 schema=1 stored=Public,#test rec=' + rec, 'part by=1 schema=1 rec=' + rec + ' last=applied held=1 skipped=(none)',
+             'rule 1/1 schema=01 id=31 shadow=0 left=3600s key=AB']
+        if offon: l.append('off OK - filter off')
+        l += ['pkt fuzz 1501AA relayed=1 heard=0', FS(p=30 if new and want == 'air-off' else 40)]
+        if offon: l.append('on OK - filter on')
+        k = {}
+        if new and want != 'air-off':
+            k['p'] = 50 if want in ('air-higher', 'air-outside-higher') else 30
+            k.update({'air-and-secs': {'s': 6}, 'air-and-lim': {'lim': 1}, 'air-and-abort': {'ab': 1}, 'air-and-hits': {'h': 3}}.get(want, {}))
+        l += ['pkt fuzz 1501BB relayed=1 heard=0', FS(**k), 'filter-list no rules']
+        return [f'{name} {x}' for x in l]
+    o = airunit('fuzz-000001', False) + same('fuzz-000002'); n = airunit('fuzz-000001', True) + same('fuzz-000002')
 else: sys.exit('no such case ' + want)
 for name, t in (('old', o), ('new', n)): open(f'ut-{name}.txt', 'w').write(''.join(x + '\n' for x in t))
 GEN
@@ -505,7 +578,7 @@ GEN
   ucase() {   # ucase <case> <want 0|1> [list text]
     printf '%b' "${3:-$(echo "$UL" | sed 's/CAUSE/15/; s/LINES/7/')}" > $B/ut-list.txt
     (cd $B && python3 ut-gen.py $1 && { diff ut-old.txt ut-new.txt > ut.diff; python3 expected.py s01 ut-list.txt ut-old.txt ut-new.txt < ut.diff > ut.out; }); local got=$?
-    [ $got = $2 ] && echo "  selftest reader units $1: ok$([ $2 = 1 ] && echo " (refused: $({ grep -E 'CHANGED|DIFFER|no entry covers|expected-diffs' $B/ut.out; grep -E 'WRONG|ONE-SIDED|UNPINNED' $B/ut.out; } | head -1 | sed 's/^ *//' | cut -c1-90))")" || { echo "  selftest reader units $1: WRONG (exit $got, wanted $2)"; sed 's/^/    /' $B/ut.out | head -5; SELFBAD=1; }
+    [ $got = $2 ] && echo "  selftest reader units $1: ok$([ $2 = 1 ] && echo " (refused: $({ grep -E 'CHANGED|DIFFER|no entry covers|expected-diffs' $B/ut.out; grep -E 'WRONG|ONE-SIDED|UNPINNED|NOT LOWER|NOT HIGHER' $B/ut.out; } | head -1 | sed 's/^ *//' | cut -c1-90))")" || { echo "  selftest reader units $1: WRONG (exit $got, wanted $2)"; sed 's/^/    /' $B/ut.out | head -5; SELFBAD=1; }
   }
   ucase real 0
   for u in cascade no-cause packet-bytes-differ packet-missing line-kind-not-named signed-differs stored-channel-not-unadded; do ucase $u 1; done
@@ -562,6 +635,32 @@ GEN
   ucase off-keys-after 1 "$(echo "$ULF" | sed 's/LINES/4/')\n$(echo "$KO" | sed 's/COUNT/1/g')"; echo "    (that was: heard 0 to 1 after filter on: the in-units entries are kept to filter off)"
   ucase off-keys-and-overlay 0 "$(echo "$ULF" | sed 's/LINES/6/')\n$(echo "$KO" | sed 's/COUNT/1/g')\n$(echo "$OV" | sed 's/COUNT/1/g')"; echo "    (that was: one line each way, each counted by its own pair of entries)"
   ucase off-keys-and-overlay 1 "$(echo "$ULF" | sed 's/LINES/6/')\n$(echo "$KO" | sed 's/COUNT/2/g')\n$(echo "$OV" | sed 's/COUNT/0/g')"; echo "    (that was: the same, both lines given to the 0-to-1 entries)"
+  # Card 10a-5h: a cause-kept pair (cause = on a line entry). Inside a unit holding the filter-off cause, on filter-stats lines
+  # printed with the filter on, only the air percent may differ, and new must be lower (fall). The cause entry here frees no
+  # filter-stats, so what takes the line is the pair alone.
+  ULO='[f]\ntrees = s01\ncause = filter-off\nfilter = off\nvalues = relayed\nkinds = filter-spam\nunits = 1\nlines = 2\nwhy = t\n'
+  AIR='[ao]\ntrees = s01\nside = <\nmatch = ^\\S+ filter-stats lim:\\d+ abort:\\d+ air:\\d+s:\\d+%; hits:\ncause = filter-off\nfilter = on\npair = (?<=\\ds:)\\d+(?=%; hits:)\nfall = air:\\d+s:(\\d+)%\nwith = an\ncount = COUNT\nwhy = t\n[an]\ntrees = s01\nside = >\nmatch = ^\\S+ filter-stats lim:\\d+ abort:\\d+ air:\\d+s:\\d+%; hits:\nfilter = on\ncount = COUNT\nwhy = t\n'
+  AIR1="$(echo "$AIR" | sed 's/COUNT/1/g')"
+  ucase air-real 0 "$ULO\n$AIR1"; echo "    (that was: filter on, in a filter-off unit, the air percent alone, new lower: passes, counted 1 a side)"
+  ucase air-real 0 "$(echo "$ULO" | sed 's/kinds = filter-spam/kinds = filter-stats filter-spam/')\n$AIR1"; echo "    (that was: the same with s02's shape of cause entry, which frees filter-stats printed with the filter off)"
+  ucase air-real 1 "$ULO"; echo "    (that was: the same with no pair: the cause entry alone doesn't take it)"
+  ucase air-real 1 "$ULO\n$(echo "$AIR1" | sed 's/cause = filter-off\\n//')"; echo "    (that was: the same pair without cause =, as the reader before 10a-5h could say it)"
+  ucase air-off 1 "$ULO\n$AIR1"; echo "    (that was: the air percent differs on a line printed with the filter off)"
+  ucase air-other-cause 1 "$(echo "$ULO" | sed 's/cause = filter-off/cause = 15/; s/filter = off\\n//')\n$AIR1"; echo "    (that was: in a unit with cause 15 only)"
+  ucase air-other-cause 0 "$(echo "$ULO" | sed 's/cause = filter-off/cause = 15/; s/filter = off\\n//')\n$(echo "$AIR1" | sed 's/cause = filter-off/cause = 15/')"; echo "    (that was: the same, the pair kept to cause 15: passes, so the cause is what refused it)"
+  ucase air-outside 1 "$AIR1"; echo "    (that was: outside any unit with a cause)"
+  ucase air-outside 0 "$(echo "$AIR1" | sed 's/cause = filter-off\\n//')"; echo "    (that was: the same, a line entry without cause = covers it: passes)"
+  ucase air-outside-higher 1 "$(echo "$AIR1" | sed 's/cause = filter-off\\n//')"; echo "    (that was: the same, new higher: fall holds on a pair without cause = too)"
+  for f in secs lim abort hits; do ucase air-and-$f 1 "$ULO\n$AIR1"; echo "    (that was: the air percent and $f differ)"; done
+  ucase air-higher 1 "$ULO\n$AIR1"; echo "    (that was: new higher, with fall)"
+  ucase air-real 1 "$ULO\n$(echo "$AIR" | sed 's/COUNT/2/g')"; echo "    (that was: the pair pinned wrong)"
+  # The keys themselves: cause = on a line entry needs pair and with, goes on the old side, names a cause the reader knows;
+  # fall needs pair, and not with rise.
+  rcase "cause on a side-only line entry" 1 "1a2\n> pkt x 1\n" "${E/side-only = yes/side-only = yes\\ncause = filter-off}"
+  rcase "fall on a side-only line entry" 1 "1a2\n> pkt x 1\n" "${E/side-only = yes/side-only = yes\\nfall = x(\\\\d)}"
+  ucase air-real 1 "$ULO\n$(echo "$AIR1" | sed 's/cause = filter-off/cause = anything/')"; echo "    (that was: a cause the reader doesn't know on the pair)"
+  ucase air-real 1 "$ULO\n$(echo "$AIR1" | sed 's/fall = /rise = air:\\\\d+s:(\\\\d+)%\\nfall = /')"; echo "    (that was: rise and fall together)"
+  ucase air-real 1 "$ULO\n$(echo "$AIR1" | sed 's/with = an\\n/with = an\\nin-units = yes\\n/')"; echo "    (that was: cause = with in-units = yes)"
   if [ -n "$READER_ONLY" ]; then echo "=== selftest (reader only): $([ $SELFBAD = 0 ] && echo ok || echo WRONG)"; exit $SELFBAD; fi
 fi
 G=$B/gtest
@@ -743,6 +842,7 @@ fault() {
 NR=examples/simple_repeater/NocRules.cpp NH=examples/simple_repeater/NocRules.h PF=examples/simple_repeater/PacketFilter.cpp
 SL=examples/simple_repeater/NocSpamLeases.cpp S1=examples/simple_repeater/NocSchema1Adapter.h
 S2=examples/simple_repeater/NocSchema2Adapter.cpp NF=examples/simple_repeater/NocFeature.cpp
+BA=examples/simple_repeater/NocBbnAdapter.h
 
 # probe <fault args...> <the RESULT it must get, as a prefix>: a self-test fault. FAILED is kept.
 probe() {
@@ -803,10 +903,21 @@ faults_s02() {
   fault n3b s02 $NH '/^    _exempt = 0;$/d' -
 }
 faults_bbn() {
-  # The forwarding pause is BBN Brew's only (card 10a-5f moved n13 here from s02). The sed is for the BBN tree the gate has
-  # now (card 10a-3c's pin, the pause call in NocSchema1Adapter.h); card 10a-7's BBN puts that call where its join does, and
-  # this line follows it.
-  fault n13 bbn $S1 's/if (part.fresh) _filter.allowAuthenticatedManagementForward(packet);/_filter.allowAuthenticatedManagementForward(packet);/' -
+  # The forwarding pause is BBN Brew's only (card 10a-5f moved n13 here from s02). Card 10a-5f step 3: bbn new is card 10a-7's
+  # BBN, where the feed reaches the pause through NocBbnAdapter::passVerified (card 10a-7b), so n13 lets a part that is current
+  # but not fresh (an older part within the lag, new bytes, so the record below doesn't hold it) through the pause there. The
+  # trace's pause units send such parts (back=1, 300); if it misses them, RepeatsAreRefusedAndEarnNoPauseExemption hears one.
+  fault n13 bbn $BA 's/if (part.fresh) _filter.allowVerifiedFeedPart(/_filter.allowVerifiedFeedPart(/' \
+    "test_noc_filter NocFilterLink.RepeatsAreRefusedAndEarnNoPauseExemption"
+  # Card 10a-7b's record (which absorbs 10a-P): it forgets what it has seen, so a replayed part passes the pause again.
+  fault n18 bbn $PF 's/memcmp(seen.hash, hash, sizeof(hash)) == 0) return false;/memcmp(seen.hash, hash, sizeof(hash)) == 0) (void)0;/' \
+    "test_noc_filter NocPauseReplay.AnUnsupportedPartPassesThePauseOnceAndItsReplayDoesNot"
+  # BBN's relay protection is Plus's (NocSchema2Adapter, NocFeature; NocBbnAdapter calls it first): n12 and n14 again, on the
+  # BBN tree, with BBN's own copy of RelayProtection.ACurrentPartIsProtectedEvenWhenNotFresh (test_noc_dale.cpp, 10a-6c).
+  fault n12b bbn $S2 's/if (part.current) protectRelay/if (part.fresh) protectRelay/' \
+    "test_noc_filter RelayProtection.ACurrentPartIsProtectedEvenWhenNotFresh"
+  fault n14b bbn $NF 's/if ((fresh || current) \&\& _rules) {/if (fresh \&\& _rules) {/' \
+    "test_noc_filter RelayProtection.ACurrentPartIsProtectedEvenWhenNotFresh"
 }
 
 for t in s01 s02 bbn; do
