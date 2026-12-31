@@ -520,18 +520,8 @@ NocRules::Decode NocRules::decodeRule(uint8_t encoding, const uint8_t* fields, s
   facts.channelTag = hash || match.unreadable;
   // A let-through on a channel this build can't read would match nothing, while the blocks
   // signed beside it go on and stop what it lets through. So it is left out, and with it its
-  // whole part (card 10a-F6). Read: a channel the owner stores by that name, or, where the host
-  // reads unstored channels (Plus and BBN Brew), a # name or a built-in alias. A private name
-  // (no #) needs the owner's entry on every build. Every alias the rule names must be read.
-  if (facts.letThrough && (match.hasName || content.aliases)) {
-    mesh::GroupChannel stored;
-    const bool reads = readsUnstored();
-    if (match.hasName && !(reads && match.data[0] == '#' && match.data[1]) &&
-        !_host->storedChannelByName(match.channel(), stored)) return Decode::Skip;
-    for (size_t i = 0; i < AliasCount; ++i) {
-      if ((content.aliases >> i & 1) && !reads && !_host->storedChannelByName(ChannelAliases[i], stored)) return Decode::Skip;
-    }
-  }
+  // whole part (card 10a-F6).
+  if (facts.letThrough && !readsChannelOf(match, content)) return Decode::Skip;
   return _host->hostFinish(match) ? Decode::Apply : Decode::Skip;
 }
 
@@ -1055,6 +1045,26 @@ bool NocRules::unstoredChannel(int index, uint8_t tag, mesh::GroupChannel& chann
     if ((slot.content.aliases & (1u << i)) && AliasKeys[i].tag == tag) return aliasUnstored(i, channel);
   }
   return false;
+}
+
+// Can this build read the channel the rule names (true if it names none)? Read: a channel the
+// owner stores by that name, or, where the host reads unstored channels (Plus and BBN Brew), a #
+// name or a built-in alias. A private name (no #) needs the owner's entry on every build. Every
+// alias the rule names must be read.
+bool NocRules::readsChannelOf(const NocRuleMatch& match, const NocRuleContent& content) const {
+  mesh::GroupChannel stored;
+  const bool reads = readsUnstored();
+  if (match.hasName && !(reads && match.data[0] == '#' && match.data[1]) &&
+      !_host->storedChannelByName(match.channel(), stored)) return false;
+  for (size_t i = 0; i < AliasCount; ++i) {
+    if ((content.aliases >> i & 1) && !reads && !_host->storedChannelByName(ChannelAliases[i], stored)) return false;
+  }
+  return true;
+}
+
+bool NocRules::letThroughUnread(uint8_t slot) const {
+  if (slot >= MaxRules || !_slots[slot].expires || !_slots[slot].letThrough) return false;
+  return !readsChannelOf(_slots[slot].match, _slots[slot].content);
 }
 
 // The key of alias `i` as a channel, while the owner hasn't stored a channel of that name and
