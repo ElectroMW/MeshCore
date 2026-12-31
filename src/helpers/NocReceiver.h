@@ -24,6 +24,21 @@ constexpr uint32_t MaxPartAheadSeconds = 10 * 60;
 constexpr uint32_t MaxPartLagSeconds = 10 * 60;
 // The newest one counts for this long, unless a newer one comes.
 constexpr uint32_t NewestPartMillis = MaxPartAgeSeconds * 1000;
+// The feed time floor (clock option C, card 10a-9), used only while the clock is unset and the
+// check is on but not strict. A part's time is judged against the highest revision heard from
+// its publisher since boot, in RAM only:
+// - a part older than build time - MaxPartAgeSeconds, or older than the floor, is TooOld;
+// - the floor rises by at most the uptime since its last rise + MaxPartAheadSeconds; a part
+//   further ahead is TooNew and leaves the floor alone, but is kept as the publisher's candidate.
+//   A later part above the floor whose revision is as far past the candidate's as the uptime
+//   between them (within MaxPartAheadSeconds) is accepted, and the floor moves to it: two parts
+//   that agree win over a floor stuck at an old recording. One part alone never moves it;
+// - the floor, and a revision applied under it, are forgotten FeedFloorMillis after the last
+//   rise, and as soon as the clock is set.
+// Rules from such a part run at most ProvisionalLeaseSeconds and aren't renewed, and a part
+// holding a let-through is refused whole (NocRules).
+constexpr uint32_t FeedFloorMillis = MaxPartAgeSeconds * 1000;
+constexpr uint32_t ProvisionalLeaseSeconds = 20 * 60;
 
 struct TargetBlock {
   uint8_t kind;
@@ -51,6 +66,8 @@ public:
   uint8_t total;
   uint8_t schema;
   uint8_t version;
+  // Judged by the feed time floor, not the clock: see FeedFloorMillis.
+  bool provisional = false;
 
   // Views are only valid within Handler::apply.
   bool nextTarget(size_t& offset, TargetBlock& block) const;
@@ -85,8 +102,13 @@ class Receiver {
     uint32_t revision;
     uint16_t parts;
     uint8_t total;
+    bool provisional;       // revision was applied under the feed time floor
     uint32_t newest;        // the highest revision heard, for any node, applied or not
     uint32_t newestMillis;  // when it was heard
+    uint32_t floor;         // the feed time floor, 0 for none
+    uint32_t floorMillis;   // when it last rose
+    uint32_t candidate;     // the last part refused as too new under the floor, 0 for none
+    uint32_t candidateMillis;
   };
 
   Publisher _publishers[MaxPublishers] = {};
@@ -103,6 +125,7 @@ class Receiver {
   void* _clockContext = nullptr;
   uint32_t _earliestTime = 0;
   bool _clockCheck = false;
+  bool _feedFloor = false;
   ReadUptime _readUptime = nullptr;
   bool _current = false;
 
@@ -110,6 +133,8 @@ class Receiver {
   bool matches(const TargetBlock& block) const;
   bool noteRevision(Publisher& publisher, uint32_t revision);
   Handler* findHandler(uint8_t schema, uint8_t version) const;
+  void forgetFloor(Publisher& publisher);
+  Result floorAge(Publisher& publisher, uint32_t revision, uint32_t uptime);
 
 public:
   explicit Receiver(VerifySignature verify, SaveRevision saveRevision = nullptr, void* saveContext = nullptr)
@@ -127,6 +152,12 @@ public:
   // Turning the check on also forgets the held revisions: one taken while it was
   // off may be far in the future. Nothing else forgets them, whatever the clock does.
   void setClockCheck(bool on);
+  // While the check is on and the clock unset, judge parts by the feed time floor instead of
+  // refusing them all (ClockUnset). Off is `noc clockgate strict`. Changing it forgets the floors.
+  void setFeedFloor(bool on);
+  // The check is on, the clock unset, and parts are judged by the feed time floor. A receiver
+  // with no clock at all stays strict.
+  bool provisional() const { return _clockCheck && _feedFloor && _readClock && !clockIsSet(); }
   void setUptime(ReadUptime uptime) { _readUptime = uptime; }
   bool clockIsSet() const { return _readClock && _readClock(_clockContext) >= _earliestTime; }
 

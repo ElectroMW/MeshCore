@@ -60,12 +60,13 @@ private:
     }
   };
 
-  // The part each rule came from (8 bytes a slot with padding: 128 B for 16 slots, plus 8 for `_part`). A let-through on a channel the owner stores
-  // by name (07) is watched: if the owner removes the channel, the let-through can't match, and
-  // the blocks signed beside it would then stop what it lets through. So the whole part ends.
+  // The part each rule came from (8 bytes a slot with padding: 128 B for 16 slots, plus 8 for `_part`).
+  // A let-through is watched: if the owner removes a channel it needs (by name or built-in number, as
+  // the core judges), it can't match, and the blocks signed beside it would then stop what it lets
+  // through. So the whole part ends.
   struct Part {
     uint32_t revision;
-    uint8_t index;   // below 16; Watched is added for a let-through on a stored channel
+    uint8_t index;   // below 16; Watched is added for a let-through
   };
   static constexpr uint8_t Watched = 0x80;
   void endPartsWithoutTheirChannel(uint64_t now);
@@ -77,5 +78,5 @@ private:
   FilterRule _trial;              // the rule being decoded
   uint8_t _encoding = 0;          // and its record
   uint8_t _minimumWidth = 0;      // the widest path entry it names
-  bool _letThrough = false;       // it has 0C = 1 (and, once finished, a channel by name)
+  bool _letThrough = false;       // it has 0C = 1
 };

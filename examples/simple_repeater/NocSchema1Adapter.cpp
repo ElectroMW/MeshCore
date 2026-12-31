@@ -191,22 +191,15 @@ bool NocSchema1Adapter::hostFinish(const NocRuleMatch& match) {
   }
   if (match.ignoreCaps && ((rule.sender[0] && !foldPatternForJason(rule.sender, sizeof(rule.sender), rule.sender)) ||
                            (rule.text[0] && !foldPatternForJason(rule.text, sizeof(rule.text), rule.text)))) return false;
-  // A let-through on a # channel the owner hasn't added would match nothing, and the blocks
-  // signed beside it would then stop what it lets through: it isn't accepted, so neither is its
-  // part. A block or slow-down there is kept, and matches nothing until the channel is added.
-  // (A name without # was never read unadded, and stays as it was: kept, matching nothing.)
-  mesh::GroupChannel stored;
-  const bool isStored = match.hasName && storedChannelByName(match.channel(), stored);
-  if (_letThrough && match.hasName && match.data[0] == '#' && !isStored) return false;
-  _letThrough = _letThrough && isStored;   // from here on: watch its channel (hostInstall)
+  // The core has already refused a let-through on a channel this build can't read (card 10a-F6).
+  // A block or slow-down there is kept, and matches nothing until the channel is added. Every
+  // let-through is watched (hostInstall), and the core says when its channel has gone.
   return true;
 }
 
 void NocSchema1Adapter::endPartsWithoutTheirChannel(uint64_t now) {
-  mesh::GroupChannel stored;
   for (uint8_t slot = 0; slot < NocRules::MaxRules; ++slot) {
-    if (!(_parts[slot].index & Watched) || !_core.isLive(slot)) continue;
-    if (storedChannelByName(_core.channelOf(slot), stored)) continue;
+    if (!(_parts[slot].index & Watched) || !_core.letThroughUnread(slot)) continue;
     const Part gone = _parts[slot];
     for (uint8_t other = 0; other < NocRules::MaxRules; ++other) {
       if (_parts[other].revision != gone.revision || ((_parts[other].index ^ gone.index) & ~Watched) ||
@@ -232,7 +225,8 @@ bool NocSchema1Adapter::sameRule(const FilterRule& a, const FilterRule& b) const
 
 bool NocSchema1Adapter::hostInstall(uint8_t slot, bool fresh) {
   if (slot >= NocRules::MaxRules) return fresh;
-  // A let-through on a channel by name: the owner stores it, or hostFinish() refused it.
+  // A let-through is watched: the core refused it if its channel can't be read, and says if it
+  // can't be any more.
   _parts[slot] = _part;
   if (_letThrough) _parts[slot].index |= Watched;
   if (!fresh && sameRule(_rules[slot], _trial)) return false;   // its counts and throttle go on

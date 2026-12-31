@@ -2,6 +2,7 @@
 // (NocFeature.cpp), the clock check and failed saves. The tests that need rules to
 // act are in ../test_noc_filter.
 #include "NocTestHelpers.h"
+#include <algorithm>
 #include <fstream>
 
 // Stands in for RepeaterFeatureList.cpp.
@@ -85,7 +86,7 @@ TEST(NocFeatureWiring, TheRepeatersOwnClockIsUsed) {
   NocRig r;
   EXPECT_EQ(r.caps("clock"), "ok");
   r.mesh.clock.now = NocRepeater::buildTime() - 1;
-  EXPECT_EQ(r.caps("clock"), "unset");
+  EXPECT_EQ(r.caps("clock"), "feed");   // unset: judged by the feed time floor (card 10a-9)
   r.mesh.clock.now++;
   EXPECT_EQ(r.caps("clock"), "ok");
 }
@@ -211,7 +212,9 @@ TEST_F(NocClock, OnlyPartsNearTheClockApply) {
   EXPECT_EQ(rules.applied, 2);
 }
 
-TEST_F(NocClock, AnUnsetClockAppliesNothingAndStillCarriesTheFeed) {
+// Check 5 of card 10a-9: `noc clockgate strict` is option A, as before the feed time floor.
+TEST_F(NocClock, StrictAppliesNothingWithTheClockUnsetAndStillCarriesTheFeed) {
+  ASSERT_EQ(run("noc clockgate strict"), "OK");
   const uint32_t revision = now;
   now = 1715770351;   // what a board without a clock chip starts at
   EXPECT_TRUE(hear(revision));
@@ -220,6 +223,65 @@ TEST_F(NocClock, AnUnsetClockAppliesNothingAndStillCarriesTheFeed) {
   now = revision;
   EXPECT_TRUE(hear(revision));
   EXPECT_EQ(rules.applied, 1);
+}
+
+// Card 10a-9: by default an unset clock applies the feed under the feed time floor.
+TEST_F(NocClock, AnUnsetClockAppliesTheFeedUnderTheFloor) {
+  const uint32_t revision = now;
+  now = 1715770351;
+  EXPECT_TRUE(hear(revision));
+  EXPECT_TRUE(last("applied"));
+  EXPECT_EQ(rules.applied, 1);
+  EXPECT_FALSE(hear(revision + 601));   // further ahead than uptime + 10 minutes
+  EXPECT_TRUE(last("toonew"));
+  EXPECT_FALSE(hear(revision - 1));     // behind the floor
+  EXPECT_TRUE(last("tooold"));
+  EXPECT_EQ(rules.applied, 1);
+  // After `time`, the strict check is back: the floor no longer counts.
+  now = revision + 3 * 3600;
+  EXPECT_FALSE(hear(revision + 1));
+  EXPECT_TRUE(last("tooold"));
+  EXPECT_TRUE(hear(now));
+  EXPECT_EQ(rules.applied, 2);
+}
+
+// Check 6 of card 10a-9: `noc caps` says clock=feed only while parts are judged by the floor.
+// The other tokens and their order are as before.
+TEST_F(NocClock, CapsShowTheFeedClockOnlyWhileProvisional) {
+  const std::string head = std::string("NOC schemas=01 chanhash=on spamfeed=unsupported fw=") + NOC_FIRMWARE_VERSION;
+  EXPECT_EQ(run("noc caps"), head + " clock=ok");
+  const uint32_t set = now;
+  now = NocRepeater::buildTime() - 1;
+  EXPECT_EQ(run("noc caps"), head + " clock=feed");
+  ASSERT_EQ(run("noc clockgate strict"), "OK");
+  EXPECT_EQ(run("noc caps"), head + " clock=unset");
+  ASSERT_EQ(run("noc clockgate off"), "OK");
+  EXPECT_EQ(run("noc caps"), head + " clock=off");
+  ASSERT_EQ(run("noc clockgate on"), "OK");
+  EXPECT_EQ(run("noc caps"), head + " clock=feed");
+  now = set;
+  EXPECT_EQ(run("noc caps"), head + " clock=ok");
+}
+
+// `noc clockgate strict` is saved after the version 4 record, where v1.0.0 doesn't look, and comes
+// back after a restart. Builds from before card 10a-9 read it as on, which was strict in them.
+TEST_F(NocClock, StrictIsSavedAndKeptOverARestart) {
+  const auto onFile = fs.files["/noc_cfg"];
+  ASSERT_EQ(run("noc clockgate strict"), "OK");
+  const auto strictFile = fs.files["/noc_cfg"];
+  ASSERT_EQ(strictFile.size(), onFile.size() + 3);
+  EXPECT_TRUE(std::equal(onFile.begin(), onFile.end(), strictFile.begin()));
+  EXPECT_EQ(strictFile[onFile.size() + 1], 2);
+  NocRepeater again;
+  again.setClock([](void* clock) { return *static_cast<uint32_t*>(clock); }, &now);
+  again.begin(&fs, publisher.key);
+  EXPECT_TRUE(again.clockGateEnabled());
+  now = 1715770351;
+  char reply[CLI_REPLY_BUFFER_MAX] = {};
+  ASSERT_TRUE(again.handleCommand("noc caps", reply, &admin));
+  EXPECT_NE(std::string(reply).find(" clock=unset"), std::string::npos) << reply;
+  ASSERT_EQ(run("noc clockgate on"), "OK");
+  EXPECT_EQ(fs.files["/noc_cfg"], onFile);
 }
 
 TEST_F(NocClock, UntrustEndsTheKeyAndItsRulesEvenIfItCannotBeSaved) {
