@@ -86,7 +86,7 @@ TEST(NocFeatureWiring, TheRepeatersOwnClockIsUsed) {
   NocRig r;
   EXPECT_EQ(r.caps("clock"), "ok");
   r.mesh.clock.now = NocRepeater::buildTime() - 1;
-  EXPECT_EQ(r.caps("clock"), "unset");
+  EXPECT_EQ(r.caps("clock"), "feed");   // unset: judged by the feed time floor (card 10a-9)
   r.mesh.clock.now++;
   EXPECT_EQ(r.caps("clock"), "ok");
 }
