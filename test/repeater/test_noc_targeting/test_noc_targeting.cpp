@@ -1971,6 +1971,20 @@ TEST(NocSchema2, TheLetThroughPartSchema1RefusesIsAppliedHere) {
   EXPECT_FALSE(s.relays(Node::text("#vec-one", "Ann", "hello")));
 }
 
+// Card 10a-F6 on Plus and BBN Brew: a let-through on a built-in channel the owner hasn't added is
+// read by its published key and applied (card 10a-A1). One on a name without # can't be read, so
+// its part is refused, as on Schema 1. Added, it applies.
+TEST(NocSchema2, ALetThroughOnAnUnaddedPrivateChannelRefusesItsPartAndABuiltInOneIsApplied) {
+  Node r;
+  EXPECT_EQ(r.outcome(record(0xE0, 1, field(1, {1}) + field(2, str("^Ann")) + LetThrough)), 'a');
+  const Bytes mine = record(0xE0, 1, field(7, str("Local")) + field(2, str("^Ann")) + LetThrough);
+  EXPECT_EQ(r.outcome(mine), 'r');
+  EXPECT_EQ(r.caps("last"), "rejected");
+  EXPECT_EQ(r.outcome(record(0xE0, 1, field(7, str("Local")) + field(2, str("^Ann")))), 'a');   // a block is kept
+  r.add("Local 00112233445566778899aabbccddeeff");
+  EXPECT_EQ(r.outcome(mine), 'a');
+}
+
 // The owner removes the channel of a live let-through. A # channel is still read with its name's
 // key, so its part stays. A channel without # can't be, so, as on Schema 1, its part ends.
 TEST(NocSchema2, RemovingTheChannelOfALiveLetThroughEndsItsPartOnlyWithoutAHash) {
@@ -1982,6 +1996,14 @@ TEST(NocSchema2, RemovingTheChannelOfALiveLetThroughEndsItsPartOnlyWithoutAHash)
   EXPECT_TRUE(r.relays(Node::text("#far", "Bob", "hello")));   // the filter's next pass
   EXPECT_EQ(r.held(), 2);
   EXPECT_FALSE(r.relays(makePacket(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_ADVERT)));
+
+  // A built-in channel (01) is read by its published key (card 10a-A1), so its part stays too.
+  Node p;
+  p.add("Public " MESHCORE_PUBLIC_PSK_HEX);
+  ASSERT_EQ(p.feed(record(0xE0, 1, field(1, {1}) + field(2, str("^Ann")) + LetThrough) + Bytes{0x13}), "applied");
+  ASSERT_EQ(p.run("filter chan del Public").substr(0, 2), "OK");
+  EXPECT_TRUE(p.relays(Node::text("#far", "Bob", "hello")));
+  EXPECT_EQ(p.held(), 2);
 
   Node u;
   ASSERT_EQ(u.run("filter chan add mine 00112233445566778899aabbccddeeff").substr(0, 2), "OK");

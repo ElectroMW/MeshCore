@@ -202,12 +202,14 @@ In schema-02 firmware, a rule can name a channel (field `07`) that you haven't a
 - **Your own entry comes first.** If you add the channel, before or during the rule, your entry is used and your
   own filters see its messages.
 - **Any other name needs you to add it.** A private channel's key can't be worked out from its name. Until
-  you add it the rule does nothing, and `noc rules` ends with `channel=not-added`. The built-in channel
+  you add it the rule does nothing, and `noc rules` ends with `channel=not-added`. A let-through on such a
+  channel is refused, with its whole part, as in schema-01 firmware: `noc caps last` shows `last=rejected`. The built-in channel
   numbers (field `01`: Public, `#test` and the rest) are the exception on builds that read channels you
   haven't added (Plus and BBN Brew): their keys are known, so a rule on one works with or without your entry,
   and `noc rules` doesn't say `not-added`. Your own entry still comes first, and your own filters, the spam
-  scorer and the flow guard still treat such a message as unread. On Minimal they do nothing until you
-  add the channel; a feed that wants them to work everywhere there names them with field `07`.
+  scorer and the flow guard still treat such a message as unread, and a let-through on one is applied. On
+  Minimal they do nothing until you add the channel, and a let-through on one you haven't added refuses
+  its part; a feed that wants them to work everywhere there names them with field `07`.
 - **Removing a channel under a live let-through.** A `#` channel's let-through goes on with the key
   worked out from its name. One on a channel without `#` can't, so, as in schema-01 firmware, every rule
   that came in the same part, from that publisher, ends at once.
