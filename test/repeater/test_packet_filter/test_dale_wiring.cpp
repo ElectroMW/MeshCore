@@ -214,6 +214,25 @@ TEST(SpamOwner, TheChoiceSurvivesARestartAndCanBeGivenUp) {
   EXPECT_POLICY(n.filter, SPAM_MODE_DROP, 88);
 }
 
+// Card 10a-E1: with the filter off a NOC's setting is ignored, the owner's own is used and never
+// changed; the lease is kept and acts again on `filter on`.
+TEST(SpamOwner, FilterOffIgnoresTheNocSettingAndOnRestoresIt) {
+  FilterRules f; FakeOverlay noc;
+  f.setRuleSource(&noc); f.setPolicySource(&noc);
+  cli(f, "spam feed on");
+  noc.mode = SPAM_MODE_DROP; noc.threshold = 60;
+  EXPECT_POLICY(f, SPAM_MODE_DROP, 60);
+  EXPECT_EQ(cli(f, "off"), "OK - filter off");
+  EXPECT_POLICY(f, SPAM_MODE_OFF, 90);
+  EXPECT_EQ(cli(f, "spam feed"), "spam feed on; effective off; threshold 90");
+  EXPECT_EQ(cli(f, "on"), "OK - filter on");
+  EXPECT_POLICY(f, SPAM_MODE_DROP, 60);
+  cli(f, "off");
+  noc.mode = noc.threshold = 0;                       // the lease ends while the filter is off
+  cli(f, "on");
+  EXPECT_POLICY(f, SPAM_MODE_OFF, 90);
+}
+
 // ------------------------------------------------- airtime control and requests
 
 TEST(Traffic, OffByDefaultAndCostsNothing) {
