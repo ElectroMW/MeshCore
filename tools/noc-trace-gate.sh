@@ -907,7 +907,8 @@ faults_bbn() {
   # BBN, where the feed reaches the pause through NocBbnAdapter::passVerified (card 10a-7b), so n13 lets a part that is current
   # but not fresh (an older part within the lag, new bytes, so the record below doesn't hold it) through the pause there. The
   # trace's pause units send such parts (back=1, 300); if it misses them, RepeatsAreRefusedAndEarnNoPauseExemption hears one.
-  fault n13 bbn $BA 's/if (part.fresh) _filter.allowVerifiedFeedPart(/_filter.allowVerifiedFeedPart(/' \
+  # (The sed spells the call's name in two pieces so that tools/check-build-tree.sh bbn doesn't count this line as the link.)
+  fault n13 bbn $BA 's/if (part.fresh) _filter.allow\(VerifiedFeedPart(\)/_filter.allow\1/' \
     "test_noc_filter NocFilterLink.RepeatsAreRefusedAndEarnNoPauseExemption"
   # Card 10a-7b's record (which absorbs 10a-P): it forgets what it has seen, so a replayed part passes the pause again.
   fault n18 bbn $PF 's/memcmp(seen.hash, hash, sizeof(hash)) == 0) return false;/memcmp(seen.hash, hash, sizeof(hash)) == 0) (void)0;/' \
