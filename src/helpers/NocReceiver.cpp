@@ -135,9 +135,40 @@ void Receiver::setClockCheck(bool on) {
       _publishers[i].parts = 0;
       _publishers[i].total = 0;
       _publishers[i].newest = 0;
+      _publishers[i].floor = 0;
+      _publishers[i].provisional = false;
     }
   }
   _clockCheck = on;
+}
+
+void Receiver::setFeedFloor(bool on) {
+  if (on != _feedFloor) {
+    for (size_t i = 0; i < _publisherCount; ++i) forgetFloor(_publishers[i]);
+  }
+  _feedFloor = on;
+}
+
+// The floor, and a revision applied under it: a poisoned future one must not hold for good.
+void Receiver::forgetFloor(Publisher& publisher) {
+  publisher.floor = 0;
+  if (publisher.provisional) {
+    publisher.revision = 0;
+    publisher.parts = 0;
+    publisher.total = 0;
+    publisher.provisional = false;
+  }
+}
+
+// A part's age while the clock is unset, judged by the feed time floor (see FeedFloorMillis).
+Result Receiver::floorAge(Publisher& publisher, uint32_t revision, uint32_t uptime) {
+  if (publisher.floor && uptime - publisher.floorMillis >= FeedFloorMillis) forgetFloor(publisher);
+  if (_earliestTime > MaxPartAgeSeconds && revision < _earliestTime - MaxPartAgeSeconds) return Result::TooOld;
+  if (!publisher.floor) return Result::Applied;
+  if (revision < publisher.floor) return Result::TooOld;
+  const uint32_t rise = (uptime - publisher.floorMillis) / 1000 + MaxPartAheadSeconds;
+  if (revision - publisher.floor > rise) return Result::TooNew;
+  return Result::Applied;
 }
 
 Handler* Receiver::findHandler(uint8_t schema, uint8_t version) const {
@@ -207,8 +238,22 @@ Result Receiver::receive(const uint8_t* key, const uint8_t* payload, size_t size
   if (_clockCheck) {
     const uint32_t now = _readClock ? _readClock(_clockContext) : 0;
     if (!_readClock || now < _earliestTime) {
-      age = Result::ClockUnset;
+      if (_feedFloor && _readClock) {
+        const uint32_t uptime = _readUptime ? _readUptime() : 0;
+        part.provisional = true;
+        age = floorAge(publisher, part.revision, uptime);
+        if (age == Result::Applied && part.revision > publisher.floor) {
+          publisher.floor = part.revision;
+          publisher.floorMillis = uptime;
+        }
+      } else {
+        age = Result::ClockUnset;
+      }
     } else {
+      // Nothing taken under the feed time floor survives the clock being set.
+      for (size_t i = 0; i < _publisherCount; ++i) {
+        if (_publishers[i].floor || _publishers[i].provisional) forgetFloor(_publishers[i]);
+      }
       if (part.revision < now && now - part.revision > MaxPartAgeSeconds) age = Result::TooOld;
       if (part.revision > now && part.revision - now > MaxPartAheadSeconds) age = Result::TooNew;
     }
@@ -240,6 +285,7 @@ Result Receiver::receive(const uint8_t* key, const uint8_t* payload, size_t size
   if (!handler->apply(part)) return Result::Rejected;
   if (part.revision != publisher.revision) publisher.parts = 0;
   publisher.revision = part.revision;
+  publisher.provisional = part.provisional;
   publisher.total = part.total;
   publisher.parts |= bit;
   return Result::Applied;

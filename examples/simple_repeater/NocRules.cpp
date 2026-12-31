@@ -38,6 +38,7 @@ constexpr uint8_t CountOnly = 0x1D;
 constexpr uint8_t IgnoreCaps = 0x1E;
 constexpr uint8_t LastField = IgnoreCaps;
 constexpr uint32_t LeaseUnitMillis = 15 * 60 * 1000;
+constexpr uint64_t ProvisionalLeaseMillis = uint64_t(mesh::noc::ProvisionalLeaseSeconds) * 1000;
 constexpr size_t MaxUpdates =
     (mesh::noc::MaxPayloadSize - mesh::noc::SignatureSize - mesh::noc::HeaderSize) / 3 + 2;
 
@@ -572,6 +573,9 @@ bool NocRules::apply(const mesh::noc::Part& part) {
       if (encoding != ClearRule) {
         const Decode result = decodeRule(encoding, bytes, fieldCount, match, content, facts);
         if (result == Decode::Invalid) return false;
+        // Under the feed time floor a part's age is unknown, so it may only narrow: one holding a
+        // let-through, or an action this build doesn't know, is refused whole (card 10a-9, (a)).
+        if (part.provisional && mayLetThrough(bytes, fieldCount)) return false;
         // The owner's chanhash setting turns off channel-tag rules only. The rest
         // of the part still applies.
         const bool tagOff = facts.channelTag && !_channelHash;
@@ -643,7 +647,9 @@ bool NocRules::apply(const mesh::noc::Part& part) {
     const bool changed = _host->hostInstall(entry.slot, fresh) || fresh;
     // A refresh of an unchanged, live, renewing rule must not shorten a lease
     // that drops have already extended.
-    const uint64_t keptExpiry = (!changed && match.renewUnits) ? slot.expires : 0;
+    // Under the feed time floor a lease is at most ProvisionalLeaseSeconds and 18 doesn't renew it.
+    const bool renews = match.renewUnits && !part.provisional;
+    const uint64_t keptExpiry = (!changed && renews) ? slot.expires : 0;
     if (changed) {
       clearCounts(entry.slot);
       slot.match = match;
@@ -657,8 +663,10 @@ bool NocRules::apply(const mesh::noc::Part& part) {
     slot.schema = part.schema;
     slot.id = entry.id;
     slot.match.order = match.order;
-    slot.expires = now + uint64_t(match.leaseUnits) * LeaseUnitMillis;
-    slot.renewalDeadline = match.renewUnits ? now + uint64_t(match.maxUnits) * LeaseUnitMillis : 0;
+    uint64_t lease = uint64_t(match.leaseUnits) * LeaseUnitMillis;
+    if (part.provisional && lease > ProvisionalLeaseMillis) lease = ProvisionalLeaseMillis;
+    slot.expires = now + lease;
+    slot.renewalDeadline = renews ? now + uint64_t(match.maxUnits) * LeaseUnitMillis : 0;
     if (keptExpiry > slot.expires) slot.expires = keptExpiry < slot.renewalDeadline ? keptExpiry : slot.renewalDeadline;
   }
   if (spam) _module->commitRecord(part.publisher, spam);
