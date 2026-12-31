@@ -6051,7 +6051,7 @@ TEST(FilterForwardingPause, ReplayOfTheFirstPartAfterMoreThanAFullRecordIsRefuse
     EXPECT_EQ(passed, i < FILTER_FEED_PARTS_KEPT) << int(i);
   }
   EXPECT_FALSE(r.passes(feedPart(1797000000, 0)));
-  EXPECT_EQ(r.filter.feedPartsHeld(), 5u + 1u);
+  EXPECT_EQ(r.filter.feedPartsHeld(), 5u);   // the replay is an exact repeat: refused, not counted
 }
 
 TEST(FilterForwardingPause, AnOldSlotIsReusedOneAtATime) {
