@@ -556,8 +556,8 @@ TEST(NocVectors62, EachVectorComesOutAsDesign62Says) {
   EXPECT_EQ(applied + left + refused, int(sizeof(Vectors62) / sizeof(Vectors62[0])));
   EXPECT_GT(applied, 15);
 #if NOC_HOST_JH2
-  EXPECT_EQ(left, 1);      // only a capital in the pattern; a part is never refused here
-  EXPECT_EQ(refused, 0);
+  EXPECT_EQ(left, 1);      // only a capital in the pattern
+  EXPECT_EQ(refused, 1);   // only a let-through on a private channel not added (card 10a-F6)
 #else
   EXPECT_GT(left, 5);
   EXPECT_GT(refused, 0);
@@ -1731,9 +1731,14 @@ TEST(NocSchema1, ALetThroughOnAnUnaddedChannelRefusesItsWholePart) {
   EXPECT_TRUE(s.relays(Node::text("#vec-one", "Ann", "hello")));
   s.add("#vec-one");
   EXPECT_FALSE(s.relays(Node::text("#vec-one", "Ann", "hello")));
-  // A name without # was never read unadded: a let-through there is kept, matching nothing.
-  Node u;
-  EXPECT_EQ(u.outcome(record(0xE0, 1, field(7, str("Local")) + field(2, str("^Ann")) + LetThrough)), 'a');
+  // The same for a name without # and a built-in channel (card 10a-F6): neither is read unadded.
+  for (const Bytes& channel : {field(7, str("Local")), field(1, {1})}) {
+    Node u;
+    EXPECT_EQ(u.outcome(record(0xE0, 1, channel + field(2, str("^Ann")) + LetThrough)), 'r');
+    EXPECT_EQ(u.caps("last"), "rejected");
+    u.add(channel[0] == 7 ? "Local 00112233445566778899aabbccddeeff" : "Public " MESHCORE_PUBLIC_PSK_HEX);
+    EXPECT_EQ(u.outcome(record(0xE0, 1, channel + field(2, str("^Ann")) + LetThrough)), 'a');
+  }
 }
 #endif
 
@@ -1954,6 +1959,20 @@ TEST(NocSchema2, TheLetThroughPartSchema1RefusesIsAppliedHere) {
   Node s;
   EXPECT_EQ(s.outcome(record(0xE0, 1, field(7, str("#vec-one")) + field(2, str("^Ann")))), 'a');
   EXPECT_FALSE(s.relays(Node::text("#vec-one", "Ann", "hello")));
+}
+
+// Card 10a-F6 on Plus and BBN Brew: a let-through on a built-in channel the owner hasn't added is
+// read by its published key and applied (card 10a-A1). One on a name without # can't be read, so
+// its part is refused, as on Schema 1. Added, it applies.
+TEST(NocSchema2, ALetThroughOnAnUnaddedPrivateChannelRefusesItsPartAndABuiltInOneIsApplied) {
+  Node r;
+  EXPECT_EQ(r.outcome(record(0xE0, 1, field(1, {1}) + field(2, str("^Ann")) + LetThrough)), 'a');
+  const Bytes mine = record(0xE0, 1, field(7, str("Local")) + field(2, str("^Ann")) + LetThrough);
+  EXPECT_EQ(r.outcome(mine), 'r');
+  EXPECT_EQ(r.caps("last"), "rejected");
+  EXPECT_EQ(r.outcome(record(0xE0, 1, field(7, str("Local")) + field(2, str("^Ann")))), 'a');   // a block is kept
+  r.add("Local 00112233445566778899aabbccddeeff");
+  EXPECT_EQ(r.outcome(mine), 'a');
 }
 
 // The owner removes the channel of a live let-through. A # channel is still read with its name's

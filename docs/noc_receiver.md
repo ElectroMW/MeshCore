@@ -172,12 +172,14 @@ In schema-02 firmware, a rule can name a channel (field `07`) that you haven't a
 - **Your own entry comes first.** If you add the channel, before or during the rule, your entry is used and your
   own filters see its messages.
 - **Any other name needs you to add it.** A private channel's key can't be worked out from its name. Until
-  you add it the rule does nothing, and `noc rules` ends with `channel=not-added`. The built-in channel
+  you add it the rule does nothing, and `noc rules` ends with `channel=not-added`. A let-through on such a
+  channel is refused, with its whole part, as in schema-01 firmware: `noc caps last` shows `last=rejected`. The built-in channel
   numbers (field `01`: Public, `#test` and the rest) are the exception on builds that read channels you
   haven't added (Plus and BBN Brew): their keys are known, so a rule on one works with or without your entry,
   and `noc rules` doesn't say `not-added`. Your own entry still comes first, and your own filters, the spam
-  scorer and the flow guard still treat such a message as unread. On Minimal they do nothing until you
-  add the channel; a feed that wants them to work everywhere there names them with field `07`.
+  scorer and the flow guard still treat such a message as unread, and a let-through on one is applied. On
+  Minimal they do nothing until you add the channel, and a let-through on one you haven't added refuses
+  its part; a feed that wants them to work everywhere there names them with field `07`.
 - **Removing a channel under a live let-through.** A `#` channel's let-through goes on with the key
   worked out from its name. One on a channel without `#` can't, so, as in schema-01 firmware, every rule
   that came in the same part, from that publisher, ends at once.
@@ -188,7 +190,8 @@ have added with `filter chan add`.
 - **A channel you haven't added matches nothing.** A block or slow-down rule on it is kept, and starts
   acting once you add the channel. Until then `noc rules` ends the rule with `channel=not-added`. That goes
   for `#` channels as well: schema-01 firmware doesn't work out their keys from the name.
-- **A let-through on a `#` channel you haven't added is refused, with its whole part.** It would match
+- **A let-through on a channel you haven't added is refused, with its whole part.** That is any channel
+  by name, `#` or not, and any built-in channel number (field `01`, `Public` say). It would match
   nothing, and the blocks signed beside it would then stop what it was meant to let through. `noc caps last`
   shows `last=rejected`, and the rules from before stay until they run out. Add the channel and the next
   update applies.
@@ -198,7 +201,8 @@ have added with `filter chan add`.
   channel again.
 - **The exact bytes are the name**, so capitals count. `filter chan add` takes names of up to 15 bytes, so a
   longer name in a rule never matches here.
-- The built-in channel numbers (field `01`) are the same: each needs its channel added.
+- The built-in channel numbers (field `01`) are the same: each needs its channel added, and a let-through
+  on one you haven't added refuses its part. A rule naming several needs every one added.
 
 ## Channel-tag rules
 
@@ -261,10 +265,14 @@ packets by the first byte of a node's key, and for adverts and anonymous request
   let-through, and a block beside it would then stop more than was signed. The rules from before stay until
   they run out. This includes a let-through by channel tag while `chanhash` is `off`. The check covers one part, so a
   publisher keeps a block and its let-throughs in the same part.
-- A let-through that is accepted can still do nothing while the block beside it acts. One for a channel you
-  haven't added (`Public`, say) matches nothing until you add it, and one by channel tag matches nothing while
-  `chanhash` is turned `off` during its lease. The block goes on stopping what it names. Both are shown in
-  `noc rules`: `channel=not-added`, or the tag rule's count staying still.
+- It's refused too if a let-through names a channel this build can't read (see "Channels by name"): on
+  schema-01 firmware, any channel you haven't added; on schema-02 and BBN Brew, a channel without `#` you
+  haven't added.
+- A let-through that is accepted can still do nothing while the block beside it acts. One on a built-in channel
+  number (`01`) whose channel you delete during its lease matches nothing on schema-01 firmware (one by name
+  ends its part instead), and one by channel tag
+  matches nothing while `chanhash` is turned `off` during its lease. The block goes on stopping what it
+  names. Both are shown in `noc rules`: `channel=not-added`, or the tag rule's count staying still.
 - Anything else wrong or new inside one rule leaves out that whole rule: a length, flag, value, combination or
   field this build doesn't know. The other rules apply. The repeater never drops only the field, because the
   rest of the rule would then match more than was signed. A rule that is left out takes no place.
