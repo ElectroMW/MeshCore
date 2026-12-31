@@ -49,9 +49,9 @@ TEST(SysCommand, TheLongestReplyFitsAndShowsOnlyNumbers) {
   const std::string r = node().run("sys");
   EXPECT_LT(r.size(), (size_t)CLI_REPLY_MAX);
 #ifdef SYS_TEST_ESP32
-  const char* form = "heap \\d+ free \\(min \\d+\\) of \\d+; stack \\d+ free; cpu \\d+\\.\\d% 1m, \\d+\\.\\d% boot; loop max \\d+ms; pass avg \\d+us 1m, \\d+us boot";
+  const char* form = "heap \\d+ free \\(min \\d+\\) of \\d+; stack \\d+ free; cpu \\d+\\.\\d% 1m, \\d+\\.\\d% boot; loop max \\d+ms; avg \\d+/\\d+us";
 #else
-  const char* form = "cpu \\d+\\.\\d% 1m, \\d+\\.\\d% boot; loop max \\d+ms; pass avg \\d+us 1m, \\d+us boot";
+  const char* form = "cpu \\d+\\.\\d% 1m, \\d+\\.\\d% boot; loop max \\d+ms; avg \\d+/\\d+us";
 #endif
   EXPECT_TRUE(std::regex_match(r, std::regex(form))) << r;
   EXPECT_TRUE(node().fs.files.empty());   // and nothing is written

@@ -175,11 +175,12 @@ Flags stay set until the node reboots or `clear stats` is run.
 
 **Serial Only:** No, it also works over remote admin
 
-**Note:** Shows numbers only, never a setting or a key. Output format on nRF52: `heap <bytes> free of <bytes>; stack <bytes> free; cpu <n>% 1m, <n>% boot; loop max <ms>ms`. ESP32 adds the heap's lowest point since boot: `heap <bytes> free (min <bytes>) of <bytes>`. Other platforms show only the load part.
+**Note:** Shows numbers only, never a setting or a key. Output format on nRF52: `heap <bytes> free of <bytes>; stack <bytes> free; cpu <n>% 1m, <n>% boot; loop max <ms>ms; avg <us>/<us>us`. ESP32 adds the heap's lowest point since boot: `heap <bytes> free (min <bytes>) of <bytes>`. Other platforms show only the load part.
 
 - `stack` is the loop task's stack that has never been used since boot. If it nears zero, the stack is close to overflowing.
 - `cpu` is how busy the main loop was, over the last full minute and since boot. With `powersaving` on, it is the share of time the CPU was awake. With it off, the CPU never sleeps, so it is the share of the loop's capacity that work took: how far the loop's pass rate fell below its best one-second rate since boot. Either way a quiet node reads close to 0%. Radio interrupts and other tasks, such as Bluetooth and USB, are not counted separately.
 - `loop max` is the longest single pass of the main loop in the last minute or so. Packets wait while a pass runs, so a high value means slow handling.
+- `avg` is the average time one pass of the main loop takes, sleep left out, in microseconds: the last minute, then since boot. It goes down when the firmware does less work, so it is the figure to compare between builds. With power saving off the cpu % is measured against the best pass rate since boot, so it can rise when passes get faster.
 
 ---
 
