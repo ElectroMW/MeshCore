@@ -116,6 +116,8 @@ TEST(NocFilterLink, ThePauseExemptionEndsWithThePacket) {
 
 TEST(NocFilterLink, WithTheClockUnsetTheFeedPassesThePauseAndAppliesNothing) {
   Paused r;
+  // `noc clockgate strict` (option A): the default judges parts by the feed time floor (card 10a-9).
+  ASSERT_EQ(r.run("noc clockgate strict"), "OK");
   const uint32_t revision = r.mesh.clock.now;
   r.mesh.clock.now = 1715770351;
   r.run("filter pause on");
