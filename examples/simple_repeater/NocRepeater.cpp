@@ -95,9 +95,11 @@ bool NocRepeater::read(File& file, Config& config) {
     for (size_t j = 0; j < i; ++j) if (strcmp(config.names[j], config.names[i]) == 0) return false;
     memset(config.names[i] + strlen(config.names[i]), 0, sizeof(config.names[i]) - strlen(config.names[i]));
   }
+  // After the record: off (00) or strict (02). Anything else, or nothing, is the default, on.
   uint8_t gate[3];
-  config.clockGate = !(file.read(gate, sizeof(gate)) == sizeof(gate) && gate[0] == ClockGateTag &&
-                       gate[1] == 0 && gate[2] == 0xFF);
+  config.clockGate = ClockGateOn;
+  if (file.read(gate, sizeof(gate)) == sizeof(gate) && gate[0] == ClockGateTag && gate[2] == 0xFF &&
+      (gate[1] == ClockGateOff || gate[1] == ClockGateStrict)) config.clockGate = gate[1];
   return true;
 }
 
@@ -108,10 +110,12 @@ bool NocRepeater::write(File& file, void* candidate) {
   uint8_t check[CheckSize];
   mesh::Utils::sha256(check, sizeof(check), bytes, size);
   if (file.write(bytes, size) != size || file.write(check, sizeof(check)) != sizeof(check)) return false;
-  // Only "off" is stored, after the version 4 record. v1.0.0 reads that record and
-  // ignores what follows it. It would discard a file with a newer version number.
-  if (static_cast<const Config*>(candidate)->clockGate) return true;
-  const uint8_t gate[] = {ClockGateTag, 0, 0xFF};
+  // Only "off" and "strict" are stored, after the version 4 record. v1.0.0 reads that record and
+  // ignores what follows it. It would discard a file with a newer version number. Builds before
+  // card 10a-9 read "strict" as on, which was strict in them.
+  const uint8_t mode = static_cast<const Config*>(candidate)->clockGate;
+  if (mode == ClockGateOn) return true;
+  const uint8_t gate[] = {ClockGateTag, mode, 0xFF};
   return file.write(gate, sizeof(gate)) == sizeof(gate);
 }
 
@@ -145,6 +149,7 @@ void NocRepeater::begin(FILESYSTEM* fs, const uint8_t* localKey) {
     }
   }
   _receiver.setClockCheck(clockGateEnabled());
+  _receiver.setFeedFloor(_config.clockGate == ClockGateOn);
   updateChannel();
 }
 
@@ -181,6 +186,7 @@ void NocRepeater::apply(const Config& config) {
   for (size_t i = 0; i < config.groups; ++i) _receiver.addGroup(config.names[i]);
   _config = config;
   _receiver.setClockCheck(clockGateEnabled());
+  _receiver.setFeedFloor(_config.clockGate == ClockGateOn);
   updateChannel();
 }
 
@@ -255,7 +261,8 @@ bool NocRepeater::handleCommand(const char* command, char* reply, const ClientIn
       used = appendReply(reply, used, " skipped=%u", filter->skippedRules());
     }
     appendReply(reply, used, " clock=%s",
-                !clockGateEnabled() ? "off" : _receiver.clockIsSet() ? "ok" : "unset");
+                !clockGateEnabled() ? "off" : _receiver.clockIsSet() ? "ok" :
+                _receiver.provisional() ? "feed" : "unset");
     return true;
   }
 
@@ -315,9 +322,13 @@ void NocRepeater::updateConfig(const char* sub, char* reply) {
   } else if (strcmp(sub, "chanhash on") == 0 || strcmp(sub, "chanhash off") == 0) {
     next.channelHash = strcmp(sub, "chanhash on") == 0;
     restricts = !next.channelHash;
-  } else if (strcmp(sub, "clockgate on") == 0 || strcmp(sub, "clockgate off") == 0) {
-    next.clockGate = strcmp(sub, "clockgate on") == 0;
-    restricts = next.clockGate;
+  } else if (strcmp(sub, "clockgate on") == 0 || strcmp(sub, "clockgate off") == 0 ||
+             strcmp(sub, "clockgate strict") == 0) {
+    // off < on (the feed time floor while the clock is unset) < strict.
+    next.clockGate = ClockGateStrict;
+    if (strcmp(sub, "clockgate on") == 0) next.clockGate = ClockGateOn;
+    if (strcmp(sub, "clockgate off") == 0) next.clockGate = ClockGateOff;
+    restricts = next.clockGate != ClockGateOff && next.clockGate >= _config.clockGate;
   } else if (strncmp(sub, "trust ", 6) == 0 || strncmp(sub, "untrust ", 8) == 0) {
     const bool add = sub[0] == 't';
     const char* hex = sub + (add ? 6 : 8);
@@ -369,7 +380,8 @@ void NocRepeater::updateConfig(const char* sub, char* reply) {
       if (restricts) {
         _unsaved = true;
         snprintf(reply, CLI_REPLY_MAX, "Err - NOT SAVED. It's %s now, but the old NOC settings return after "
-                 "a restart. Send it again to retry", strcmp(sub, "clockgate on") == 0 ? "on" : "off");
+                 "a restart. Send it again to retry", strcmp(sub, "clockgate on") == 0 ? "on" :
+                 strcmp(sub, "clockgate strict") == 0 ? "strict" : "off");
       } else {
         strcpy(reply, "Err - NOC config write failed, nothing changed");
       }

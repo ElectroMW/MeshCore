@@ -25,8 +25,10 @@ trust the NOC:
 
 **Set the clock again after a restart** unless the board has a clock chip or a GPS fix.
 nRF52 and RP2040 boards without a clock chip lose the time at every restart. ESP32 boards keep it
-over a reboot and lose it in a power cut. Until the clock is set, the repeater relays the
-feed to others and applies none of it.
+over a reboot and lose it in a power cut. Until the clock is set, the repeater judges the feed by
+its own time floor (see "Feed time floor"): it applies blocking rules for 20 minutes at a time,
+and nothing that lets traffic through. `noc caps` then shows `clock=feed`. With
+`noc clockgate strict` it relays the feed to others and applies none of it until the clock is set.
 
 In a build with mesh clock sync, `clock mesh on` lets the repeater set its own clock from the adverts it hears. **With the NOC, use
 `clock mesh mode trusted`** and add the keys of nodes you trust with `clock mesh trusted add`. In the
@@ -49,7 +51,7 @@ use `clkreboot`, then set the time again.
 | `noc join <group name>` / `noc leave <group name>` | Change which named targets can apply rules. After `leave`, rules already received run to the end of their lease |
 | `noc channel #name` | Override the public hashtag channel |
 | `noc chanhash on` / `noc chanhash off` | Allow feed rules that match a Group Data or group-text channel tag (the default), or skip them. See "Channel-tag rules" |
-| `noc clockgate on` / `noc clockgate off` | Turn the clock check on (the default) or off. See "Clock check" |
+| `noc clockgate on` / `noc clockgate strict` / `noc clockgate off` | Turn the clock check on (the default: with the clock unset, the feed time floor), strict (with the clock unset, nothing applies) or off. See "Clock check" |
 | `noc reset` | Clear all publisher and group enrollment, restore `#noc`, and turn on channel-tag rules and the clock check |
 
 `noc caps` returns one line, for example
@@ -75,7 +77,7 @@ kept in RAM only. `skipped` appears only when the latest applied update held rul
 left out, and counts them over all parts of that update. A rule is left out if it holds anything this
 build doesn't accept (see "What is refused and what is left out"), or a channel tag while `chanhash` is `off`. Anyone can send junk on the public channel,
 which changes `last` to `invalid` or `untrusted` and does nothing else. Check `noc rules` too. With
-`filter off`, feed rules don't act, although `last` can still say `applied`. `clock` is `ok`, `unset`, or `off` if the clock check is off. Fields are appended, so parse by `key=value`.
+`filter off`, feed rules don't act, although `last` can still say `applied`. `clock` is `ok`, `feed` while the clock is unset and parts are judged by the feed time floor, `unset` while the clock is unset with `noc clockgate strict`, or `off` if the clock check is off. Fields are appended, so parse by `key=value`.
 Schema IDs are two-digit hexadecimal values separated by commas, or `none`
 when no filter schema handler is registered. `chanhash` is `on` or `off`.
 `spamfeed` is `on`, `off`, or `unsupported` on builds without schema `02`.
@@ -90,11 +92,11 @@ and does not write to flash.
 
 If the repeater can't save a change:
 
-- `noc untrust`, `noc reset`, `noc leave`, `noc chanhash off` and `noc clockgate on` still take effect
+- `noc untrust`, `noc reset`, `noc leave`, `noc chanhash off`, `noc clockgate strict` and `noc clockgate on` (from off) still take effect
   at once. The reply starts `Err - NOT SAVED`, and the old settings return after a restart. `noc` shows
   `NOT SAVED` until a save works. The repeater doesn't retry by itself: send the command again, or
   make any other NOC change.
-- `noc trust`, `noc join`, `noc channel`, `noc chanhash on` and `noc clockgate off` change nothing.
+- `noc trust`, `noc join`, `noc channel`, `noc chanhash on`, `noc clockgate off` and `noc clockgate on` (from strict) change nothing.
 
 Known schema IDs accept any nonzero schema version. A newer version may
 add fields or records while keeping the existing encodings and meanings.
@@ -115,7 +117,7 @@ Anyone can record a signed part and send it again later. The clock check refuses
 
 | `last=` | Meaning | What to do |
 | --- | --- | --- |
-| `noclock` | The clock reads earlier than the time this firmware was built, so it isn't set | Set the clock |
+| `noclock` | With `noc clockgate strict`: the clock reads earlier than the time this firmware was built, so it isn't set | Set the clock |
 | `tooold` | The part's revision is more than 2 hours behind the clock | Nothing, if `clock` shows the right UTC time: it was an old recording. Otherwise correct the clock |
 | `toonew` | The part's revision is more than 10 minutes ahead of the clock | Correct the clock: it is slow |
 | `replay` | This part, or a newer revision, has already been applied. Repeats are normal | Nothing. If every new update shows this, see "Clearing a held revision" |
@@ -141,6 +143,34 @@ Anyone can record a signed part and send it again later. The clock check refuses
 
 `noc trust`, `noc untrust`, `noc reset`, `noc rules` and the other admin commands work whatever
 the clock says.
+
+### Feed time floor
+
+A clock earlier than the time this firmware was built counts as unset. With `noc clockgate on`
+(the default) the repeater then judges each part by the feed instead of the clock, so that a
+repeater with no clock chip gets its rules back within about 15 minutes of a power cut. It keeps,
+for each publisher and in RAM only, the highest revision heard since the restart (the floor):
+
+- A part signed more than 2 hours before this firmware was built, or older than the floor, shows
+  `tooold`.
+- The floor rises by at most the uptime since it last rose, plus 10 minutes. A part further ahead
+  shows `toonew` and leaves the floor alone.
+- Two updates that agree win: the last part refused as `toonew` is remembered, and a later part
+  whose revision is as far past it as the time between them (within 10 minutes) is accepted, and the
+  floor moves to it. So a floor stuck at an old recording catches up with the real feed within one
+  refresh. One part alone never moves it.
+- A part that holds a let-through (`0C`), or an action this build doesn't know, is refused whole
+  (`rejected`), so a part whose age can't be judged can only narrow.
+- Every rule it applies runs at most 20 minutes, and `18` doesn't renew it. Shorter leases keep
+  their length. A clear (`E2`) works as usual.
+- The floor, and a revision applied under it, are forgotten 2 hours after the floor last rose, and as
+  soon as the clock is set. A revision far in the future then stops the feed for 2 hours at most.
+- Once the clock is set, the strict check above is back.
+
+Someone near the repeater who holds genuine recordings, and keeps the real feed from reaching it, can
+keep old blocking rules running 20 minutes at a time, no faster than real time. They can't let
+anything through or forge a rule. Once a real part has applied, older recordings no longer do.
+Owners who want none of this use `noc clockgate strict`: nothing applies until the clock is set.
 
 ## Channels by name
 
