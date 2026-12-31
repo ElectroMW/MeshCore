@@ -17,6 +17,12 @@
 #     pair = <regex>           (old side) the line, with this regex's matches taken out, must have an
 #     with = <new entry>       identical partner line in the named new-side entry, and the other way round
 #     rise = <regex, 1 group>  (optional, with pair) the new side's number must be higher than the old's
+#     fall = <regex, 1 group>  (optional, with pair; card 10a-5h) the new side's number must be lower than the old's
+#     cause = <cause>          (optional, with pair and with, on the old-side entry; card 10a-5h) a cause-kept pair: it
+#                              applies only inside the units a cause entry takes that hold that cause, on differing lines
+#                              where each side's entry's filter/scorer state holds. There the pair is taken out before old
+#                              and new are compared, the old line counts to this entry and the new one to the entry named
+#                              in with, partner check as usual. Its two entries take no line outside those units.
 #   Optional: filter = on|off, scorer = <mode>: the filter and scorer state at that line of the trace (for an in-units
 #   entry: at that line inside a cause unit too). An in-units old entry and the new entry it names in with = say which
 #   way heard may move (card 10a-5f): OVERLAY's 1 to 0, and #71 "ii"'s 0 to 1 with the filter off.
@@ -51,8 +57,16 @@
 #
 # Stage C, Minimal (card 10a-5c): s01 old is tmp/10a-e-s01 2a549e2a, new is tmp/c/schema-01.
 # Stage C, Plus (card 10a-5f): s02 old is old Plus, card 10a-3c's pin tmp/10a-e-s02 67e457f9 (the 10a-6c equivalence's
-# reference); new is clean Plus, tmp/c/schema-02. Its entries are below the s01 ones. BBN is still gated against card
-# 10a-3c's pins (old 5a9fcfc6, new a5681b56), so it must stay identical: no entries for it until card 10a-7 has built it.
+# reference); new is clean Plus, tmp/c/schema-02 a2bb0824 (card 10a-5h re-pointed it from 42ff6a18: card 10a-7c since added
+# tests only and dropped `final` on NocSchema2Adapter, so the trace is the same). Its entries are below the s01 ones.
+# Stage C, BBN Brew (card 10a-5f step 3): bbn old is BBN 0.7.0 as card 10a-1's step A refactored it, tmp/10a-d-bbn 5a9fcfc6
+# (the pin the gate used before). It is not the same tree as the tag bbn-brew-v0.7.0 deb74aa9, which has no NocHost, NocRules
+# or adapters for this driver: card 10a-1's zero-difference run compared deb74aa9 with 5a9fcfc6's ancestor 794022ff, and since
+# then only card 10a-1c's move of the E1 leases into their own module (5 firmware files) and the gate files have changed. New is tmp/c/bbn-brew, card
+# 10a-7's BBN (10a-7b, 10a-7c), which carries this driver itself. Its entries are below the s02 ones, counts ? until node5's
+# exploratory run (job 10a-5f-bbn) has shown them.
+# s02 COUNTS (card 10a-5h): pinned from node5 job 10a-5h-pin (31 Dec, reader da60ef5b on 10a-5f-explore's kept traces,
+# s02 old 67e457f9 / new 42ff6a18); every cause named in its entry's why before pinning.
 # COUNTS: pinned from node5's discovery run of this driver (job 10a-5c-gate, DRV at the commit before this
 # one; its s01 WRONG COUNT lines). Each cause entry pins the units and lines of that run. The heard
 # tokens are no longer a value a cause entry may change: the OVERLAY entries below name them, 15 pairs
@@ -60,9 +74,8 @@
 # counts are the same as in 10a-5c's phase 1; the reader, not the pins, was wrong in 10a-5c's phase 2 (it took heard
 # off one side only, so a line where relayed moved and heard stayed put, or moved with it, counted wrongly).
 
-[driver]
-injected = bbn
-why = the BBN new tree is card 10a-3c's pin, older than this driver: it gets DRV's driver as an old tree does (s02's new tree, clean Plus, has this driver itself)
+# [driver] injected = <trees>: none now (card 10a-5f step 3). Every new tree (clean Minimal, clean Plus, card 10a-7's BBN)
+# carries this driver itself, so the gate checks each against DRV's (DRIVER MISMATCH otherwise).
 
 # Every `noc caps` line (the driver writes the tokens sorted): the build's fields (1D to 1E), its
 # version, host= and kinds=, and `noc caps last`, which the old tree doesn't have.
@@ -173,7 +186,7 @@ why = new Minimal stops that packet at the filter (heard=0); Plus keeps the old 
 
 # ---------------------------------------------------------------- s02: clean Plus against old Plus (card 10a-5f)
 # Old Plus: tmp/10a-e-s02 67e457f9 (card 10a-3c's pin; old Jason snapshot, Dale's filtering before the re-port, the pause).
-# New: tmp/c/schema-02. Every planned difference, from design 10a §3.3/§5.2, the §8 rows 10a-6a/6b/6c and 10a-A1, the 6b and 6c
+# New: tmp/c/schema-02 a2bb0824 (firmware as 42ff6a18, which job 10a-5f-explore traced). Every planned difference, from design 10a §3.3/§5.2, the §8 rows 10a-6a/6b/6c and 10a-A1, the 6b and 6c
 # equivalence lists (/mnt/media/meshcore-firmware-tmp/10a-6/6b-equivalence.txt, 6c-equivalence.txt) and Sam's decisions
 # (DECISIONS.md, 29-30 Dec). Written from the design; the counts are ? until node5's exploratory run (job 10a-5f-explore) has
 # shown them, and each is pinned only once its lines are shown to be this cause.
@@ -202,14 +215,14 @@ side = <
 match = ^\S+ state [a-z ]+ caps=\[NOC .*\bcaps-last=Err .*\bfields=1D fw=schema-02-v1\.1\.0-rc\.2
 pair = caps-last=Err | fields=1D fw=schema-02-v1\.1\.0-rc\.2| fields=1E fw=schema-02-v2\.0\.0-dev\.1 host=jh2 kinds=0007FFFF
 with = s02-caps-new
-count = ?
+count = 2482
 why = old side of every caps line outside a cause unit: fields=1D, fw=schema-02-v1.1.0-rc.2, and no `noc caps last`. S32 (field 1E), VER (NocVersion, 6c step 5), S4 (design 4: host=, kinds=, last= in `noc caps last`; 6c item 4)
 
 [s02-caps-new]
 trees = s02
 side = >
 match = ^\S+ state [a-z ]+ caps=\[NOC (?!.*caps-last).*\bfields=1E fw=schema-02-v2\.0\.0-dev\.1 host=jh2 kinds=0007FFFF
-count = ?
+count = 2482
 why = new side: fields=1E, fw=schema-02-v2.0.0-dev.1, host=jh2 kinds=0007FFFF (test_noc_clock_check.cpp pins it for jh2), and last= from `noc caps last`; everything else the same
 
 [s02-field-1E]
@@ -218,8 +231,8 @@ cause = 1E
 values = relayed last held skipped
 kinds = filter-stats filter-spam
 free = rule
-units = ?
-lines = ?
+units = 1061
+lines = 4309
 why = S32 on Plus (design 3.3, 9a/9b; 6c item 2): field 1E is new; old Plus (fields=1D) left a rule holding it out, or with 0C = 1 refused its part; clean Plus runs it, on 02/03 through 9b's case=any, and leaves it out with a capital in the pattern or beside 12
 
 [s02-field-16-mode-03]
@@ -228,8 +241,8 @@ cause = 16-mode-03
 values = relayed last held skipped
 kinds = filter-stats filter-spam
 free = rule
-units = ?
-lines = ?
+units = 136
+lines = 577
 why = S32 on Plus (NocRules.cpp, LiteralText, in noc_base): field 16 mode 03 (exactly) is new; old Plus left such a rule out
 
 [s02-pause]
@@ -237,8 +250,8 @@ trees = s02
 cause = pause
 values = relayed last
 kinds = pause filter-stats
-units = ?
-lines = ?
+units = 4
+lines = 76
 why = PAUSE (design 5.2; Sam 29 Dec "yes bbn brew in that case", 30 Dec "keep on bbn only"; 6b C1, 6c item 5): Plus has no forwarding pause, so `filter pause` is an unknown command and parts are relayed as with the pause off
 
 [s02-alias-unstored]
@@ -247,8 +260,8 @@ cause = alias-unstored
 values = relayed
 kinds = filter-stats
 free = rule
-units = ?
-lines = ?
+units = 52
+lines = 466
 why = A1 (card 10a-A1; Sam 30 Dec "yes"): a feed rule naming an alias channel (field 01) the owner hasn't stored now reads it by its published (Public) or derived key, so it matches (relayed, the air saved) and its rule line loses channel=not-added; part outcomes are unchanged, and the owner's rules, the scorer, the flow guard and the other features still don't read it (heard must not move: no in-units entry)
 
 [s02-filter-off]
@@ -257,9 +270,34 @@ cause = filter-off
 filter = off
 values = relayed
 kinds = filter-stats filter-spam
-units = ?
-lines = ?
+units = 289
+lines = 882
 why = #71 "ii" (Sam 30 Dec "ii on the second i think"; 6b A1-A4, commit 728c314b; 10a-5d F2): with `filter off` Dale's spam9 scorer and the flow guard keep running (scores, drops and holds per `spam` and `filter flow`), and the air saved is billed; only lines printed while the filter is off may differ
+
+# #71 "ii" and 10a-5d F2, after the filter is back on (card 10a-5h; node5 10a-5f-explore step 2, the lead named the cause): with
+# the filter off the scorer and the flow guard still bill airtime, so the evaluated air grows while the filter is off, and the
+# filter-stats lines printed after `filter on` in that unit show a lower saved/evaluated percent. Only the percent in
+# `air:<n>s:<n>%` may differ, new lower (fall); seconds, lim, abort and hits must be the same. Kept to the units holding the
+# filter-off cause (cause =) and to lines printed with the filter on (filter =); nowhere else.
+[s02-off-air-old]
+trees = s02
+side = <
+match = ^\S+ filter-stats lim:\d+ abort:\d+ air:\d+s:\d+%; hits:
+cause = filter-off
+filter = on
+pair = (?<=\ds:)\d+(?=%; hits:)
+fall = \bair:\d+s:(\d+)%
+with = s02-off-air-new
+count = 8
+why = #71 "ii" (Sam 30 Dec "ii on the second i think") with 10a-5d F2, old side: a filter-stats line printed after `filter on` in a unit that turned the filter off; old Plus billed no air while the filter was off, so its percent is higher
+
+[s02-off-air-new]
+trees = s02
+side = >
+match = ^\S+ filter-stats lim:\d+ abort:\d+ air:\d+s:\d+%; hits:
+filter = on
+count = 8
+why = #71 "ii" with 10a-5d F2, new side: the scorer and flow guard billed the evaluated air while the filter was off, so the saved percent is lower; only the percent differs
 
 # #71 "ii", 6b A3: with the filter off the store still offers its channels' keys while the flow guard (flag by default) or the
 # scorer runs, so the packets on Public and #test are read and the features after the filter (the trace listener) hear them:
@@ -272,11 +310,159 @@ filter = off
 in-units = yes
 pair = heard=\d
 with = s02-off-keys-new
-count = ?
+count = 354
 why = #71 "ii" (6b A3), old side: with the filter off old Plus read no flood group text, so the listener didn't hear it (heard=0)
 
 [s02-off-keys-new]
 trees = s02
+side = >
+match = ^\S+ pkt .* relayed=\d+ heard=1$
+filter = off
+in-units = yes
+count = 354
+why = #71 "ii" (6b A3), new side: the same packet is read for the flow guard or scorer with the filter off, so the listener hears it (heard=1); relayed is the same
+
+# ---------------------------------------------------------------- bbn: card 10a-7's BBN Brew 0.8.0 against BBN 0.7.0 (card 10a-5f step 3)
+# Old BBN: tmp/10a-d-bbn 5a9fcfc6 (0.7.0 as step A refactored it: old Jason snapshot, Dale's filtering before the re-port, the
+# pause in the old filter, fw=bbn-brew-v0.7.0). New: tmp/c/bbn-brew (2f205689 or later): clean Plus (schema-02) joined with
+# everything marked bbn-brew (design 5.1, BRANCHES.md end state). Every planned difference, from design 10a §3.3/§5.1/§5.2,
+# the §8 rows 10a-6a/6b/6c, 10a-7, 10a-A1 and 10a-P, NOTES 10a-7/7b/7c and Sam's decisions (DECISIONS.md, 27-30 Dec). Written
+# from the design; the counts are ? until node5's exploratory run (job 10a-5f-bbn) has shown them, and each is pinned only once
+# its lines are shown to be this cause.
+#
+# Planned, with an entry below:
+#   LAYOUT     BBN Brew = Schema 2 + everything else (Sam 29 Dec, design 5.1; BRANCHES.md "BBN Brew: Schema 2 plus everything
+#              else"): so every planned Plus difference above is BBN's too: S32 field 1E and field 16 mode 03 (noc_base), A1
+#              (card 10a-A1, Sam 30 Dec "yes": "Plus and BBN only"), #71 "ii" with 10a-5d F2 and 6b A3 (Sam 30 Dec "ii on the
+#              second i think"; "a)  lets get it done right": BBN 0.8.0 ships on Jason 72694598 with the Dale re-port)
+#   VER/S4/S32 the caps line: fields 1D to 1E, fw=bbn-brew-v0.7.0 to bbn-brew-v0.8.0-dev.N (NocVersion.h with BbnBrewVersion.h;
+#              Sam 29 Dec "major for schmeas - minor for BBN"), host=jh2 kinds=0007FFFF (BBN's NOC host is a subclass of Plus's
+#              adapter 2, 10a-7b), `noc caps last` (design 4)
+#   10a-7b/P   the pause: a fresh verified feed part passes the forwarding pause once (the pause's feed-part record: 32 slots, 2 h;
+#              BBN's NOC host, its passVerified, 10a-7b, which absorbs 10a-P; Sam 30 Dec "add it to 0.8" and "keep on bbn only");
+#              in 0.7.0 (the pause's management pass on part.fresh) a verified part that was unsupported or not for
+#              this node was never recorded as seen, so its replay within 2 h passed the pause again. The receiver is
+#              unchanged, so only relayed may move, and only in a unit that runs the pause
+# Planned, and the trace shows nothing of it, so no entry (a difference here would be a possible fault, not a pin):
+#   PAUSE      BBN keeps the pause (Sam 29 Dec "yes bbn brew in that case", 30 Dec "keep on bbn only"): unlike s02, `filter
+#              pause` is a command on both sides, re-done on Jason 72694598 (patch/filter-forward-pause, 36f3b429 from 440b9eac)
+#              with the same replies
+#   OVERLAY, 15, unadded, unadded-let-through   as Plus: BBN takes jhubert_custom (patch/filter-overlay-channels)
+#   10a-7      the joins and picks: pr/4067 and upstream's sensor commits, fix/tx-power-check, 5c2e3c09 with the read guard
+#              7cd80345 on fix/sx1262-agc-read-guard (Sam 30 Dec "yes - if the fix is for upstream - try and branch from
+#              upstream"; the guard "still needed"): radio and sensor code the native trace doesn't build or run
+#   10a-7      patch/filter-dead-pair (d457bef5's rssi source and dead-pair switch on the new filter, Sam 30 Dec, DECISIONS
+#              27 Dec "dead-pair filter and rssi= rules as BBN-only add-ons"): the trace's packets carry no rssi
+#              (FILTER_RSSI_UNSET), so 0.7.0's DeadPairFeature does what it did
+#   10a-7      jhubert_extras, dale_extras, bbn_features, fix/identity-copy, fix/settings-damage (the 24 limit): carried from
+#              0.7.0, the same code on the new hooks; F1 (spam mode saved twice) was the new build's own fault, fixed before
+#              this tree (SpamOwner.ANocSettingIsNeverSavedAsTheOwnersOwn)
+#   10a-7c     the 14 Plus tests put back and `final` dropped on NocSchema2Adapter: tests and a keyword only
+#   10a-7e     if merged down by job time (dale_filtering 55d511f0, the clock read once per pass): the same seconds in a pass
+#   BOARDS     the Station G2/G3 flags (-fno-exceptions, -mno-target-align, NO_RGB_LED), VL53L0X left out of BBN's G2 builds
+#              (Sam 29 Dec "yes leave out VL53L0X driver for BBN", "OK on the NO_RGB_LED"): board builds, not the native trace
+#   E1 with `filter off`: Sam 30 Dec "1 wait for 2.0", no change in 0.8.0. F6: "B - but check with NOC", held, in no build
+
+[bbn-caps-old]
+trees = bbn
+side = <
+match = ^\S+ state [a-z ]+ caps=\[NOC .*\bcaps-last=Err .*\bfields=1D fw=bbn-brew-v0\.7\.0
+pair = caps-last=Err | fields=1D fw=bbn-brew-v0\.7\.0| fields=1E fw=bbn-brew-v0\.8\.0-dev\.\d+ host=jh2 kinds=0007FFFF
+with = bbn-caps-new
+count = ?
+why = old side of every caps line outside a cause unit: fields=1D, fw=bbn-brew-v0.7.0, and no `noc caps last`. S32 (field 1E), VER (NocVersion.h with BbnBrewVersion.h, 0.8.0: Sam 29 Dec "major for schmeas - minor for BBN"), S4 (design 4: host=, kinds=, last= in `noc caps last`)
+
+[bbn-caps-new]
+trees = bbn
+side = >
+match = ^\S+ state [a-z ]+ caps=\[NOC (?!.*caps-last).*\bfields=1E fw=bbn-brew-v0\.8\.0-dev\.\d+ host=jh2 kinds=0007FFFF
+count = ?
+why = new side: fields=1E, fw=bbn-brew-v0.8.0-dev.N, host=jh2 kinds=0007FFFF (BBN's NOC host is a subclass of Plus's adapter 2, 10a-7b; test_noc_clock_check.cpp pins jh2's kinds), and last= from `noc caps last`; everything else the same
+
+[bbn-field-1E]
+trees = bbn
+cause = 1E
+values = relayed last held skipped
+kinds = filter-stats filter-spam
+free = rule
+units = ?
+lines = ?
+why = S32 in BBN as in Plus (design 3.3, 9a/9b; Sam 29 Dec "shared noc code"): field 1E is new; 0.7.0 (fields=1D) left a rule holding it out, or with 0C = 1 refused its part; 0.8.0 runs it, on 02/03 through 9b's case=any
+
+[bbn-field-16-mode-03]
+trees = bbn
+cause = 16-mode-03
+values = relayed last held skipped
+kinds = filter-stats filter-spam
+free = rule
+units = ?
+lines = ?
+why = S32 in BBN as in Plus (NocRules.cpp, LiteralText, in noc_base): field 16 mode 03 (exactly) is new; 0.7.0 left such a rule out
+
+[bbn-pause]
+trees = bbn
+cause = pause
+values = relayed
+units = ?
+lines = ?
+why = 10a-7b, which absorbs 10a-P (Sam 30 Dec "add it to 0.8"; the pause BBN only, "keep on bbn only"): a fresh verified feed part passes the forwarding pause once (BBN's NOC host, its passVerified, and the pause's 32-slot feed-part record, 2 h), where 0.7.0 never recorded a verified part that was unsupported or not for this node, so its replay within 2 h passed the pause again; the receiver is unchanged, so part outcomes, rules and the pause's replies stay the same and only relayed may move
+
+[bbn-alias-unstored]
+trees = bbn
+cause = alias-unstored
+values = relayed
+kinds = filter-stats
+free = rule
+units = ?
+lines = ?
+why = A1 (card 10a-A1; Sam 30 Dec "yes", Plus and BBN 0.8.0): a feed rule naming an alias channel (field 01) the owner hasn't stored now reads it by its published (Public) or derived key, so it matches (relayed, the air saved) and its rule line loses channel=not-added; part outcomes are unchanged, and the owner's rules, the scorer, the flow guard and the other features still don't read it (heard must not move: no in-units entry)
+
+[bbn-filter-off]
+trees = bbn
+cause = filter-off
+filter = off
+values = relayed
+kinds = filter-stats filter-spam
+units = ?
+lines = ?
+why = #71 "ii" in BBN as in Plus (Sam 30 Dec "ii on the second i think" and "a)  lets get it done right": BBN 0.8.0 on Jason 72694598 with the Dale re-port; 6b A1-A4; 10a-5d F2): with `filter off` Dale's spam9 scorer and the flow guard keep running, and the air saved is billed; only lines printed while the filter is off may differ
+
+# #71 "ii" with 10a-5d F2 after the filter is back on, as s02's [s02-off-air-old]/[s02-off-air-new] (card 10a-5h): only the
+# percent in `air:<n>s:<n>%` may differ, new lower, on filter-stats lines printed with the filter on in a filter-off unit.
+[bbn-off-air-old]
+trees = bbn
+side = <
+match = ^\S+ filter-stats lim:\d+ abort:\d+ air:\d+s:\d+%; hits:
+cause = filter-off
+filter = on
+pair = (?<=\ds:)\d+(?=%; hits:)
+fall = \bair:\d+s:(\d+)%
+with = bbn-off-air-new
+count = ?
+why = #71 "ii" (Sam 30 Dec "ii on the second i think") with 10a-5d F2, old side: a filter-stats line printed after `filter on` in a unit that turned the filter off; 0.7.0 billed no air while the filter was off, so its percent is higher
+
+[bbn-off-air-new]
+trees = bbn
+side = >
+match = ^\S+ filter-stats lim:\d+ abort:\d+ air:\d+s:\d+%; hits:
+filter = on
+count = ?
+why = #71 "ii" with 10a-5d F2, new side: the scorer and flow guard billed the evaluated air while the filter was off, so the saved percent is lower; only the percent differs
+
+# #71 "ii", 6b A3, as s02's [s02-off-keys-old]/[s02-off-keys-new]: heard 0 to 1, relayed the same, only with the filter off.
+[bbn-off-keys-old]
+trees = bbn
+side = <
+match = ^\S+ pkt .* relayed=\d+ heard=0$
+filter = off
+in-units = yes
+pair = heard=\d
+with = bbn-off-keys-new
+count = ?
+why = #71 "ii" (6b A3), old side: with the filter off 0.7.0 read no flood group text, so the listener didn't hear it (heard=0)
+
+[bbn-off-keys-new]
+trees = bbn
 side = >
 match = ^\S+ pkt .* relayed=\d+ heard=1$
 filter = off
