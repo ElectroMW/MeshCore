@@ -60,6 +60,8 @@
 # reference); new is clean Plus, tmp/c/schema-02 a2bb0824 (card 10a-5h re-pointed it from 42ff6a18: card 10a-7c since added
 # tests only and dropped `final` on NocSchema2Adapter, so the trace is the same). Its entries are below the s01 ones. BBN is still gated against card
 # 10a-3c's pins (old 5a9fcfc6, new a5681b56), so it must stay identical: no entries for it until card 10a-7 has built it.
+# s02 COUNTS (card 10a-5h): pinned from node5 job 10a-5h-pin (31 Dec, reader da60ef5b on 10a-5f-explore's kept traces,
+# s02 old 67e457f9 / new 42ff6a18); every cause named in its entry's why before pinning.
 # COUNTS: pinned from node5's discovery run of this driver (job 10a-5c-gate, DRV at the commit before this
 # one; its s01 WRONG COUNT lines). Each cause entry pins the units and lines of that run. The heard
 # tokens are no longer a value a cause entry may change: the OVERLAY entries below name them, 15 pairs
@@ -209,14 +211,14 @@ side = <
 match = ^\S+ state [a-z ]+ caps=\[NOC .*\bcaps-last=Err .*\bfields=1D fw=schema-02-v1\.1\.0-rc\.2
 pair = caps-last=Err | fields=1D fw=schema-02-v1\.1\.0-rc\.2| fields=1E fw=schema-02-v2\.0\.0-dev\.1 host=jh2 kinds=0007FFFF
 with = s02-caps-new
-count = ?
+count = 2482
 why = old side of every caps line outside a cause unit: fields=1D, fw=schema-02-v1.1.0-rc.2, and no `noc caps last`. S32 (field 1E), VER (NocVersion, 6c step 5), S4 (design 4: host=, kinds=, last= in `noc caps last`; 6c item 4)
 
 [s02-caps-new]
 trees = s02
 side = >
 match = ^\S+ state [a-z ]+ caps=\[NOC (?!.*caps-last).*\bfields=1E fw=schema-02-v2\.0\.0-dev\.1 host=jh2 kinds=0007FFFF
-count = ?
+count = 2482
 why = new side: fields=1E, fw=schema-02-v2.0.0-dev.1, host=jh2 kinds=0007FFFF (test_noc_clock_check.cpp pins it for jh2), and last= from `noc caps last`; everything else the same
 
 [s02-field-1E]
@@ -225,8 +227,8 @@ cause = 1E
 values = relayed last held skipped
 kinds = filter-stats filter-spam
 free = rule
-units = ?
-lines = ?
+units = 1061
+lines = 4309
 why = S32 on Plus (design 3.3, 9a/9b; 6c item 2): field 1E is new; old Plus (fields=1D) left a rule holding it out, or with 0C = 1 refused its part; clean Plus runs it, on 02/03 through 9b's case=any, and leaves it out with a capital in the pattern or beside 12
 
 [s02-field-16-mode-03]
@@ -235,8 +237,8 @@ cause = 16-mode-03
 values = relayed last held skipped
 kinds = filter-stats filter-spam
 free = rule
-units = ?
-lines = ?
+units = 136
+lines = 577
 why = S32 on Plus (NocRules.cpp, LiteralText, in noc_base): field 16 mode 03 (exactly) is new; old Plus left such a rule out
 
 [s02-pause]
@@ -244,8 +246,8 @@ trees = s02
 cause = pause
 values = relayed last
 kinds = pause filter-stats
-units = ?
-lines = ?
+units = 4
+lines = 76
 why = PAUSE (design 5.2; Sam 29 Dec "yes bbn brew in that case", 30 Dec "keep on bbn only"; 6b C1, 6c item 5): Plus has no forwarding pause, so `filter pause` is an unknown command and parts are relayed as with the pause off
 
 [s02-alias-unstored]
@@ -254,8 +256,8 @@ cause = alias-unstored
 values = relayed
 kinds = filter-stats
 free = rule
-units = ?
-lines = ?
+units = 52
+lines = 466
 why = A1 (card 10a-A1; Sam 30 Dec "yes"): a feed rule naming an alias channel (field 01) the owner hasn't stored now reads it by its published (Public) or derived key, so it matches (relayed, the air saved) and its rule line loses channel=not-added; part outcomes are unchanged, and the owner's rules, the scorer, the flow guard and the other features still don't read it (heard must not move: no in-units entry)
 
 [s02-filter-off]
@@ -264,8 +266,8 @@ cause = filter-off
 filter = off
 values = relayed
 kinds = filter-stats filter-spam
-units = ?
-lines = ?
+units = 289
+lines = 882
 why = #71 "ii" (Sam 30 Dec "ii on the second i think"; 6b A1-A4, commit 728c314b; 10a-5d F2): with `filter off` Dale's spam9 scorer and the flow guard keep running (scores, drops and holds per `spam` and `filter flow`), and the air saved is billed; only lines printed while the filter is off may differ
 
 # #71 "ii" and 10a-5d F2, after the filter is back on (card 10a-5h; node5 10a-5f-explore step 2, the lead named the cause): with
@@ -282,7 +284,7 @@ filter = on
 pair = (?<=\ds:)\d+(?=%; hits:)
 fall = \bair:\d+s:(\d+)%
 with = s02-off-air-new
-count = ?
+count = 8
 why = #71 "ii" (Sam 30 Dec "ii on the second i think") with 10a-5d F2, old side: a filter-stats line printed after `filter on` in a unit that turned the filter off; old Plus billed no air while the filter was off, so its percent is higher
 
 [s02-off-air-new]
@@ -290,7 +292,7 @@ trees = s02
 side = >
 match = ^\S+ filter-stats lim:\d+ abort:\d+ air:\d+s:\d+%; hits:
 filter = on
-count = ?
+count = 8
 why = #71 "ii" with 10a-5d F2, new side: the scorer and flow guard billed the evaluated air while the filter was off, so the saved percent is lower; only the percent differs
 
 # #71 "ii", 6b A3: with the filter off the store still offers its channels' keys while the flow guard (flag by default) or the
@@ -304,7 +306,7 @@ filter = off
 in-units = yes
 pair = heard=\d
 with = s02-off-keys-new
-count = ?
+count = 354
 why = #71 "ii" (6b A3), old side: with the filter off old Plus read no flood group text, so the listener didn't hear it (heard=0)
 
 [s02-off-keys-new]
@@ -313,5 +315,5 @@ side = >
 match = ^\S+ pkt .* relayed=\d+ heard=1$
 filter = off
 in-units = yes
-count = ?
+count = 354
 why = #71 "ii" (6b A3), new side: the same packet is read for the flow guard or scorer with the filter off, so the listener hears it (heard=1); relayed is the same
