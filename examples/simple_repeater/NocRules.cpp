@@ -38,6 +38,7 @@ constexpr uint8_t CountOnly = 0x1D;
 constexpr uint8_t IgnoreCaps = 0x1E;
 constexpr uint8_t LastField = IgnoreCaps;
 constexpr uint32_t LeaseUnitMillis = 15 * 60 * 1000;
+constexpr uint64_t ProvisionalLeaseMillis = uint64_t(mesh::noc::ProvisionalLeaseSeconds) * 1000;
 constexpr size_t MaxUpdates =
     (mesh::noc::MaxPayloadSize - mesh::noc::SignatureSize - mesh::noc::HeaderSize) / 3 + 2;
 
@@ -518,6 +519,10 @@ NocRules::Decode NocRules::decodeRule(uint8_t encoding, const uint8_t* fields, s
         !match.shadowFresh && !match.countOnly) return Decode::Skip;
   }
   facts.channelTag = hash || match.unreadable;
+  // A let-through on a channel this build can't read would match nothing, while the blocks
+  // signed beside it go on and stop what it lets through. So it is left out, and with it its
+  // whole part (card 10a-F6).
+  if (facts.letThrough && !readsChannelOf(match, content)) return Decode::Skip;
   return _host->hostFinish(match) ? Decode::Apply : Decode::Skip;
 }
 
@@ -572,6 +577,9 @@ bool NocRules::apply(const mesh::noc::Part& part) {
       if (encoding != ClearRule) {
         const Decode result = decodeRule(encoding, bytes, fieldCount, match, content, facts);
         if (result == Decode::Invalid) return false;
+        // Under the feed time floor a part's age is unknown, so it may only narrow: one holding a
+        // let-through, or an action this build doesn't know, is refused whole (card 10a-9, (a)).
+        if (part.provisional && mayLetThrough(bytes, fieldCount)) return false;
         // The owner's chanhash setting turns off channel-tag rules only. The rest
         // of the part still applies.
         const bool tagOff = facts.channelTag && !_channelHash;
@@ -643,7 +651,9 @@ bool NocRules::apply(const mesh::noc::Part& part) {
     const bool changed = _host->hostInstall(entry.slot, fresh) || fresh;
     // A refresh of an unchanged, live, renewing rule must not shorten a lease
     // that drops have already extended.
-    const uint64_t keptExpiry = (!changed && match.renewUnits) ? slot.expires : 0;
+    // Under the feed time floor a lease is at most ProvisionalLeaseSeconds and 18 doesn't renew it.
+    const bool renews = match.renewUnits && !part.provisional;
+    const uint64_t keptExpiry = (!changed && renews) ? slot.expires : 0;
     if (changed) {
       clearCounts(entry.slot);
       slot.match = match;
@@ -657,8 +667,10 @@ bool NocRules::apply(const mesh::noc::Part& part) {
     slot.schema = part.schema;
     slot.id = entry.id;
     slot.match.order = match.order;
-    slot.expires = now + uint64_t(match.leaseUnits) * LeaseUnitMillis;
-    slot.renewalDeadline = match.renewUnits ? now + uint64_t(match.maxUnits) * LeaseUnitMillis : 0;
+    uint64_t lease = uint64_t(match.leaseUnits) * LeaseUnitMillis;
+    if (part.provisional && lease > ProvisionalLeaseMillis) lease = ProvisionalLeaseMillis;
+    slot.expires = now + lease;
+    slot.renewalDeadline = renews ? now + uint64_t(match.maxUnits) * LeaseUnitMillis : 0;
     if (keptExpiry > slot.expires) slot.expires = keptExpiry < slot.renewalDeadline ? keptExpiry : slot.renewalDeadline;
   }
   if (spam) _module->commitRecord(part.publisher, spam);
@@ -1041,6 +1053,26 @@ bool NocRules::unstoredChannel(int index, uint8_t tag, mesh::GroupChannel& chann
     if ((slot.content.aliases & (1u << i)) && AliasKeys[i].tag == tag) return aliasUnstored(i, channel);
   }
   return false;
+}
+
+// Can this build read the channel the rule names (true if it names none)? Read: a channel the
+// owner stores by that name, or, where the host reads unstored channels (Plus and BBN Brew), a #
+// name or a built-in alias. A private name (no #) needs the owner's entry on every build. Every
+// alias the rule names must be read.
+bool NocRules::readsChannelOf(const NocRuleMatch& match, const NocRuleContent& content) const {
+  mesh::GroupChannel stored;
+  const bool reads = readsUnstored();
+  if (match.hasName && !(reads && match.data[0] == '#' && match.data[1]) &&
+      !_host->storedChannelByName(match.channel(), stored)) return false;
+  for (size_t i = 0; i < AliasCount; ++i) {
+    if ((content.aliases >> i & 1) && !reads && !_host->storedChannelByName(ChannelAliases[i], stored)) return false;
+  }
+  return true;
+}
+
+bool NocRules::letThroughUnread(uint8_t slot) const {
+  if (slot >= MaxRules || !_slots[slot].expires || !_slots[slot].letThrough) return false;
+  return !readsChannelOf(_slots[slot].match, _slots[slot].content);
 }
 
 // The key of alias `i` as a channel, while the owner hasn't stored a channel of that name and

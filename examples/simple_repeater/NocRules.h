@@ -225,6 +225,10 @@ public:
   // The name of the channel the rule in `slot` names (07), "" if none.
   const char* channelOf(uint8_t slot) const { return slot < MaxRules ? _slots[slot].match.channel() : ""; }
   bool isLive(uint8_t slot) const { return slot < MaxRules && _slots[slot].expires; }
+  // The let-through in `slot` names a channel this build can no longer read, because the owner
+  // removed one it needs (card 10a-F6). Its blocks would then stop what it lets through: the host
+  // ends its part.
+  bool letThroughUnread(uint8_t slot) const;
   // Did the rules in `a` and `b` come from the same publisher and schema?
   bool samePublisher(uint8_t a, uint8_t b) const;
   // End the rule in `slot` now, as if its lease had run out.
@@ -261,6 +265,7 @@ private:
   bool derivedChannel(const Slot& slot, mesh::GroupChannel& channel) const;
   bool aliasUnstored(size_t i, mesh::GroupChannel& channel) const;
   bool lacksChannel(const Slot& slot) const;
+  bool readsChannelOf(const NocRuleMatch& match, const NocRuleContent& content) const;
   bool readsUnstored() const { return _host && (_host->kinds() >> NK_CHAN_UNSTORED & 1); }
   void updateExpiry(uint64_t now);
 };

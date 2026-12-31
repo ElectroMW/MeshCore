@@ -117,7 +117,9 @@ protected:
   void pass(uint32_t seconds) { g_mock_millis += seconds * 1000; now += seconds; real += seconds; }
 };
 
+// `noc clockgate strict` (option A). The default judges parts by the feed time floor (card 10a-9).
 TEST_F(NocClockCheck, UnsetClockAppliesNothingButStillRelays) {
+  ASSERT_EQ(run("noc clockgate strict"), "OK");
   now = UnsetClock;
   EXPECT_EQ(field("last"), "none");
   EXPECT_EQ(field("clock"), "unset");
@@ -141,6 +143,7 @@ TEST_F(NocClockCheck, UnsetClockAppliesNothingButStillRelays) {
 }
 
 TEST_F(NocClockCheck, ClockCountsAsSetFromTheBuildTimeOnwards) {
+  ASSERT_EQ(run("noc clockgate strict"), "OK");   // so that an unset clock applies nothing
   const uint32_t built = NocRepeater::buildTime();
   ASSERT_GE(built, NocSourceTime);
   now = built - 1;
@@ -206,6 +209,7 @@ TEST_F(NocClockCheck, ArithmeticHoldsAtBothEndsOfTheRange) {
 }
 
 TEST_F(NocClockCheck, OldRecordingIsRefusedAfterARestart) {
+  ASSERT_EQ(run("noc clockgate strict"), "OK");   // kept over the restarts below
   const uint32_t recorded = real;
   ASSERT_EQ(hear(recorded), recorded);
   pass(900);
@@ -806,7 +810,7 @@ TEST_F(NocClockCheck, LongestStatusLineIsNotCut) {
   // spamfeed=off saves eight. It is whole, and under the reply limit.
   const std::string caps = run("noc caps");
   EXPECT_NE(caps.find(" fields=1E host=jh1 kinds=00003F7F fw="), std::string::npos) << caps;
-  EXPECT_NE(caps.find(" skipped=99 clock=unset"), std::string::npos) << caps;
+  EXPECT_NE(caps.find(" skipped=99 clock=feed"), std::string::npos) << caps;
   EXPECT_EQ(caps.find("last="), std::string::npos) << caps;
   EXPECT_LT(caps.size() + 3 /* chanhash=off */ + 24 - strlen(NOC_FIRMWARE_VERSION), size_t(CLI_REPLY_MAX));
 }

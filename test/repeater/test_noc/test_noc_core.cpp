@@ -445,13 +445,57 @@ TEST_F(NocAliasKeys, TheSameOnAHashtagAlias) {
 // Check 3: a host that doesn't read unstored channels (Minimal) matches nothing, as today.
 TEST_F(NocAliasKeys, WithoutTheKindNothingIsReadAndTheRuleLacksItsChannel) {
   host.kindBits = 0;
-  ASSERT_TRUE(send({letThrough({1}), block({1})}));
+  EXPECT_FALSE(send({letThrough({1}), block({1})}));   // the let-through refuses its part (10a-F6)
+  EXPECT_EQ(core.ruleCount(host.uptimeMillis()), 0);
+  ASSERT_TRUE(send({block({1})}));
   mesh::GroupChannel got{};
   EXPECT_FALSE(core.unstoredChannel(0, keyOf("Public").hash[0], got));
   EXPECT_FALSE(dropped(keyOf("Public"), "alice"));
   char reply[200];
   core.formatRuleStatus("", reply);
   EXPECT_NE(std::string(reply).find("channel=not-added"), std::string::npos) << reply;
+}
+
+// Card 10a-F6: a let-through on a channel the build can't read refuses its part. Without the kind
+// (Minimal) that is every alias and name the owner hasn't stored; with it (Plus and BBN Brew), only
+// a name without #. Every alias a rule names counts. A stored channel is read on both.
+TEST_F(NocAliasKeys, ALetThroughOnAChannelTheBuildCantReadRefusesItsPart) {
+  const auto named = [](const char* name) {
+    Bytes rule{0x07, uint8_t(strlen(name))};
+    rule.insert(rule.end(), name, name + strlen(name));
+    rule.insert(rule.end(), {0x17, 4, 3, 'b', 'o', 'b', 0x0C, 1, 1});
+    return rule;
+  };
+  for (const uint32_t kinds : {uint32_t(0), uint32_t(1u << NK_CHAN_UNSTORED)}) {
+    host.kindBits = kinds;
+    const bool reads = kinds != 0;
+    host.stored = 0;
+    EXPECT_EQ(send({letThrough({1})}), reads) << kinds;
+    EXPECT_EQ(send({letThrough({4})}), reads) << kinds;
+    EXPECT_EQ(send({named("#far")}), reads) << kinds;
+    EXPECT_FALSE(send({named("Local")})) << kinds;
+    EXPECT_TRUE(send({block({1})})) << kinds;          // a block is kept on every build
+    host.stored = 1;                                    // Public stored: read on both
+    EXPECT_TRUE(send({letThrough({1})})) << kinds;
+    EXPECT_EQ(send({letThrough({1, 4})}), reads) << kinds;   // #ping still unstored
+    host.stored = 1 | 1u << 3;
+    EXPECT_TRUE(send({letThrough({1, 4})})) << kinds;
+  }
+}
+
+// A live let-through whose stored alias the owner removes is unread where the build can't read the
+// alias unadded (Minimal), so the host ends its part; with the kind it is still read. A block isn't.
+TEST_F(NocAliasKeys, ALetThroughLosesItsChannelOnlyWhereTheBuildCantReadIt) {
+  for (const uint32_t kinds : {uint32_t(0), uint32_t(1u << NK_CHAN_UNSTORED)}) {
+    host.kindBits = kinds;
+    host.stored = 1;
+    ASSERT_TRUE(send({letThrough({1}), block({1})})) << kinds;
+    const uint8_t first = core.slotAt(0), second = core.slotAt(1);
+    EXPECT_FALSE(core.letThroughUnread(first) || core.letThroughUnread(second)) << kinds;
+    host.stored = 0;
+    EXPECT_EQ(core.letThroughUnread(first) || core.letThroughUnread(second), kinds == 0) << kinds;
+    EXPECT_FALSE(core.letThroughUnread(first) && core.letThroughUnread(second)) << kinds;   // the block isn't
+  }
 }
 
 // Check 4: with Public stored, the stored key is the one that counts, and no key is given.
@@ -571,3 +615,305 @@ TEST(NocUnstoredChannel, ARuleOnNewNamesMatchesNothingOnAChannelTheOwnerHasNotSt
   EXPECT_FALSE(core.mayMatch(core.slotAt(1), &far));   // but no name is learnt there: this one matches nothing
 }
 }  // namespace
+
+// ---------------------------------------------------------------- the feed time floor (10a-9)
+
+// Clock option C: with the clock unset, a part is judged by the highest revision heard from its
+// publisher since boot, in RAM only. Limits (a) to (d) of design 10a section 7.3.
+namespace {
+uint32_t g_floorUptime = 0;                     // milliseconds
+uint32_t g_floorClock = 0;                      // the repeater's clock, UTC seconds
+constexpr uint32_t Built = 1800000000;          // the build time: earlier counts as unset
+constexpr uint32_t Unset = 1715770351;          // what a board without a clock chip starts at
+constexpr uint32_t Hour = 3600;
+
+// Runs the packet types (08) and let-through (0C) itself, and leaves leases (14, 18) to the core.
+class FloorHost final : public NocHost {
+public:
+  Field hostField(uint8_t tag, const uint8_t*, size_t) override {
+    return tag == 0 || tag == 8 || tag == 0x0C ? Field::Accept : Field::NotMine;
+  }
+  bool hostFinish(const NocRuleMatch&) override { return true; }
+  bool hostInstall(uint8_t, bool fresh) override { return fresh; }
+  void hostDrop(uint8_t) override {}
+  uint32_t kinds() const override { return 0; }
+  const char* hostName() const override { return "floor"; }
+  bool hostEnabled() const override { return true; }
+  bool storesChannel(const mesh::GroupChannel&) const override { return false; }
+  bool storedChannelByName(const char*, mesh::GroupChannel&) const override { return false; }
+  int storedKeys(uint8_t, mesh::GroupChannel[], int, int) const override { return 0; }
+  uint64_t uptimeMillis() const override { return g_floorUptime; }
+};
+
+// Packet rules on adverts. A block with the default lease (1 hour), one with 24 hours (14 = 60),
+// one that renews on drops (18) up to 24 hours, a let-through (0C = 1), and a clear (E2).
+Bytes blockRule(uint8_t id) { return {0xE3, 5, id, 8, 2, 0x10, 0}; }
+Bytes longRule(uint8_t id) { return {0xE3, 8, id, 8, 2, 0x10, 0, 0x14, 1, 0x60}; }
+Bytes shortRule(uint8_t id) { return {0xE3, 8, id, 8, 2, 0x10, 0, 0x14, 1, 1}; }
+Bytes renewingRule(uint8_t id) { return {0xE3, 9, id, 8, 2, 0x10, 0, 0x18, 2, 1, 0x60}; }
+Bytes letThroughRule(uint8_t id) { return {0xE3, 8, id, 8, 2, 0x10, 0, 0x0C, 1, 1}; }
+Bytes clearRule(uint8_t id) { return {0xE2, 1, id}; }
+Bytes operator+(Bytes a, const Bytes& b) { a.insert(a.end(), b.begin(), b.end()); return a; }
+}  // namespace
+
+class NocFeedFloor : public testing::Test {
+protected:
+  FloorHost host;
+  NocRules core;
+  mesh::noc::Receiver receiver{[](const uint8_t*, const uint8_t*, const uint8_t*, size_t) { return true; }};
+  uint8_t publisher[32] = {9};
+  const uint32_t real = Built + 30 * 86400;   // the hub's time
+
+  void SetUp() override {
+    g_floorUptime = 1000;
+    g_floorClock = Unset;
+    core.attach(&host);
+    ASSERT_TRUE(receiver.addHandler(core));
+    ASSERT_TRUE(receiver.addPublisher(publisher));
+    receiver.setUptime([]() -> uint32_t { return g_floorUptime; });
+    receiver.setClock([](void*) -> uint32_t { return g_floorClock; }, nullptr, Built);
+    receiver.setClockCheck(true);
+    receiver.setFeedFloor(true);
+  }
+  // One part for everyone. `index` is the header byte: part number high, count minus one low.
+  mesh::noc::Result send(uint32_t revision, const Bytes& records = blockRule(0x31), uint8_t index = 0) {
+    Bytes part{uint8_t(revision), uint8_t(revision >> 8), uint8_t(revision >> 16), uint8_t(revision >> 24),
+               index, 1, 1, 0, uint8_t(records.size())};
+    part.insert(part.end(), records.begin(), records.end());
+    part.resize(part.size() + mesh::noc::SignatureSize);
+    return receiver.receive(publisher, part.data(), part.size(), nullptr);
+  }
+  int rules() { return core.ruleCount(g_floorUptime); }
+  void pass(uint32_t seconds) { g_floorUptime += seconds * 1000; }
+};
+
+using mesh::noc::Result;
+
+// Check 1: a verified part at or above build time - 2 h applies, each rule for 1200 s at most.
+TEST_F(NocFeedFloor, APartFromAfterTheBuildAppliesForTwentyMinutesAtMost) {
+  EXPECT_TRUE(receiver.provisional());
+  EXPECT_EQ(mesh::noc::ProvisionalLeaseSeconds, 1200u);
+  EXPECT_EQ(send(Built - 2 * Hour - 1, longRule(0x31)), Result::TooOld);
+  EXPECT_EQ(rules(), 0);
+  EXPECT_EQ(send(Built - 2 * Hour, longRule(0x31)), Result::Applied);
+  EXPECT_EQ(rules(), 1);
+  pass(1199);
+  EXPECT_EQ(rules(), 1);
+  pass(1);
+  EXPECT_EQ(rules(), 0);
+  // A shorter lease than that keeps its own length.
+  EXPECT_EQ(send(Built - 2 * Hour + 1, shortRule(0x32)), Result::Applied);
+  pass(899);
+  EXPECT_EQ(rules(), 1);
+  pass(1);
+  EXPECT_EQ(rules(), 0);
+}
+
+// Check 1: field 18 doesn't renew a lease taken under the floor.
+TEST_F(NocFeedFloor, DropsDoNotRenewALeaseTakenUnderTheFloor) {
+  ASSERT_EQ(send(real, renewingRule(0x31)), Result::Applied);
+  ASSERT_EQ(rules(), 1);
+  for (int i = 0; i < 4; ++i) {
+    pass(299);
+    core.applied(core.slotAt(0), NocRules::Dropped, g_floorUptime);
+  }
+  EXPECT_EQ(rules(), 1);   // 1196 s
+  pass(4);
+  EXPECT_EQ(rules(), 0);   // 1200 s, however many drops
+  // With the clock set, the same rule renews as before.
+  g_floorClock = real;
+  ASSERT_EQ(send(real, renewingRule(0x31)), Result::Applied);
+  pass(3000);
+  core.applied(core.slotAt(0), NocRules::Dropped, g_floorUptime);   // to 3900 s
+  pass(799);
+  EXPECT_EQ(rules(), 1);
+}
+
+// Check 2 (and the lead's test 1): a part with a let-through is refused whole, with today's reason.
+TEST_F(NocFeedFloor, APartWithALetThroughIsRefusedWhole) {
+  EXPECT_EQ(send(real, blockRule(0x31) + letThroughRule(0x32)), Result::Rejected);
+  EXPECT_EQ(rules(), 0);   // neither the block nor the let-through
+  EXPECT_EQ(send(real + 1, letThroughRule(0x32)), Result::Rejected);
+  EXPECT_EQ(rules(), 0);
+  // A part of blocks only applies, and once the clock is set the let-through does too.
+  EXPECT_EQ(send(real + 2, blockRule(0x31)), Result::Applied);
+  EXPECT_EQ(rules(), 1);
+  g_floorClock = real + 3;
+  EXPECT_EQ(send(real + 3, blockRule(0x31) + letThroughRule(0x32)), Result::Applied);
+  EXPECT_EQ(rules(), 2);
+}
+
+// Check 3: the floor rises by at most the uptime since its last rise + 10 min. A part further
+// ahead is too new and leaves the floor alone. Older than the floor is too old.
+TEST_F(NocFeedFloor, TheFloorRisesNoFasterThanUptime) {
+  ASSERT_EQ(send(real), Result::Applied);
+  EXPECT_EQ(send(real + 601), Result::TooNew);
+  EXPECT_EQ(send(UINT32_MAX), Result::TooNew);
+  EXPECT_EQ(send(real + 600), Result::Applied);   // the floor is now real + 600
+  pass(900);
+  EXPECT_EQ(send(real + 600 + 900 + 601), Result::TooNew);
+  EXPECT_EQ(send(real + 600 + 900 + 600), Result::Applied);
+  // A recording from before the floor no longer applies: the first genuine part ends them.
+  EXPECT_EQ(send(real + 2000), Result::TooOld);
+  EXPECT_EQ(send(real), Result::TooOld);
+  // A run of recordings advances at most uptime + 10 minutes a step.
+  uint32_t floor = real + 2100;
+  for (int i = 0; i < 10; ++i) {
+    pass(60);
+    floor += 60 + 600;
+    EXPECT_EQ(send(floor), Result::Applied);
+  }
+  pass(60);
+  EXPECT_EQ(send(floor + 60 + 601), Result::TooNew);   // agrees with no candidate
+}
+
+// Two parts that agree win (Sam, 31 Dec): a part refused as too new is the publisher's candidate,
+// and a later one as far past it as the uptime between them (within 10 minutes) moves the floor.
+
+// The lead's test 1: an old recording first, then two genuine parts 15 minutes apart.
+TEST_F(NocFeedFloor, TwoGenuinePartsThatAgreeMoveAFloorStuckAtAnOldRecording) {
+  const uint32_t old = real - 86400;
+  ASSERT_EQ(send(old), Result::Applied);              // the floor is a day behind
+  EXPECT_EQ(send(real), Result::TooNew);              // the candidate
+  pass(900);
+  EXPECT_EQ(send(real + 900, longRule(0x32)), Result::Applied);
+  // The usual limits from there: a 20 minute lease, and older parts are refused.
+  EXPECT_EQ(send(real + 900, longRule(0x32)), Result::Replay);
+  EXPECT_EQ(send(real), Result::TooOld);
+  EXPECT_EQ(send(old), Result::TooOld);
+  EXPECT_EQ(send(real + 900 + 601), Result::TooNew);
+  EXPECT_EQ(rules(), 2);                              // 0x31 from the old recording, until 1200 s
+  pass(1199);
+  EXPECT_EQ(rules(), 1);                              // 0x32, at most 1200 s from when it came
+  pass(1);
+  EXPECT_EQ(rules(), 0);
+  EXPECT_EQ(send(real + 2100, letThroughRule(0x33)), Result::Rejected);
+}
+
+// The lead's test 2: one far-future part, then a genuine one. Neither moves the floor to the future.
+TEST_F(NocFeedFloor, OneFarFuturePartNeverMovesTheFloorAlone) {
+  ASSERT_EQ(send(real), Result::Applied);
+  const uint32_t future = real + 30 * 86400;
+  EXPECT_EQ(send(future), Result::TooNew);
+  pass(900);
+  EXPECT_EQ(send(real + 900), Result::Applied);       // within uptime + 10 minutes, as usual
+  pass(60);
+  EXPECT_EQ(send(future + 1), Result::TooNew);        // the candidate, then this, don't agree
+  EXPECT_EQ(send(real + 960), Result::Applied);       // the floor is still the genuine one
+}
+
+// The lead's test 3: two parts whose gap is more than 10 minutes off the uptime between them.
+TEST_F(NocFeedFloor, PartsWhoseGapDoesNotMatchTheUptimeDoNotJump) {
+  ASSERT_EQ(send(real - 86400), Result::Applied);
+  EXPECT_EQ(send(real), Result::TooNew);
+  pass(900);
+  EXPECT_EQ(send(real + 900 + 601), Result::TooNew);  // 601 s off
+  pass(900);
+  EXPECT_EQ(send(real + 1800), Result::TooNew);       // against the newer candidate: 601 s off the other way
+  EXPECT_EQ(send(real - 86400 + 1), Result::Applied); // the floor hasn't moved
+}
+
+// The lead's test 4: setting the clock drops the candidate.
+TEST_F(NocFeedFloor, SettingTheClockDropsTheCandidate) {
+  ASSERT_EQ(send(real - 86400), Result::Applied);
+  EXPECT_EQ(send(real), Result::TooNew);
+  g_floorClock = real;
+  EXPECT_EQ(send(real - 86400 + 2), Result::TooOld);  // strict, and the floor and candidate are gone
+  g_floorClock = Unset;
+  ASSERT_EQ(send(real - 86400 + 3), Result::Applied); // a fresh floor
+  pass(900);
+  EXPECT_EQ(send(real + 900), Result::TooNew);        // would have agreed with the dropped candidate
+}
+
+// Check 3: a refused far-future revision leaves the floor where it was.
+TEST_F(NocFeedFloor, AFarFutureRevisionLeavesTheFloorAlone) {
+  ASSERT_EQ(send(real), Result::Applied);
+  pass(60);
+  EXPECT_EQ(send(real + 30 * 86400), Result::TooNew);
+  EXPECT_EQ(send(real + 60), Result::Applied);   // still judged from real, not the future
+  EXPECT_EQ(send(real + 60 + 601), Result::TooNew);
+}
+
+// Check 4: the floor is forgotten 2 h after its last rise, and so is a revision applied under it,
+// so that a poisoned future one stops the feed for 2 h at most.
+TEST_F(NocFeedFloor, TheFloorIsForgottenTwoHoursAfterItsLastRise) {
+  const uint32_t poisoned = real + 86400;
+  ASSERT_EQ(send(poisoned), Result::Applied);   // the first part after a restart sets the floor
+  EXPECT_EQ(send(real), Result::TooOld);
+  pass(2 * Hour - 1);
+  EXPECT_EQ(send(real), Result::TooOld);
+  pass(1);
+  EXPECT_EQ(send(real), Result::Applied);       // not a replay either
+  EXPECT_EQ(send(real + 1), Result::Applied);
+  // A repeat doesn't count as a rise.
+  pass(2 * Hour - 1);
+  EXPECT_EQ(send(real + 1), Result::Replay);
+  pass(1);
+  EXPECT_EQ(send(real - 100), Result::Applied);
+}
+
+// Check 4: once the clock is set the floor is gone, and the strict check is back.
+TEST_F(NocFeedFloor, SettingTheClockBringsTheStrictCheckBack) {
+  ASSERT_EQ(send(real), Result::Applied);
+  g_floorClock = real + 3 * Hour;              // `time`
+  EXPECT_FALSE(receiver.provisional());
+  EXPECT_EQ(send(real + 1), Result::TooOld);   // above the floor, but more than 2 h old
+  EXPECT_EQ(send(real + 3 * Hour + 601), Result::TooNew);
+  EXPECT_EQ(send(real + 3 * Hour), Result::Applied);
+  ASSERT_EQ(rules(), 1);
+  pass(1200);
+  EXPECT_EQ(rules(), 1);                       // a full lease again: one hour
+  pass(2400);
+  EXPECT_EQ(rules(), 0);
+  // The clock lost again: the floor starts afresh, above the held revision.
+  g_floorClock = Unset;
+  EXPECT_TRUE(receiver.provisional());
+  EXPECT_EQ(send(real + 3 * Hour - 1), Result::Replay);
+  EXPECT_EQ(send(real + 3 * Hour + 1), Result::Applied);
+}
+
+// Check 5: strict keeps option A; off is unchanged.
+TEST_F(NocFeedFloor, StrictAppliesNothingWhileTheClockIsUnsetAndOffAppliesEverything) {
+  receiver.setFeedFloor(false);
+  EXPECT_FALSE(receiver.provisional());
+  EXPECT_EQ(send(real), Result::ClockUnset);
+  EXPECT_EQ(rules(), 0);
+  receiver.setFeedFloor(true);
+  EXPECT_EQ(send(real), Result::Applied);
+  receiver.setClockCheck(false);
+  EXPECT_FALSE(receiver.provisional());
+  EXPECT_EQ(send(real + 1, longRule(0x32)), Result::Applied);
+  pass(3600);
+  EXPECT_EQ(rules(), 1);   // the 24 hour lease, whole: nothing provisional with the check off
+}
+
+// A receiver with no clock at all stays strict.
+TEST(NocFeedFloorNoClock, AReceiverWithoutAClockStaysStrict) {
+  mesh::noc::Receiver receiver{[](const uint8_t*, const uint8_t*, const uint8_t*, size_t) { return true; }};
+  receiver.setClockCheck(true);
+  receiver.setFeedFloor(true);
+  EXPECT_FALSE(receiver.provisional());
+}
+
+// The lead's test 2: a part holding only a clear of a rule applied under the floor applies. The
+// rule is gone, and the floor and the other rule's lease are as they were.
+TEST_F(NocFeedFloor, AClearUnderTheFloorEndsItsRuleAndChangesNothingElse) {
+  ASSERT_EQ(send(real, blockRule(0x31) + longRule(0x32), 0x01), Result::Applied);   // part 1 of 2
+  ASSERT_EQ(rules(), 2);
+  pass(60);
+  EXPECT_EQ(send(real, clearRule(0x31), 0x11), Result::Applied);                     // part 2 of 2
+  EXPECT_EQ(rules(), 1);
+  // The floor is still real, 60 s after its last rise.
+  EXPECT_EQ(send(real - 1), Result::TooOld);
+  EXPECT_EQ(send(real + 60 + 601), Result::TooNew);
+  // The other rule keeps its 1200 s lease from when it came.
+  pass(1139);
+  EXPECT_EQ(rules(), 1);
+  pass(1);
+  EXPECT_EQ(rules(), 0);
+  // A clear in a newer revision does the same.
+  ASSERT_EQ(send(real + 1300, longRule(0x33)), Result::Applied);
+  pass(60);
+  EXPECT_EQ(send(real + 1360, clearRule(0x33)), Result::Applied);
+  EXPECT_EQ(rules(), 0);
+}
