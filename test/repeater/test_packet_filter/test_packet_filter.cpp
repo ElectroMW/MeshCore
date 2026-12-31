@@ -5933,11 +5933,43 @@ TEST(FilterForwardingPause, TheRecordIsKeptWithThePauseOffAndAcrossAPause) {
   EXPECT_FALSE(filter.allowsForwardingDuringPause(&packet, millis()));
 }
 
-TEST(FilterForwardingPause, AFullRecordForgetsItsOldestPart) {
+TEST(FilterForwardingPause, AFullRecordRefusesAFreshPartAndCountsIt) {
   PausedForFeed r;
-  for (uint8_t i = 0; i < FILTER_FEED_PARTS_KEPT; ++i) EXPECT_TRUE(r.passes(feedPart(1797000000 + i / 16, i % 16)));
-  EXPECT_FALSE(r.passes(feedPart(1797000000, 1)));   // still held
-  EXPECT_TRUE(r.passes(feedPart(1797000002, 0)));    // one more: the oldest (revision ...000 part 0) goes
+  EXPECT_EQ(cli(r.filter, "pause"), "pause on; 3600s left; keys 0/5");   // no holds: the reply is unchanged
+  for (uint8_t i = 0; i < FILTER_FEED_PARTS_KEPT; ++i) EXPECT_TRUE(r.passes(feedPart(1797000000 + i / 16, i % 16))) << int(i);
+  EXPECT_EQ(r.filter.feedPartsHeld(), 0u);
+  EXPECT_FALSE(r.passes(feedPart(1797000010, 0)));   // the 49th fresh part: refused
+  EXPECT_EQ(r.filter.feedPartsHeld(), 1u);
+  EXPECT_EQ(cli(r.filter, "pause"), "pause on; 3600s left; keys 0/5; held 1");
+  EXPECT_FALSE(r.passes(feedPart(1797000000, 1)));   // a replay inside 2 h: still refused
+  // Every slot was filled at the same second: once they are over 2 h old the part goes in.
+  g_mock_millis += 2 * 3600 * 1000UL;
+  EXPECT_NE(cli(r.filter, "pause on").find("OK"), std::string::npos);   // the pause lasts an hour
+  EXPECT_TRUE(r.passes(feedPart(1797000010, 0)));
+  EXPECT_FALSE(r.passes(feedPart(1797000010, 0)));
+}
+
+TEST(FilterForwardingPause, ReplayOfTheFirstPartAfterMoreThanAFullRecordIsRefused) {
+  PausedForFeed r;
+  const uint8_t distinct = FILTER_FEED_PARTS_KEPT + 5;
+  for (uint8_t i = 0; i < distinct; ++i) {
+    g_mock_millis += 1000;   // spread over a minute or so, all well inside 2 h
+    const bool passed = r.passes(feedPart(1797000000 + i / 16, i % 16));
+    EXPECT_EQ(passed, i < FILTER_FEED_PARTS_KEPT) << int(i);
+  }
+  EXPECT_FALSE(r.passes(feedPart(1797000000, 0)));
+  EXPECT_EQ(r.filter.feedPartsHeld(), 5u);   // the replay is an exact repeat: refused, not counted
+}
+
+TEST(FilterForwardingPause, AnOldSlotIsReusedOneAtATime) {
+  PausedForFeed r;
   EXPECT_TRUE(r.passes(feedPart(1797000000, 0)));
-  EXPECT_FALSE(r.passes(feedPart(1797000001, 15)));  // the newest are still held
+  g_mock_millis += 3600 * 1000UL;
+  EXPECT_NE(cli(r.filter, "pause on").find("OK"), std::string::npos);
+  for (uint8_t i = 1; i < FILTER_FEED_PARTS_KEPT; ++i) EXPECT_TRUE(r.passes(feedPart(1797000100, i)));
+  EXPECT_FALSE(r.passes(feedPart(1797000200, 0)));   // all fresh
+  g_mock_millis += 3600 * 1000UL + 1000;               // the first is now over 2 h old, the rest are not
+  EXPECT_NE(cli(r.filter, "pause on").find("OK"), std::string::npos);
+  EXPECT_TRUE(r.passes(feedPart(1797000200, 0)));
+  EXPECT_FALSE(r.passes(feedPart(1797000200, 1)));   // no second old slot
 }
