@@ -91,7 +91,7 @@
 trees = s01
 side = <
 match = ^\S+ state [a-z ]+ caps=\[NOC .*\bcaps-last=Err .*\bfields=1D fw=schema-01-v1\.1\.0-rc\.3
-pair = caps-last=Err | fields=1D fw=schema-01-v1\.1\.0-rc\.3| fields=1E fw=schema-01-v2\.0\.0-dev\.1 host=jh1 kinds=00003F7F
+pair = caps-last=Err | fields=1D fw=schema-01-v1\.1\.0-rc\.3| fields=1E fw=schema-01-v2\.0\.0-rc\.1 host=jh1 kinds=00003F7F
 with = caps-new
 count = 2221
 why = old side of every caps line: fields=1D, fw=schema-01-v1.1.0-rc.3, and no `noc caps last`. S32 (field 1E), VER (NocVersion), S4 (design 4: host=, kinds=, and last= in `noc caps last`, noc_schema1 7f1568e2)
@@ -99,7 +99,7 @@ why = old side of every caps line: fields=1D, fw=schema-01-v1.1.0-rc.3, and no `
 [caps-new]
 trees = s01
 side = >
-match = ^\S+ state [a-z ]+ caps=\[NOC (?!.*caps-last).*\bfields=1E fw=schema-01-v2\.0\.0-dev\.1 host=jh1 kinds=00003F7F
+match = ^\S+ state [a-z ]+ caps=\[NOC (?!.*caps-last).*\bfields=1E fw=schema-01-v2\.0\.0-rc\.1 host=jh1 kinds=00003F7F
 count = 2221
 why = new side: fields=1E, fw=schema-01-v2.0.0-rc.1, host=jh1 kinds=00003F7F, and last= from `noc caps last`; everything else the same
 
@@ -228,7 +228,7 @@ why = new Minimal stops that packet at the filter (heard=0); Plus keeps the old 
 trees = s02
 side = <
 match = ^\S+ state [a-z ]+ caps=\[NOC .*\bcaps-last=Err .*\bfields=1D fw=schema-02-v1\.1\.0-rc\.2
-pair = caps-last=Err | fields=1D fw=schema-02-v1\.1\.0-rc\.2| fields=1E fw=schema-02-v2\.0\.0-dev\.1 host=jh2 kinds=0007FFFF
+pair = caps-last=Err | fields=1D fw=schema-02-v1\.1\.0-rc\.2| fields=1E fw=schema-02-v2\.0\.0-rc\.1 host=jh2 kinds=0007FFFF
 with = s02-caps-new
 count = 2481
 why = old side of every caps line outside a cause unit: fields=1D, fw=schema-02-v1.1.0-rc.2, and no `noc caps last`. S32 (field 1E), VER (NocVersion, 6c step 5), S4 (design 4: host=, kinds=, last= in `noc caps last`; 6c item 4)
@@ -236,7 +236,7 @@ why = old side of every caps line outside a cause unit: fields=1D, fw=schema-02-
 [s02-caps-new]
 trees = s02
 side = >
-match = ^\S+ state [a-z ]+ caps=\[NOC (?!.*caps-last).*\bfields=1E fw=schema-02-v2\.0\.0-dev\.1 host=jh2 kinds=0007FFFF
+match = ^\S+ state [a-z ]+ caps=\[NOC (?!.*caps-last).*\bfields=1E fw=schema-02-v2\.0\.0-rc\.1 host=jh2 kinds=0007FFFF
 count = 2481
 why = new side: fields=1E, fw=schema-02-v2.0.0-rc.1, host=jh2 kinds=0007FFFF (test_noc_clock_check.cpp pins it for jh2), and last= from `noc caps last`; everything else the same
 
