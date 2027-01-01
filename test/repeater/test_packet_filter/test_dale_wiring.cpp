@@ -214,6 +214,26 @@ TEST(SpamOwner, TheChoiceSurvivesARestartAndCanBeGivenUp) {
   EXPECT_POLICY(n.filter, SPAM_MODE_DROP, 88);
 }
 
+// The settings file holds the owner's own mode and threshold, once each, never what a NOC
+// asked for: after a restart the NOC's setting must still end when its lease does.
+TEST(SpamOwner, ANocSettingIsNeverSavedAsTheOwnersOwn) {
+  Node n; FakeOverlay noc;
+  n.cmd("filter spam feed on");
+  n.filter.setRuleSource(&noc); n.filter.setPolicySource(&noc);
+  noc.mode = SPAM_MODE_DROP; noc.threshold = 40;
+  EXPECT_POLICY(n.filter, SPAM_MODE_DROP, 40);
+  n.cmd("filter add action=drop type=advert");   // any change, so the file is written with the NOC's setting live
+  n.restart();
+  auto filter = fields(group(n.fs, FORK_FIELD_FILTER));
+  EXPECT_EQ(filter.count(6), 1u);
+  EXPECT_EQ(filter.count(7), 1u);
+  EXPECT_EQ(filter.find(6)->second, Bytes{ SPAM_MODE_OFF });
+  EXPECT_EQ(filter.find(7)->second, Bytes{ 90 });
+  noc.mode = SPAM_MODE_OFF; noc.threshold = 0;   // the lease ended
+  n.filter.setRuleSource(&noc); n.filter.setPolicySource(&noc);
+  EXPECT_POLICY(n.filter, SPAM_MODE_OFF, 90);
+}
+
 // ------------------------------------------------- airtime control and requests
 
 TEST(Traffic, OffByDefaultAndCostsNothing) {
