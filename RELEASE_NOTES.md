@@ -39,8 +39,8 @@ else waits until you set it up. The guides are [FILTER.md](./FILTER.md) and
   - an update with a let-through waits for the clock;
   - `noc caps` shows `clock=feed`;
   - `noc clockgate strict` keeps the old behaviour: nothing from the NOC applies until the clock is set.
-- **A feed let-through on a channel this build can't read is refused, along with the rest of its update,** and a
-  live one ends its part if its stored channel is removed. The built-in channels (field `01`, such as Public) count
+- **A feed let-through on a channel this build can't read is refused, along with the rest of its update,** and
+  if you delete the channel while one is active, the rest of that update ends too. The built-in channels (field `01`, such as Public) count
   too: each needs its channel added. `noc caps last` then shows `last=rejected`.
 - **`noc caps` also shows `host=jh1 kinds=...`:** the filter that applies the rules, and which kinds of
   condition it runs itself.

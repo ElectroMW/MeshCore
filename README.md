@@ -8,7 +8,55 @@ MeshCore v1.19.0 with jhuebert's packet filter and the NOC receiver, and nothing
 - **Board notes** (Station G2 and G3 build settings, and which ESP32 boards keep their settings over USB):
   [PARTITIONS.md](./PARTITIONS.md#board-notes).
 
+## Getting the firmware
+
+Download it from the [Releases page](https://github.com/ElectroMW/MeshCore/releases). For a new board, use
+the [web flasher](https://meshcore-flasher.thebuzzard.uk), which works over USB.
+
+**Moving an ESP32 repeater from standard MeshCore? Update it over Wi-Fi.** On most boards USB keeps the
+identity and settings too, if you don't choose a full erase. [PARTITIONS.md](./PARTITIONS.md) lists the boards
+where it doesn't. nRF52 boards, such as the RAK4631, update over Bluetooth. The steps are in the
+[release notes](./RELEASE_NOTES.md).
+
+Some boards that standard MeshCore supports have no file here. See
+[Boards this build doesn't support](#boards-this-build-doesnt-support).
+
 What follows is the standard MeshCore README.
+
+<!-- unsupported-boards:start -->
+## Boards this build doesn't support
+
+Standard MeshCore has firmware for these boards, but this build ships no file for them. You won't find a download for them in the release, and the release build leaves them out rather than publish firmware that can't run.
+
+### Boards with too little program space
+
+These boards use the STM32WL chip, which has 256 KB of program space. The repeater firmware in this build is far bigger than that, so it can't be built for them.
+
+- **LilyGo T3-STM32** (`LilyGo_T3_STM32_repeater`): no repeater firmware (about 76 KB too big). Still in the release as companion radio firmware.
+- **LilyGo T3-STM32 with INA219 power monitor** (`LilyGo_T3_STM32_repeater_ina219`): no repeater firmware (about 79 KB too big). Still in the release as companion radio firmware.
+- **RAKwireless RAK3172 (RAK3x72)** (`RAK_3x72_repeater`): no repeater firmware (about 59 KB too big). Still in the release as companion radio firmware.
+- **Seeed Wio-E5 dev board** (`wio-e5_repeater`): no repeater firmware (about 59 KB too big). Still in the release as companion radio firmware.
+- **Seeed Wio-E5 mini** (`wio-e5-mini_repeater`): no repeater firmware (about 66 KB too big). Still in the release as companion radio firmware.
+- **ST NUCLEO-WL55JC dev board** (`nucleo_wl55jc_repeater`): no repeater firmware (about 56 KB too big). Still in the release as companion radio and room server firmware.
+- **Tiny Relay** (`Tiny_Relay_repeater`): no repeater firmware (about 59 KB too big). Still in the release as companion radio firmware.
+
+### Companions that are too big for the board
+
+The Bluetooth companion firmware is bigger than the 1.25 MB slot these boards have for it. Standard MeshCore's own version is too big as well, and isn't in its releases either.
+
+- **B&Q Station G2** (`Station_G2_companion_radio_ble`): no Bluetooth companion radio firmware (about 17 KB too big). Still in the release as repeater, USB companion radio and room server firmware.
+- **B&Q Station G3** (`Station_G3_ESP32_companion_radio_ble`): no Bluetooth companion radio firmware (about 19 KB too big). Still in the release as repeater, USB companion radio and room server firmware.
+
+### Companions that don't compile
+
+The companion firmware clashes with the library that runs this board's solar charger, so it doesn't compile. Standard MeshCore has the same fault, and has no companion for this board in its releases either.
+
+- **Heltec MeshSolar** (`Heltec_mesh_solar_companion_radio_ble`): no Bluetooth companion radio firmware. Still in the release as repeater and room server firmware.
+- **Heltec MeshSolar** (`Heltec_mesh_solar_companion_radio_usb`): no USB companion radio firmware. Still in the release as repeater and room server firmware.
+
+This build only makes repeater, room server and companion radio (USB and Bluetooth) firmware. Other kinds of firmware that standard MeshCore offers for some boards, such as KISS modem, sensor, terminal chat and Wi-Fi, Ethernet or serial companions, aren't built here.
+
+<!-- unsupported-boards:end -->
 
 ## About MeshCore
 
