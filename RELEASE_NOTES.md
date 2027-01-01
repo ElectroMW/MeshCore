@@ -33,6 +33,15 @@ else waits until you set it up. The guides are [FILTER.md](./FILTER.md) and
   advert limiter keep running on their own settings. To switch everything off as before, also run
   `filter spam off` and `filter ratelimit advert 0`. While the rules are off, your forward rules don't protect
   anyone from the spam scorer. New: `filter enable all` turns every rule and the filter back on.
+- **A repeater whose clock isn't set yet can use the NOC feed.** Until the clock is set (`clock sync` from your
+  app, or `time`), the NOC's own updates keep a time floor:
+  - every rule is a block, and runs for at most 20 minutes;
+  - an update with a let-through waits for the clock;
+  - `noc caps` shows `clock=feed`;
+  - `noc clockgate strict` keeps the old behaviour: nothing from the NOC applies until the clock is set.
+- **A feed let-through on a channel this build can't read is refused, along with the rest of its update,** and a
+  live one ends its part if its stored channel is removed. The built-in channels (field `01`, such as Public) count
+  too: each needs its channel added. `noc caps last` then shows `last=rejected`.
 - **`noc caps` also shows `host=jh1 kinds=...`:** the filter that applies the rules, and which kinds of
   condition it runs itself.
 - **`noc caps` no longer shows the last update; use `noc caps last`.**
@@ -53,7 +62,7 @@ All three builds (BBN Brew, Plus and Minimal) have it. Details: [PARTITIONS.md](
 ## Before you start
 
 **Start with a repeater you can reach with a USB cable.** Run it for a few days before you update one that's hard
-to get to. Bench and overnight tests of this release are still to finish.
+to get to. This is a release candidate: bench and overnight tests of it are still to finish.
 
 **New board?** You have nothing to save. Go straight to [Over USB](#over-usb).
 
@@ -171,7 +180,7 @@ These are for repeaters. On a room server, send `ver` and check that the build d
 2. **Check the identity.** The name and `get public.key` should be the same as before.
 3. **Set the clock.** Use the clock sync button in the MeshCore app. Over USB, send
    `time <UTC Unix seconds>` instead. Then `noc caps` should end with `clock=ok`. This build has no mesh clock
-   sync: NOC rules do nothing until the clock is set.
+   sync: until the clock is set, NOC rules run under the feed time floor (`clock=feed`, see above).
 4. **Turn on spam scoring, if you want it.** It is off. Send `filter spam shadow` on the first day. It counts
    spam but drops nothing. When `filter spam` says `warmed up`, send `filter spam drop`.
 5. **Join a NOC, if you want to.** See [docs/noc_receiver.md](./docs/noc_receiver.md).
@@ -180,9 +189,10 @@ To write your own rules, see [FILTER.md](./FILTER.md).
 
 ## Known limits
 
+- **Tested boards:** to be filled after bench.
 - **Many boards forget the time.** nRF52 and RP2040 boards with no clock chip or GPS lose it at every
-  restart, including the one after an update. ESP32 boards lose it in a power cut. NOC rules do nothing until
-  the clock is set again.
+  restart, including the one after an update. ESP32 boards lose it in a power cut. Until the clock is set again,
+  NOC rules run under the feed time floor (`clock=feed`, see above), or do nothing with `noc clockgate strict`.
 - **Spam scoring starts learning again after every restart**, and drops nothing until it says `warmed up`.
 - **Rules saved by an older version that use `rssi`** are kept, and never match.
 
