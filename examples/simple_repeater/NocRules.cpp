@@ -669,7 +669,7 @@ bool NocRules::apply(const mesh::noc::Part& part) {
     slot.renewalDeadline = renews ? now + uint64_t(match.maxUnits) * LeaseUnitMillis : 0;
     if (keptExpiry > slot.expires) slot.expires = keptExpiry < slot.renewalDeadline ? keptExpiry : slot.renewalDeadline;
   }
-  if (spam) _module->commitRecord(part.publisher, spam);
+  if (spam) _module->commitRecord(part.publisher, spam, part.provisional);
   updateExpiry(now);
   return true;
 }
