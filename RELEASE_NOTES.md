@@ -25,6 +25,8 @@ servers and companion radios get standard MeshCore.
 - **`filter off` turns off rules only** (jhuebert's change #71): yours and the feed's. Dale's spam scorer, the flow
   guard, airtime control and request limits keep running on their own settings. To switch everything off as
   before, also run `filter spam off`, `filter flow off`, `qos off`, `req off` and `filter ratelimit advert 0`.
+  - `filter off` also stops a spam setting sent by the NOC. Your own spam setting stays as it is, and the NOC's
+    acts again when you send `filter on`, if it hasn't run out.
   - With `filter off`, the spam scorer still scores, drops and holds replies, as `filter spam` is set.
   - With `filter off`, the flow guard still flags or holds, as `filter flow` is set. The flow guard starts in
     flag mode, so the repeater still reads its stored channels while the filter is off, unless you send
@@ -43,6 +45,16 @@ servers and companion radios get standard MeshCore.
   classes and long patterns. A NOC pattern with a capital is left out.
 - **Deleting a channel that isn't a `#` channel while a feed let-through on it is active ends every rule from
   that update.** A `#` channel goes on with the key worked out from its name, as before.
+- **A repeater whose clock isn't set yet can use the NOC feed.** Until the clock is set (`clock sync` from your
+  app, `time`, or from the mesh if you turned on `clock mesh on`), the NOC's own updates keep a time floor:
+  - every rule is a block, and runs for at most 20 minutes;
+  - a spam setting from the NOC also runs for at most 20 minutes, and is not renewed by field 18;
+  - an update with a let-through waits for the clock;
+  - `noc caps` shows `clock=feed`;
+  - `noc clockgate strict` keeps the old behaviour: nothing from the NOC applies until the clock is set.
+- **A NOC let-through on a channel this build can't read is refused, along with the rest of its update,** and a live
+  one ends its part if its stored channel is removed. A private channel you haven't added counts; `#` and built-in
+  channels are read without being added.
 - **`noc caps` also shows `host=jh2 kinds=0007FFFF`:** the filter that applies the rules, and which kinds of
   condition it runs itself.
 - **`noc caps` no longer shows the last update; use `noc caps last`.**
@@ -64,7 +76,7 @@ All three builds (BBN Brew, Plus and Minimal) have it. Details: [PARTITIONS.md](
 ## Before you start
 
 **Start with a repeater you can reach with a USB cable.** Run it for a few days before you update one that's hard
-to get to. Bench and overnight tests of this release are still to finish.
+to get to. This is a release candidate: bench and overnight tests of it are still to finish.
 
 **New board?** You have nothing to save. Go straight to [Over USB](#over-usb).
 
@@ -191,9 +203,10 @@ To write your own rules, see [FILTER.md](./FILTER.md).
 
 ## Known limits
 
+- **Tested boards:** to be filled after bench.
 - **Many boards forget the time.** nRF52 and RP2040 boards with no clock chip or GPS lose it at every
-  restart, including the one after an update. ESP32 boards lose it in a power cut. NOC rules do nothing until
-  the clock is set again.
+  restart, including the one after an update. ESP32 boards lose it in a power cut. Until the clock is set again,
+  NOC rules run under the feed time floor (`clock=feed`, see above), or do nothing with `noc clockgate strict`.
 - **Spam scoring starts learning again after every restart**, and drops nothing until it says `warmed up`.
 - **Coming from schema 01:** your spam mode and threshold are kept, and learning starts again. This scorer is
   meant to run at a threshold of 90. **Using `drop` or `shadow`? Send `filter spam threshold 90`.**
