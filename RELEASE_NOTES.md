@@ -260,9 +260,10 @@ To write your own rules, start with [FILTER.md](./FILTER.md#quick-start).
 ## Known limits
 
 - **Tested on real hardware, as repeaters:** Heltec V4 (ESP32-S3), RAK4631 (nRF52840) and SenseCAP Solar P1
-  (nRF52840), so both the ESP32 and the nRF52 chip families. Updates to 0.8.0 test builds were tested over Wi-Fi
-  (Heltec V4, from earlier 0.8.0 test builds), USB (RAK4631, from 0.7.0 and back to 0.7.0 again) and Bluetooth
-  (SenseCAP Solar P1, from a 0.7.0 test build). In each test the board kept its identity and settings.
+  (nRF52840), so both the ESP32 and the nRF52 chip families. Updates to 0.8.0 were tested over Wi-Fi
+  (Heltec V4, from earlier 0.8.0 test builds, then to standard MeshCore v1.19.0 and back to 0.8.0), USB
+  (RAK4631, from 0.7.0 and back to 0.7.0 again) and Bluetooth (RAK4631 from 0.3.3; SenseCAP Solar P1 from a
+  0.7.0 test build). In each test the board kept its identity and settings.
 - **Xiao C3 and Tenstar C3:** these builds haven't been run on a real board. Try one within easy reach
   first, not one on a mast.
 - **Many boards forget the time.** nRF52 and RP2040 boards with no clock chip or GPS lose it at every
