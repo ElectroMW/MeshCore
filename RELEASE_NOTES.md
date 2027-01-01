@@ -48,12 +48,12 @@ servers and companion radios get standard MeshCore.
 - **A repeater whose clock isn't set yet can use the NOC feed.** Until the clock is set (`clock sync` from your
   app, `time`, or from the mesh if you turned on `clock mesh on`), the NOC's own updates keep a time floor:
   - every rule is a block, and runs for at most 20 minutes;
-  - a spam setting from the NOC also runs for at most 20 minutes, and is not renewed by field 18;
+  - a spam setting from the NOC also runs for at most 20 minutes, counted again from each time the NOC sends it;
   - an update with a let-through waits for the clock;
   - `noc caps` shows `clock=feed`;
   - `noc clockgate strict` keeps the old behaviour: nothing from the NOC applies until the clock is set.
-- **A NOC let-through on a channel this build can't read is refused, along with the rest of its update,** and a live
-  one ends its part if its stored channel is removed. A private channel you haven't added counts; `#` and built-in
+- **A NOC let-through on a channel this build can't read is refused, along with the rest of its update,** and if you
+  delete the channel while one is active, the rest of that update ends too. A private channel you haven't added counts; `#` and built-in
   channels are read without being added.
 - **`noc caps` also shows `host=jh2 kinds=0007FFFF`:** the filter that applies the rules, and which kinds of
   condition it runs itself.

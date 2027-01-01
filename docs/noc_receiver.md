@@ -169,7 +169,8 @@ for each publisher and in RAM only, the highest revision heard since the restart
 - A part that holds a let-through (`0C`), or an action this build doesn't know, is refused whole
   (`rejected`), so a part whose age can't be judged can only narrow.
 - Every rule it applies runs at most 20 minutes, and `18` doesn't renew it. Shorter leases keep
-  their length. A clear (`E2`) works as usual.
+  their length. A spam setting (`E1`) from such a part also runs at most 20 minutes, counted from
+  each time it arrives. A clear (`E2`) works as usual.
 - The floor, and a revision applied under it, are forgotten 2 hours after the floor last rose, and as
   soon as the clock is set. A revision far in the future then stops the feed for 2 hours at most.
 - Once the clock is set, the strict check above is back.
