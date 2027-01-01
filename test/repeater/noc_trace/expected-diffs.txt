@@ -101,7 +101,7 @@ trees = s01
 side = >
 match = ^\S+ state [a-z ]+ caps=\[NOC (?!.*caps-last).*\bfields=1E fw=schema-01-v2\.0\.0-dev\.1 host=jh1 kinds=00003F7F
 count = 2221
-why = new side: fields=1E, fw=schema-01-v2.0.0-dev.1, host=jh1 kinds=00003F7F, and last= from `noc caps last`; everything else the same
+why = new side: fields=1E, fw=schema-01-v2.0.0-rc.1, host=jh1 kinds=00003F7F, and last= from `noc caps last`; everything else the same
 
 # The units. Each is a unit whose signed parts hold the cause; in it a part's outcome (last, held,
 # skipped), the rules it holds, what packets do (relayed, heard), and the filter and scorer
@@ -199,7 +199,7 @@ why = new Minimal stops that packet at the filter (heard=0); Plus keeps the old 
 # shown them, and each is pinned only once its lines are shown to be this cause.
 #
 # Planned, with an entry below:
-#   VER/S4/S32 the caps line: fields 1D to 1E, fw=schema-02-v2.0.0-dev.1, host=jh2 kinds=0007FFFF, `noc caps last` (design 4)
+#   VER/S4/S32 the caps line: fields 1D to 1E, fw=schema-02-v2.0.0-rc.1, host=jh2 kinds=0007FFFF, `noc caps last` (design 4)
 #   S32        field 1E (9a/9b) and field 16 mode 03 are new in the core (noc_base), on Plus as on Minimal
 #   PAUSE      the forwarding pause is BBN only (design 5.2; Sam 29 Dec "yes bbn brew in that case", 30 Dec "keep on bbn only")
 #   A1         alias channels (field 01) the owner hasn't stored are read by the feed's rules (Sam 30 Dec "yes", card 10a-A1)
@@ -238,7 +238,7 @@ trees = s02
 side = >
 match = ^\S+ state [a-z ]+ caps=\[NOC (?!.*caps-last).*\bfields=1E fw=schema-02-v2\.0\.0-dev\.1 host=jh2 kinds=0007FFFF
 count = 2481
-why = new side: fields=1E, fw=schema-02-v2.0.0-dev.1, host=jh2 kinds=0007FFFF (test_noc_clock_check.cpp pins it for jh2), and last= from `noc caps last`; everything else the same
+why = new side: fields=1E, fw=schema-02-v2.0.0-rc.1, host=jh2 kinds=0007FFFF (test_noc_clock_check.cpp pins it for jh2), and last= from `noc caps last`; everything else the same
 
 # First among s02's cause entries, so a unit holding it with another cause is judged by it (as s01's [unadded-let-through]).
 [s02-private-let-through]
