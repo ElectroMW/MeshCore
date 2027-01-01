@@ -17,6 +17,13 @@ public:
   virtual NocHost::Field checkRecord(const uint8_t* publisher, const uint8_t* value) = 0;
   // The part has been applied: keep what checkRecord() accepted last.
   virtual void commitRecord(const uint8_t* publisher, const uint8_t* value) = 0;
+  // The same, told whether the part was applied under the feed time floor (provisional): a module's
+  // lease should then be at most ProvisionalLeaseSeconds, as a rule's is (card 10a-12b). The core
+  // calls this one. By default it ignores `provisional`, so a module that doesn't care builds as is.
+  virtual void commitRecord(const uint8_t* publisher, const uint8_t* value, bool provisional) {
+    (void)provisional;
+    commitRecord(publisher, value);
+  }
   // The publisher is no longer trusted.
   virtual void publisherRemoved(const uint8_t* publisher) = 0;
 
