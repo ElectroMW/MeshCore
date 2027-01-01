@@ -32,10 +32,15 @@ NocHost::Field NocSpamLeases::checkRecord(const uint8_t* publisher, const uint8_
   return NocHost::Field::Accept;
 }
 
-void NocSpamLeases::commitRecord(const uint8_t* publisher, const uint8_t* value) {
+void NocSpamLeases::commitRecord(const uint8_t* publisher, const uint8_t* value, bool provisional) {
   if (_slot < 0) return;
   const uint64_t now = _checkedAt;
-  const uint64_t expires = now + mesh::noc::LeaseMillis;
+  // Under the feed time floor the lease is at most ProvisionalLeaseSeconds, like a rule's. E1 has no
+  // renewal (field 18): a repeat starts the lease afresh from its own time, and is capped again.
+  uint64_t length = mesh::noc::LeaseMillis;
+  const uint64_t cap = uint64_t(mesh::noc::ProvisionalLeaseSeconds) * 1000;
+  if (provisional && length > cap) length = cap;
+  const uint64_t expires = now + length;
   Lease& lease = _leases[_slot];
   _slot = -1;
   if (!lease.active(now)) memset(&lease, 0, sizeof(lease));

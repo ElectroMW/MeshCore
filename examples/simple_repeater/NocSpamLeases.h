@@ -14,7 +14,8 @@ public:
 
   // ---- NocRecordModule
   NocHost::Field checkRecord(const uint8_t* publisher, const uint8_t* value) override;
-  void commitRecord(const uint8_t* publisher, const uint8_t* value) override;
+  void commitRecord(const uint8_t* publisher, const uint8_t* value) override { commitRecord(publisher, value, false); }
+  void commitRecord(const uint8_t* publisher, const uint8_t* value, bool provisional) override;
   void publisherRemoved(const uint8_t* publisher) override;
 
   // Of the publishers' spam settings, the strictest applies over the owner's own.

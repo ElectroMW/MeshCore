@@ -461,6 +461,55 @@ TEST(NocSpamPolicy, ALeaseThatEndsWithTheFilterOffDoesNotComeBack) {
   EXPECT_EQ(policy(r), "off; threshold 90");
 }
 
+// Card 10a-12b: under the feed time floor (clock unset) a part's leases are at most
+// ProvisionalLeaseSeconds, and E1's spam setting is no exception. A part applied with the clock
+// set still gets the whole hour.
+TEST(NocSpamPolicy, AProvisionalPartsSettingLastsAtMostTheProvisionalLease) {
+  Busy r;
+  r.run("filter spam feed on");
+  const uint32_t real = r.mesh.clock.now;
+  r.mesh.clock.now = 1715770351;   // what a board without a clock chip starts at
+  ASSERT_EQ(r.caps("clock"), "feed");
+  const uint64_t cap = uint64_t(mesh::noc::ProvisionalLeaseSeconds) * 1000;
+  ASSERT_LT(cap, mesh::noc::LeaseMillis);
+  ASSERT_EQ(noc(r, Drop40), "applied");
+  EXPECT_EQ(policy(r), "drop; threshold 40");
+  g_mock_millis += cap - 5000;
+  EXPECT_EQ(policy(r), "drop; threshold 40");
+  g_mock_millis += 5000;
+  EXPECT_EQ(policy(r), "off; threshold 90");   // both halves, at the cap and not an hour
+  r.mesh.clock.now = real;
+}
+
+// A repeat of the same setting while the clock is still unset starts the lease afresh, as a rule's
+// refresh does, but from then it is again at most the cap: field 18's renewal doesn't apply.
+TEST(NocSpamPolicy, ARepeatUnderTheFloorIsCappedFromItsOwnTime) {
+  Busy r;
+  r.run("filter spam feed on");
+  const uint32_t real = r.mesh.clock.now;
+  r.mesh.clock.now = 1715770351;
+  const uint64_t cap = uint64_t(mesh::noc::ProvisionalLeaseSeconds) * 1000;
+  ASSERT_EQ(noc(r, Drop40), "applied");
+  g_mock_millis += cap / 2;
+  ASSERT_EQ(noc(r, Drop40), "applied");
+  g_mock_millis += cap - 5000;
+  EXPECT_EQ(policy(r), "drop; threshold 40");
+  g_mock_millis += 5000;
+  EXPECT_EQ(policy(r), "off; threshold 90");
+  r.mesh.clock.now = real;
+}
+
+TEST(NocSpamPolicy, APartWithTheClockSetStillGetsTheFullLease) {
+  Busy r;
+  r.run("filter spam feed on");
+  ASSERT_EQ(r.caps("clock"), "ok");
+  ASSERT_EQ(noc(r, Drop40), "applied");
+  g_mock_millis += uint64_t(mesh::noc::ProvisionalLeaseSeconds) * 1000 + 5000;
+  EXPECT_EQ(policy(r), "drop; threshold 40");   // past the cap, inside the hour
+  g_mock_millis += mesh::noc::LeaseMillis;
+  EXPECT_EQ(policy(r), "off; threshold 90");
+}
+
 TEST(NocSpamPolicy, BadRecordsRejectTheWholePart) {
   Busy r;
   for (bool feed : { true, false }) {
