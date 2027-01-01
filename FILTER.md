@@ -30,7 +30,7 @@ own shows the status. A change is saved to flash a few seconds after the command
 
 To switch everything off, also send `filter spam off`, `filter flow off`, `qos off`, `req off` and
 `filter ratelimit advert 0`. While the rules are off, your `forward` rules don't protect anyone from the spam
-scorer, and a NOC's spam setting is ignored (yours is used).
+scorer. `filter off` also stops a spam setting sent by the NOC, while your own spam setting stays as it is; the NOC's setting acts again when you send `filter on`.
 
 ## Rules
 
