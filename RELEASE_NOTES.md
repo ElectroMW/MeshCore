@@ -8,7 +8,7 @@ The filter starts switched on, but with no rules, so it drops nothing. The spam 
 else waits until you set it up. The guides are [FILTER.md](./FILTER.md) and
 [docs/noc_receiver.md](./docs/noc_receiver.md).
 
-## What changed from v1.1.0
+## What changed from earlier versions
 
 **What owners will notice**
 
@@ -46,7 +46,7 @@ else waits until you set it up. The guides are [FILTER.md](./FILTER.md) and
   condition it runs itself.
 - **`noc caps` no longer shows the last update; use `noc caps last`.**
 
-**Not in this release any more.** These came with v1.1.0 and are in BBN Brew only:
+**Not in this release any more.** These were in the v1.1.0 test builds (never released) and are in BBN Brew only:
 
 - the two fixes from the main MeshCore project (PR 3824, the SX1262 receive fix, and PR 4067, safer sensor
   detection);
@@ -62,7 +62,7 @@ All three builds (BBN Brew, Plus and Minimal) have it. Details: [PARTITIONS.md](
 ## Before you start
 
 **Start with a repeater you can reach with a USB cable.** Run it for a few days before you update one that's hard
-to get to. This is a release candidate: bench and overnight tests of it are still to finish.
+to get to.
 
 **New board?** You have nothing to save. Go straight to [Over USB](#over-usb).
 
@@ -155,7 +155,7 @@ a USB drive: copy the `--nrf52.uf2` file to it. If no drive appears, press **RES
 don't choose a full erase. Check the exceptions in [PARTITIONS.md](./PARTITIONS.md) first.
 
 1. Open the [flasher](https://meshcore-flasher.thebuzzard.uk) in Chrome or Edge. For **Firmware type**, choose
-   **Just NOC (jhuebert’s filter)**. Then choose this release and your board, connect the board, and follow the page.
+   **NOC Schema 1** (this build, Minimal). Then choose this release and your board, connect the board, and follow the page.
 2. nRF52 and RP2040 boards can use the `.uf2` file instead. Put the board in update mode, so that it
    appears as a USB drive, then copy the file to it. On most nRF52 boards, press **RESET** twice quickly.
    On most RP2040 boards, hold **BOOTSEL** while you plug it in.
@@ -189,7 +189,13 @@ To write your own rules, see [FILTER.md](./FILTER.md).
 
 ## Known limits
 
-- **Tested boards:** to be filled after bench.
+- **Tested boards:** Heltec V4 (ESP32-S3) and RAK4631 (nRF52840), as repeaters: updates over Wi-Fi and
+  Bluetooth from standard MeshCore v1.19.0 and back to it, keeping the identity and settings, and a night
+  repeating on each. The other boards are built the same way but haven't been run on a real board.
+- **This build doesn't have the SX1262 receive lock-up fix** (PR 3824 of the main MeshCore project; BBN Brew
+  has it). On the bench, after one update in six, a RAK4631 received nothing until it was restarted. A few
+  minutes after an update, check that the repeater is hearing traffic (`stats-packets`). If it isn't, restart
+  it: power it off and on, or send `reboot` over USB. It can't hear a `reboot` sent over LoRa.
 - **Many boards forget the time.** nRF52 and RP2040 boards with no clock chip or GPS lose it at every
   restart, including the one after an update. ESP32 boards lose it in a power cut. Until the clock is set again,
   NOC rules run under the feed time floor (`clock=feed`, see above), or do nothing with `noc clockgate strict`.

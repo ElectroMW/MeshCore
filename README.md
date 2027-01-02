@@ -3,7 +3,7 @@
 This is the **NOC schema 01** release of [ElectroMW/MeshCore](https://github.com/ElectroMW/MeshCore): standard
 MeshCore v1.19.0 with jhuebert's packet filter and the NOC receiver, and nothing else added.
 
-- **Installing it?** Follow the [release notes](./RELEASE_NOTES.md) from the top, and read what changed from v1.1.0.
+- **Installing it?** Follow the [release notes](./RELEASE_NOTES.md) from the top, and read what changed from earlier versions.
 - **The filter:** [FILTER.md](./FILTER.md). **The NOC receiver:** [docs/noc_receiver.md](./docs/noc_receiver.md).
 - **Board notes** (Station G2 and G3 build settings, and which ESP32 boards keep their settings over USB):
   [PARTITIONS.md](./PARTITIONS.md#board-notes).
