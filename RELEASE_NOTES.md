@@ -17,7 +17,7 @@ you set it up. The guides are [FILTER.md](./FILTER.md), [SPAM.md](./SPAM.md),
 [FLOW.md](./FLOW.md), [MESHCLOCK.md](./MESHCLOCK.md) and [docs/noc_receiver.md](./docs/noc_receiver.md). Room
 servers and companion radios get standard MeshCore.
 
-## What changed from v1.1.0
+## What changed from earlier versions
 
 **What owners will notice**
 
@@ -60,7 +60,7 @@ servers and companion radios get standard MeshCore.
 - **`noc caps` no longer shows the last update; use `noc caps last`.**
 - **This build doesn't have the forwarding pause.** A pause setting copied from a BBN Brew repeater is ignored.
 
-**Not in this release any more.** These came with v1.1.0 and are in BBN Brew only:
+**Not in this release any more.** These were in the v1.1.0 test builds (never released) and are in BBN Brew only:
 
 - the two fixes from the main MeshCore project (PR 3824, the SX1262 receive fix, and PR 4067, safer sensor
   detection);
@@ -76,7 +76,7 @@ All three builds (BBN Brew, Plus and Minimal) have it. Details: [PARTITIONS.md](
 ## Before you start
 
 **Start with a repeater you can reach with a USB cable.** Run it for a few days before you update one that's hard
-to get to. This is a release candidate: bench and overnight tests of it are still to finish.
+to get to.
 
 **New board?** You have nothing to save. Go straight to [Over USB](#over-usb).
 
@@ -169,7 +169,7 @@ a USB drive: copy the `--nrf52.uf2` file to it. If no drive appears, press **RES
 don't choose a full erase. Check the exceptions in [PARTITIONS.md](./PARTITIONS.md) first.
 
 1. Open the [flasher](https://meshcore-flasher.thebuzzard.uk) in Chrome or Edge. For **Firmware type**, choose
-   **Just NOC (jhuebert’s filter)**. Then choose this release and your board, connect the board, and follow the page.
+   **NOC Schema 2** (this build, Plus). Then choose this release and your board, connect the board, and follow the page.
 2. nRF52 and RP2040 boards can use the `.uf2` file instead. Put the board in update mode, so that it
    appears as a USB drive, then copy the file to it. On most nRF52 boards, press **RESET** twice quickly.
    On most RP2040 boards, hold **BOOTSEL** while you plug it in.
@@ -203,11 +203,20 @@ To write your own rules, see [FILTER.md](./FILTER.md).
 
 ## Known limits
 
-- **Tested boards:** to be filled after bench.
+- **Tested boards:** Heltec V4 (ESP32-S3) and RAK4631 (nRF52840), as repeaters: updates over Wi-Fi and
+  Bluetooth from standard MeshCore v1.19.0 and back to it, keeping the identity and settings, and a night
+  repeating on each. The other boards are built the same way but haven't been run on a real board.
+- **This build doesn't have the SX1262 receive lock-up fix** (PR 3824 of the main MeshCore project; BBN Brew
+  has it). On the bench, after one update in six, a RAK4631 received nothing until it was restarted. A few
+  minutes after an update, check that the repeater is hearing traffic (`stats-packets`). If it isn't, restart
+  it: power it off and on, or send `reboot` over USB. It can't hear a `reboot` sent over LoRa.
 - **Many boards forget the time.** nRF52 and RP2040 boards with no clock chip or GPS lose it at every
   restart, including the one after an update. ESP32 boards lose it in a power cut. Until the clock is set again,
   NOC rules run under the feed time floor (`clock=feed`, see above), or do nothing with `noc clockgate strict`.
-- **Spam scoring starts learning again after every restart**, and drops nothing until it says `warmed up`.
+- **Spam scoring warms up once.** It drops nothing until it says `warmed up`. The names it has seen are saved to
+  flash about an hour after it first starts, then every two days (on nRF52 only if there is room beside your
+  settings), so after a restart it carries on. It warms up
+  again only if that file is lost, for example after a full erase or a power cut during the save.
 - **Coming from schema 01:** your spam mode and threshold are kept, and learning starts again. This scorer is
   meant to run at a threshold of 90. **Using `drop` or `shadow`? Send `filter spam threshold 90`.**
   If you never set either, send `filter spam default` instead.
